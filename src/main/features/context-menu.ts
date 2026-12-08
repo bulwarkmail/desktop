@@ -20,7 +20,7 @@
 
 import { app, clipboard, Menu, type BrowserWindow, type ContextMenuParams, type DownloadItem, type MenuItemConstructorOptions, type Session, type WebContents } from 'electron';
 import { CHANNEL, type LanguagesUpdate, type MenuBarEntry, type MenuBarMenu, type MenuState } from '../../shared/bridge';
-import { escapeMenuLabel, linkOffersOpen, pickSpellLanguages, safeImageName, spellLanguagesFor, toMenuTemplate } from '../menu-text';
+import { escapeMenuLabel, linkAddressLabel, linkOffersOpen, pickSpellLanguages, safeImageName, spellLanguagesFor, toMenuTemplate } from '../menu-text';
 import { openExternally } from '../navigation';
 import { missingDictionaries, onDictionaryMissing, openDictionaryDownloads, outsideHostsAllowed } from '../spellcheck';
 import { setUiLanguage, strings } from '../strings';
@@ -78,6 +78,7 @@ export function contextTemplate(contents: WebContents, target: ContextTarget): M
   if (params.linkURL && linkOffersOpen(params.linkURL, origin)) {
     const mail = params.linkURL.toLowerCase().startsWith('mailto:');
     sections.push([
+      { id: 'context.linkAddress', label: linkAddressLabel(params.linkURL), enabled: false },
       { id: 'context.openLink', label: text.contextOpenLink, click: () => openLink(params.linkURL, params.linkText) },
       {
         id: 'context.copyLink',

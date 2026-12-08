@@ -386,6 +386,23 @@ export function safeImageName(name: unknown, mimeType: unknown): string | null {
 const OPENABLE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:', 'sms:', 'xmpp:', 'webcal:']);
 
 /** Whether a link gets Open and Copy: something the OS can open, outside the app. */
+/**
+ * A link's address as a menu line, so it can be checked before it opens
+ * (browsers show it on hover; Electron has no such bubble). The scheme and
+ * host stay whole, the rest is cut to `max` characters.
+ */
+export function linkAddressLabel(url: string, max = 70): string {
+  let text = url.replace(/\s+/g, ' ');
+  let head = '';
+  try {
+    const parsed = new URL(url);
+    text = parsed.href;
+    if (parsed.host) head = `${parsed.protocol}//${parsed.host}`;
+  } catch { /* shown as it came */ }
+  const keep = Math.max(max, head.length + 1);
+  return escapeMenuLabel(text.length > keep ? `${text.slice(0, keep - 1)}…` : text);
+}
+
 export function linkOffersOpen(url: string, origin: string): boolean {
   try {
     const parsed = new URL(url);

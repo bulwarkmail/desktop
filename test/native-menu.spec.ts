@@ -4,7 +4,7 @@ import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { appPathOfDeepLink, deepLinkFromArgv, LinkRateLimit, parseDeepLink } from '../src/main/deep-link';
 import { AltTracker } from '../src/main/features/window-input';
-import { assignMnemonics, barItemsOf, escapeMenuLabel, findBarItem, holdsOsMenuLine, labelParts, lineMnemonics, linkOffersOpen, pageBarMayRun, pdfFileName, pickSpellLanguages, safeFileName, safeImageName, shownAccelerator, tidySeparators, toMenuTemplate, windowMenuNames, type BarSourceItem } from '../src/main/menu-text';
+import { assignMnemonics, barItemsOf, escapeMenuLabel, findBarItem, holdsOsMenuLine, labelParts, lineMnemonics, linkAddressLabel, linkOffersOpen, pageBarMayRun, pdfFileName, pickSpellLanguages, safeFileName, safeImageName, shownAccelerator, tidySeparators, toMenuTemplate, windowMenuNames, type BarSourceItem } from '../src/main/menu-text';
 import { LABEL_KEY } from '../src/main/label-keys';
 import { accentHex, highContrastColours } from '../src/main/chrome-colours';
 import { nextInCycle, sumAnswers } from '../src/main/window-logic';
@@ -86,6 +86,18 @@ test.describe('the pure parts', () => {
     expect(linkOffersOpen('file:///C:/Windows/win.ini', origin)).toBe(false);
     expect(linkOffersOpen('javascript:alert(1)', origin)).toBe(false);
     expect(linkOffersOpen('https://user:pw@example.org/', origin)).toBe(false);
+  });
+
+  test('a link menu shows its address, with the host whole however long the rest is (#10)', () => {
+    expect(linkAddressLabel('https://example.org/a?b=1')).toBe('https://example.org/a?b=1');
+    expect(linkAddressLabel('mailto:a@example.org')).toBe('mailto:a@example.org');
+    expect(linkAddressLabel('https://ex.org/a&b')).toBe('https://ex.org/a&&b');
+    const long = linkAddressLabel(`https://login.example.org/${'x'.repeat(200)}`);
+    expect(long).toHaveLength(70);
+    expect(long.startsWith('https://login.example.org/xx')).toBe(true);
+    expect(long.endsWith('…')).toBe(true);
+    const host = `${'a'.repeat(80)}.example.org`;
+    expect(linkAddressLabel(`https://${host}/path`)).toBe(`https://${host}…`);
   });
 
   test('the menu bar gets a letter for Alt in any language, none twice', () => {
@@ -1150,6 +1162,8 @@ test.describe('the app menu and windows', () => {
       await pickNext(app, 'Copy link');
       await contextMenuAt({ linkURL: 'https://example.org/a?b=1' });
       expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('https://example.org/a?b=1');
+      // The address comes first, to read before opening (#10).
+      expect((await lastMenu(app))![0]).toMatchObject({ id: 'context.linkAddress', label: 'https://example.org/a?b=1', enabled: false });
     });
 
     test('selected text gets Copy, Select all and Search mail, and the search goes to the page', async () => {
