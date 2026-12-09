@@ -27,6 +27,8 @@ import {
   fileReason,
   inQuietHours,
   LOGIN_FLAG,
+  linuxAutostartEntry,
+  linuxAutostartExec,
   parseArgv,
   focusAssistCheck,
   focusAssistFrom,
@@ -743,5 +745,38 @@ test.describe('images made in code', () => {
     const rgba = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
     const decoded = decodePng(encodePng(rgba, 2, 1));
     expect([...decoded.rgba]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+});
+
+test.describe('start at login on Linux', () => {
+  const onPath = (names: string[]) => (name: string) => names.includes(name);
+
+  test('a deb or rpm starts by the name it put on PATH', () => {
+    for (const packageType of ['deb', 'rpm']) {
+      expect(linuxAutostartExec({ packageType, execPath: '/opt/Bulwark/bulwark', onPath: onPath(['bulwark']) })).toBe('bulwark');
+    }
+  });
+
+  test('a repackaged deb starts through its own launcher, not the exe behind it', () => {
+    const execPath = '/nix/store/0123456789abcdfghijklmnpqrsvwxyz-bulwark-desktop-0.1.0/opt/Bulwark/bulwark';
+    expect(linuxAutostartExec({ packageType: 'deb', execPath, onPath: onPath(['bulwark']) })).toBe('bulwark');
+  });
+
+  test('a deb whose name is not on PATH starts the exe', () => {
+    expect(linuxAutostartExec({ packageType: 'deb', execPath: '/opt/Bulwark/bulwark', onPath: onPath([]) })).toBe('/opt/Bulwark/bulwark');
+  });
+
+  test('an unpacked folder starts the exe, even with another bulwark on PATH', () => {
+    expect(linuxAutostartExec({ execPath: '/home/a/Bulwark/bulwark', onPath: onPath(['bulwark']) })).toBe('/home/a/Bulwark/bulwark');
+  });
+
+  test('an AppImage starts the file, never its mount point', () => {
+    const facts = { appImage: '/home/a/Bulwark.AppImage', execPath: '/tmp/.mount_BulwarkXYZ/bulwark', onPath: onPath(['bulwark']) };
+    expect(linuxAutostartExec(facts)).toBe('/home/a/Bulwark.AppImage');
+    expect(linuxAutostartExec({ ...facts, packageType: 'deb' })).toBe('/home/a/Bulwark.AppImage');
+  });
+
+  test('the entry starts it marked as a start at login', () => {
+    expect(linuxAutostartEntry('bulwark')).toContain(`\nExec=bulwark ${LOGIN_FLAG}\n`);
   });
 });
