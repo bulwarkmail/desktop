@@ -808,6 +808,22 @@ export function sendToShortcutAction(found: { target?: string; args?: string } |
   return 'replace';
 }
 
+/**
+ * What the autostart entry starts. An AppImage's mount point is gone next boot, so the file
+ * itself. A deb or rpm links its executable onto PATH (/usr/bin/bulwark) and the .desktop
+ * file's actions start it by that name, so the entry does too while the name is there: it
+ * outlives the folder the package keeps the app in, and a repackaging that starts the app
+ * through a launcher of its own (Nix's, which sets what the binary needs and lives at a path
+ * that changes with every update) is started through it rather than around it. Anything
+ * else starts the exe.
+ */
+export function linuxAutostartExec(facts: { appImage?: string; packageType?: string; execPath: string; onPath: (name: string) => boolean }): string {
+  if (facts.appImage) return facts.appImage;
+  const name = path.posix.basename(facts.execPath);
+  if ((facts.packageType === 'deb' || facts.packageType === 'rpm') && facts.onPath(name)) return name;
+  return facts.execPath;
+}
+
 /** The autostart entry where the OS has no login item API. */
 export function linuxAutostartEntry(exec: string): string {
   return `[Desktop Entry]\nType=Application\nName=Bulwark\nExec=${exec} ${LOGIN_FLAG}\nIcon=bulwark\nX-GNOME-Autostart-enabled=true\nHidden=false\nNoDisplay=false\n`;
