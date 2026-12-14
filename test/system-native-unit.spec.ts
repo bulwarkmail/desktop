@@ -281,6 +281,7 @@ test.describe('a private folder', () => {
   test.afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   test('on Windows the helper closes it, and without the helper it counts only inside the home folder', async () => {
+    test.skip(process.platform !== 'win32', 'the private folder helper is Windows only');
     const asked: string[] = [];
     const folder = path.win32.join(dir, 'edit-files');
     expect(

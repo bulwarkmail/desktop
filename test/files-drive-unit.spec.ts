@@ -430,6 +430,7 @@ test.describe('the icon of a drive from before', () => {
 
 test.describe('the tray line of the drive (files-p3-5)', () => {
   test("shows the page's line per drive and the folder to open, and says when it changed", async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const base = mkdtempSync(path.join(tmpdir(), 'bw-drive-tray-'));
     let changes = 0;
     const native = {
@@ -565,6 +566,7 @@ test.describe("the drive letter's name and icon in This PC", () => {
   const yes = () => true;
 
   test('a letter is named before it comes, and the name goes after it went: off, sign-out, another letter, wipe', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const { drive, events, labels, remove } = driveWith();
     try {
       expect((await drive.enable('acct-1', 'alice@example.org', yes)).ok).toBe(true);
@@ -596,6 +598,7 @@ test.describe("the drive letter's name and icon in This PC", () => {
   });
 
   test("someone else's name or icon for the letter is never replaced or removed", async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const theirs = { label: 'Backup disk', icon: 'C:\\Tools\\disk.ico,0' };
     const { drive, events, labels, remove } = driveWith({ labels: { Q: theirs, R: { label: null, icon: 'C:\\Tools\\disk.ico,0' } } });
     try {
@@ -614,6 +617,7 @@ test.describe("the drive letter's name and icon in This PC", () => {
   });
 
   test('a letter something else holds gets no name, not even for a moment', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     let policyLetter: string | null = null;
     const { drive, events, labels, remove } = driveWith({ used: { T: 'disk' }, policyLetter: () => policyLetter });
     try {
@@ -767,6 +771,7 @@ test.describe("another profile's Files drive", () => {
   });
 
   test('two profiles, the same account on the same server: two sync roots, and neither profile touches the other\'s', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const { registered, calls, native } = world();
     const first = profileDrive(native, INSTALLED);
     const second = profileDrive(native, OTHER);
@@ -791,6 +796,7 @@ test.describe("another profile's Files drive", () => {
   });
 
   test('a root in the form older versions registered is this profile\'s while its stored accounts name it: kept while wanted, then swept as any other', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const old = { id: `${PROVIDER}!${SID}!${accountKey(INSTALLED, 'acct-1')}`, path: 'C:\\x\\acct-1', displayName: 'Bulwark Files' } as NativeSyncRoot;
     const signedOut = { id: `${PROVIDER}!${SID}!${accountKey(INSTALLED, 'acct-2')}`, path: 'C:\\x\\acct-2', displayName: 'Bulwark Files' } as NativeSyncRoot;
     const { registered, native } = world([old, signedOut]);
@@ -824,6 +830,7 @@ test.describe("another profile's Files drive", () => {
   });
 
   test("the drive letter another profile's drive is on keeps its name, and its mapping, whichever letter this profile wants", async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const theirs = { label: 'Bulwark Files', icon: INSTALLED_ICON };
     const map = new Map([['Q', path.win32.join(HOME, 'Bulwark Files', 'user@example.org')]]);
     const events: string[] = [];
@@ -878,6 +885,7 @@ test.describe("another profile's Files drive", () => {
   });
 
   test("an account named after another profile's root id gets an id of its own, and turning it off leaves the other root", async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const installedNew = { id: `${PROVIDER}!${SID}!${rootKey(INSTALLED, 'user@example.org')}`, path: 'C:\\Users\\someone\\Bulwark Files\\user@example.org', displayName: 'Bulwark Files' } as NativeSyncRoot;
     const installedOld = { id: `${PROVIDER}!${SID}!${accountKey(INSTALLED, 'user@example.org')}`, path: 'C:\\Users\\someone\\Bulwark Files\\old', displayName: 'Bulwark Files' } as NativeSyncRoot;
     const { registered, calls, native } = world([installedNew, installedOld]);
@@ -1032,6 +1040,7 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
   });
 
   test('one server puts the question up three times at most while the app runs, yes or no', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     let now = 1_000_000;
     const { drive, asked, remove } = askingDrive([true, true, false, true], { now: () => now });
     try {
@@ -1066,6 +1075,7 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
   });
 
   test('after a no, five more clicks ask nothing until the no has run out; then a yes turns it on', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     let now = 1_000_000;
     const { drive, registered, asked, remove } = askingDrive([false, true], { now: () => now });
     try {
@@ -1082,6 +1092,7 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
   });
 
   test('a second account of the same server is asked for again: its folder is another', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const { drive, asked, remove } = askingDrive([true, false]);
     try {
       expect((await drive.enable('acct-1', 'alice@example.org', click)).ok).toBe(true);
@@ -1093,6 +1104,7 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
   });
 
   test('a label with path characters, a turned-round mark or 300 characters is cleaned before the question shows it', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     // Each says yes: a no would hold the question back for the next account.
     const { drive, base, asked, remove } = askingDrive([true, true, true]);
     try {
@@ -1111,6 +1123,7 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
   });
 
   test('the yes stays through a sign-out, so a sign-in brings the drive back with no click; turned off by the user, it asks again', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const { drive, asked, remove } = askingDrive([true, true]);
     try {
       expect((await drive.enable('acct-1', 'alice@example.org', click)).ok).toBe(true);
@@ -1127,6 +1140,7 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
   });
 
   test('a wish stored with no yes for this server takes the click and the question too', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const stored: StoredDrive = { accounts: { 'acct-1': { label: 'alice@example.org', folder: 'alice@example.org', rootId: 'r1', createdAt: 1 } } };
     const { drive, asked, remove } = askingDrive([true], { stored });
     try {
@@ -1139,6 +1153,7 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
   });
 
   test('a drive letter only for a server with a yes, and a wipe takes every yes', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const { drive, yes, remove } = askingDrive([true]);
     try {
       expect(await drive.setLetter('Q', click)).toEqual({ ok: false, error: 'gesture' });
@@ -1153,6 +1168,7 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
   });
 
   test('placing takes names through the same check as every other path: no device name, no trailing dot or space', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const { drive, remove } = askingDrive([true]);
     try {
       const on = await drive.enable('acct-1', 'alice@example.org', click);
@@ -1166,6 +1182,7 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
   });
 
   test("a server's wipe takes the accounts turned on from its page and leaves another page's", async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const SERVER = 'https://mail.example.org';
     const older = (label: string) => ({ label, folder: label, rootId: `r-${label}`, createdAt: 1 });
     const stored: StoredDrive = {
@@ -1207,6 +1224,7 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
   });
 
   test('on a profile that only ran one server, an account from before accounts named their page is that server\'s at its wipe, with no yes too', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
     const SERVER = 'https://mail.example.org';
     const older = (label: string) => ({ label, folder: label, rootId: `r-${label}`, createdAt: 1 });
     const stored: StoredDrive = {

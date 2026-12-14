@@ -63,18 +63,21 @@ test.describe('what a command line asks for', () => {
   });
 
   test('past -- a switch is only a name, not a switch', () => {
+    test.skip(process.platform !== 'win32', 'resolves Windows paths, as on Windows');
     const request = parseArgv(['bulwark.exe', '--', '--inspect=9229'], ARGV_OPTIONS);
     expect(request.commands).toEqual([]);
     expect(request.files).toEqual(['C:\\work\\--inspect=9229']);
   });
 
   test('a Windows path is a file, not a URL scheme', () => {
+    test.skip(process.platform !== 'win32', 'resolves Windows paths, as on Windows');
     const request = parseArgv(['bulwark.exe', 'C:\\mail\\letter.eml'], ARGV_OPTIONS);
     expect(request.files).toEqual(['C:\\mail\\letter.eml']);
     expect(request.commands).toEqual([]);
   });
 
   test('a relative path resolves against where the launch came from', () => {
+    test.skip(process.platform !== 'win32', 'resolves Windows paths, as on Windows');
     expect(parseArgv(['bulwark.exe', 'letter.eml'], ARGV_OPTIONS).files).toEqual(['C:\\work\\letter.eml']);
   });
 
@@ -101,6 +104,7 @@ test.describe('what a command line asks for', () => {
   });
 
   test('a packaged app has no script on its command line: the first file is a file', () => {
+    test.skip(process.platform !== 'win32', 'resolves Windows paths, as on Windows');
     expect(launchSkipPaths(false, 'C:\\app\\app.asar', 'C:\\mail\\first.eml')).toEqual([]);
     expect(launchSkipPaths(true, 'C:\\dev', 'C:\\dev\\dist\\main.mjs')).toEqual(['C:\\dev', 'C:\\dev\\dist\\main.mjs']);
     expect(parseArgv(['Bulwark.exe', 'C:\\mail\\first.eml'], { cwd: 'C:\\work', skip: launchSkipPaths(false, 'x', 'C:\\mail\\first.eml') }).files).toEqual(['C:\\mail\\first.eml']);
