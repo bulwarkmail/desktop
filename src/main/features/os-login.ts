@@ -3,12 +3,12 @@
  * the autostart .desktop file every desktop reads.
  */
 
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
 import type { OsHub } from './os-hub';
-import { linuxAutostartEntry, LOGIN_FLAG } from './os-rules';
+import { linuxAutostartEntry, linuxAutostartExec, LOGIN_FLAG } from './os-rules';
 import { osRegistrationAllowed } from '../installed';
 
 // A development run can't overwrite an installed app's entry, and is easy to find.
@@ -20,6 +20,28 @@ function loginItemName(): string {
 
 function autostartFile(): string {
   return path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config'), 'autostart', 'bulwark.desktop');
+}
+
+/** resources/package-type, written by electron-builder for deb and rpm. */
+function packageType(): string | undefined {
+  try {
+    return readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether an absolute folder on PATH has an executable of this name, as the session finds it. */
+function onPath(name: string): boolean {
+  return (process.env.PATH ?? '').split(path.delimiter).some((dir) => {
+    if (!path.isAbsolute(dir)) return false;
+    try {
+      accessSync(path.join(dir, name), constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 function launchArgs(): string[] {
@@ -37,8 +59,8 @@ export function applyLoginItem(openAtLogin: boolean): void {
       return;
     }
     mkdirSync(path.dirname(file), { recursive: true });
-    // An AppImage's mount point is gone next boot; APPIMAGE is the file itself.
-    writeFileSync(file, linuxAutostartEntry(process.env.APPIMAGE || process.execPath));
+    const exec = linuxAutostartExec({ appImage: process.env.APPIMAGE, packageType: packageType(), execPath: process.execPath, onPath });
+    writeFileSync(file, linuxAutostartEntry(exec));
     return;
   }
   app.setLoginItemSettings({
