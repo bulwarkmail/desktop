@@ -16,14 +16,17 @@
       .lead { margin: 6px 0 24px; text-align: center; font-size: .875rem; line-height: 1.25rem; color: var(--muted-foreground); }
       [hidden] { display: none !important; }
       label { display: block; margin-bottom: 6px; font-size: .875rem; font-weight: 500; }
-      input[type="text"] { display: block; width: 100%; height: 44px; box-sizing: border-box; padding: 0 14px; font: inherit; font-size: .9375rem; color: var(--foreground); background: color-mix(in srgb, var(--muted) 40%, transparent); border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); border-radius: 12px; outline: none; user-select: text; transition: background-color .2s, border-color .2s, box-shadow .2s; }
+      input[type="text"] { display: block; width: 100%; height: 44px; box-sizing: border-box; padding: 0 14px; font: inherit; font-size: .9375rem; color: var(--foreground); background: color-mix(in srgb, var(--muted) 40%, transparent); border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); border-radius: 12px; outline: none; user-select: text; }
+      html.ready input[type="text"] { transition: background-color .2s, border-color .2s, box-shadow .2s; }
       input[type="text"]::placeholder { color: var(--muted-foreground); }
       input[type="text"]:focus { background: var(--background); border-color: color-mix(in srgb, var(--primary) 50%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 20%, transparent); }
       input[aria-invalid="true"] { border-color: var(--destructive); box-shadow: 0 0 0 3px color-mix(in srgb, var(--destructive) 20%, transparent); }
       input[readonly] { color: var(--muted-foreground); }
       html[dir="rtl"] #url, html[dir="rtl"] #email { text-align: right; }
       button { font: inherit; cursor: default; }
-      .button { display: flex; align-items: center; justify-content: center; width: 100%; height: 44px; padding: 0 16px; border-radius: 12px; font-size: .9375rem; font-weight: 500; border: 1px solid transparent; outline: none; transition: background-color .2s, box-shadow .2s; }
+      .button { display: flex; align-items: center; justify-content: center; width: 100%; height: 44px; padding: 0 16px; border-radius: 12px; font-size: .9375rem; font-weight: 500; border: 1px solid transparent; outline: none; }
+      /* Only once the page has its theme: a dark start would otherwise fade from the light colours. */
+      html.ready .button { transition: background-color .2s, box-shadow .2s; }
       .button:focus-visible, .text-link:focus-visible, .inline-link:focus-visible { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring); }
       .primary { margin-top: 20px; background: var(--primary); color: var(--primary-foreground); box-shadow: 0 4px 6px -1px color-mix(in srgb, var(--primary) 15%, transparent); }
       .primary:hover { background: color-mix(in srgb, var(--primary) 90%, transparent); }

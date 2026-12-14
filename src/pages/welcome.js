@@ -36,6 +36,7 @@ function applyTheme() {
   document.documentElement.classList.toggle('dark', dark === true || (dark !== false && systemDark.matches));
 }
 applyTheme();
+requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.add('ready')));
 if (typeof dark !== 'boolean') systemDark.addEventListener('change', applyTheme);
 
 // The window takes the card's height (and the page's margin), so no half of it stays empty.
