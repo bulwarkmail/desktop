@@ -1,0 +1,53 @@
+name: Check
+
+# Every pull request: typecheck and the unit specs, on Linux. Packaging, the native helper and
+# the specs that start Electron stay with the release builds. Unit specs that need Windows skip
+# themselves here (test.skip on process.platform).
+
+on:
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - LICENSE
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+
+      # The unit specs only import Electron's types.
+      - name: Install
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # The page specs (welcome, sign-in) run in headless Chromium.
+      - name: Install Chromium
+        run: npx playwright install --only-shell chromium
+
+      - name: Unit specs
+        run: |
+          node build.mjs --test
+          npx playwright test unit.spec.ts

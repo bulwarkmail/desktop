@@ -24,6 +24,7 @@ function setup(mode: { value: string | undefined }, allowed = { value: true }, k
 }
 
 test('the name is per profile and origin, and one the helper takes', () => {
+  test.skip(process.platform !== 'win32', 'Windows Hello and Windows profile paths');
   const names = [
     helloKeyName('C:\\Users\\a\\AppData\\Roaming\\Bulwark', 'http://127.0.0.1:1'),
     helloKeyName('C:\\Users\\a\\AppData\\Roaming\\Bulwark Dev', 'http://127.0.0.1:1'),

@@ -54,6 +54,7 @@ test.describe('files opened with the app', () => {
   });
 
   test('Send to\'s marker comes before the terminator, and every file after it counts', () => {
+    test.skip(process.platform !== 'win32', 'Send to and its Windows paths are Windows only');
     const request = parseArgv(['Bulwark.exe', SEND_TO_FLAG, '--', 'C:\\a\\one.pdf', 'C:\\a\\two words.png', 'C:\\a\\letter.eml'], ARGV);
     expect(request.sendTo).toBe(true);
     expect(request.files).toEqual(['C:\\a\\one.pdf', 'C:\\a\\two words.png', 'C:\\a\\letter.eml']);

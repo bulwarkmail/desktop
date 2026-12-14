@@ -450,7 +450,9 @@ export class FilesDisk {
       try {
         await write.handle.sync();
         await write.handle.close();
-        await utimes(write.temp, new Date(this.now()), write.mtimeMs / 1000);
+        // Half a microsecond more: utimes takes seconds as a double and cuts below a microsecond,
+        // so 1700000000.123 s would land, and read back, as ….122999.
+        await utimes(write.temp, new Date(this.now()), (write.mtimeMs + 0.0005) / 1000);
       } catch (error) {
         return fail(errorOf(error, this.platform));
       }
