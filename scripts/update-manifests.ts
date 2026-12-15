@@ -144,8 +144,10 @@ export function pinsFingerprint(pins: { mode?: UpdateSignatureMode; keys: readon
  * different value is reported, not enforced; whoever signs by hand checks the pins. That is how
  * a hotfix on a line from before a key change gets out (the README's "A hotfix on an older line").
  */
-export function checkGate(checkout: PinSet, expected: string, say: Say, offline = false): void {
+export function checkGate(checkout: PinSet, value: string, say: Say, offline = false): void {
   const actual = pinsFingerprint(checkout);
+  // GitHub keeps the value as typed: upper-case hex is the same fingerprint.
+  const expected = value.trim().toLowerCase();
   const unpinned = checkout.keys.length === 0 && (checkout.mode ?? 'check-when-present') === 'check-when-present';
   let problem: string;
   if (!expected) {
@@ -155,7 +157,7 @@ export function checkGate(checkout: PinSet, expected: string, say: Say, offline 
     }
     problem = `${checkout.source} pins keys or requires signatures, but UPDATE_PINS_SHA256 is not set in this environment, so nothing is signed. A repository admin who has checked the pins sets it to ${actual}`;
   } else if (!/^[0-9a-f]{64}$/.test(expected)) {
-    problem = 'UPDATE_PINS_SHA256 is not a SHA-256 in hex: nothing is signed';
+    problem = `UPDATE_PINS_SHA256 is ${JSON.stringify(value)}, not a SHA-256 in hex (64 characters 0-9 and a-f): nothing is signed. This checkout's pins have the fingerprint ${actual}`;
   } else if (expected !== actual) {
     problem = `${checkout.source}'s pins have the fingerprint ${actual}, but UPDATE_PINS_SHA256 is ${expected}: the pins changed without a repository admin's agreement, so nothing is signed. If the change is right, the admin sets UPDATE_PINS_SHA256 to ${actual}. A hotfix on a release line from before a key change is signed offline, with the value left alone: see "A hotfix on an older line" in the README`;
   } else {

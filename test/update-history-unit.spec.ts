@@ -700,13 +700,21 @@ test.describe('the gate outside the repository (review 5, M1 b)', () => {
       const result = gate(history.dir, agreed);
       expect(result.status, JSON.stringify(changed)).toBe(1);
       expect(`${result.stdout}${result.stderr}`).toContain('the pins changed without a repository admin\'s agreement, so nothing is signed');
+      // Both values, so the admin sees which is which.
+      expect(`${result.stdout}${result.stderr}`).toContain(`pins have the fingerprint ${fingerprint(history.dir)}, but UPDATE_PINS_SHA256 is ${agreed}:`);
       // And it says how an old-line hotfix gets out, where the README says it.
       expect(`${result.stdout}${result.stderr}`).toContain('A hotfix on a release line from before a key change is signed offline, with the value left alone: see "A hotfix on an older line" in the README');
     }
     expect(readFileSync(path.join(ROOT, 'README.md'), 'utf8')).toContain('**A hotfix on an older line.**');
-    // A value that isn't a fingerprint at all.
+    // A value that isn't a fingerprint at all: refused, with both values shown.
     history.next({ keys: [A] });
-    expect(gate(history.dir, 'yes').status).toBe(1);
+    const wrong = gate(history.dir, 'yes');
+    expect(wrong.status).toBe(1);
+    expect(`${wrong.stdout}${wrong.stderr}`).toContain(`UPDATE_PINS_SHA256 is "yes", not a SHA-256 in hex (64 characters 0-9 and a-f): nothing is signed. This checkout's pins have the fingerprint ${agreed}`);
+    // Upper-case hex, as someone may paste it, is the same value (review 6).
+    const upper = gate(history.dir, agreed.toUpperCase());
+    expect(upper.status, upper.stdout + upper.stderr).toBe(0);
+    expect(upper.stdout).toContain(`The pins have the fingerprint the environment expects (${agreed})`);
   });
 
   test('offline, the run signs nothing: a missing or different value is reported, not enforced; any other UPDATE_SIGNING enforces it', () => {
