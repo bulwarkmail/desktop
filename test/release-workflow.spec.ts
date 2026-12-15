@@ -40,3 +40,31 @@ test('Windows publishes a blockmap next to each installer, and the build makes t
   const config = readFileSync(path.join(ROOT, 'electron-builder.yml'), 'utf8');
   expect(config).toMatch(/^ {2}differentialPackage: true$/m);
 });
+
+function job(name: string): string {
+  const start = workflow.indexOf(`\n  ${name}:\n`);
+  if (start === -1) throw new Error(`no job named ${name}`);
+  const next = workflow.slice(start + 1).search(/\n {2}[a-z][a-z0-9-]*:\n/);
+  return next === -1 ? workflow.slice(start) : workflow.slice(start, start + 1 + next);
+}
+
+// The update manifests' signatures (src/main/update-keys.ts): signed by a job that holds the key
+// and no write token, and the release waits for it and publishes the .sig files.
+test('a job of its own signs the update manifests, and the release waits for it', () => {
+  const sign = job('sign-manifests');
+  expect(sign).toContain('node scripts/sign-update-manifests.mjs manifests');
+  expect(sign).toContain('pattern: manifests-*');
+  expect(sign).toMatch(/permissions:\n\s+contents: read\n/);
+  expect(sign).not.toMatch(/contents: write|id-token|GITHUB_TOKEN/);
+  expect(sign).toContain("environment: ${{ contains(needs.prepare.outputs.version, '-') && 'beta' || 'release' }}");
+  expect(sign).toContain('npm ci --ignore-scripts');
+  // The key only in the step that signs, and gone at its end.
+  expect(workflow.split('secrets.BULWARK_UPDATE_SIGNING_KEY').length).toBe(2);
+  expect(step('Sign the update manifests')).toContain('rm -f "$RUNNER_TEMP/update-signing-key.json"');
+  expect(step('Upload signatures')).toContain('name: release-signatures');
+  expect(job('release')).toMatch(/needs: \[[^\]]*sign-manifests[^\]]*\]/);
+  // Every build job hands its manifests over.
+  for (const name of ['manifests-windows', 'manifests-macos', 'manifests-linux-${{ matrix.arch }}']) expect(workflow).toContain(`name: ${name}\n`);
+  expect(job('release')).toContain('pattern: release-*');
+  expect(step('Publish')).toContain('gh release upload "$tag" release/* --clobber');
+});

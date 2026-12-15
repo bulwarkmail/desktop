@@ -18,6 +18,9 @@ name: Release
 # `release` environment a stable tag publishes through doesn't exist yet, and GitHub creates
 # it with no reviewers, so until someone sets it up a pushed tag publishes with nobody looking
 # too. Whoever can publish here can put code on every install.
+# The update manifests get a signature of our own (latest.yml.sig and so on) from the
+# sign-manifests job once the BULWARK_UPDATE_SIGNING_KEY secret exists: see "Update
+# signatures" in the README.
 # See "First stable release" in the README. Actions are pinned by commit.
 
 on:
@@ -242,6 +245,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # The same manifests again, small, for the job that signs them.
+      - name: Upload manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: manifests-windows
+          path: |
+            release/*.yml
+            !release/builder-debug.yml
+          if-no-files-found: error
+          retention-days: 7
+
   macos:
     name: macOS (universal)
     needs: prepare
@@ -387,6 +401,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: manifests-macos
+          path: |
+            release/*.yml
+            !release/builder-debug.yml
+          if-no-files-found: error
+          retention-days: 7
+
   linux:
     name: Linux (${{ matrix.arch }})
     needs: prepare
@@ -493,6 +517,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: manifests-linux-${{ matrix.arch }}
+          path: |
+            release/*.yml
+            !release/builder-debug.yml
+          if-no-files-found: error
+          retention-days: 7
+
   # A known hole in a crate the helper links in holds the release back. Whether it matters is
   # for a person to decide, in native/Cargo.lock or with an ignore in `audit.toml`.
   audit-native:
@@ -518,9 +552,73 @@ jobs:
         working-directory: native
         run: cargo audit
 
+  # The update manifests' signatures, which the app checks once a key is pinned
+  # (src/main/update-keys.ts; "Update signatures" in the README). A job of its own: it holds
+  # the signing key and no write token, and the release job, which holds the token, runs no
+  # checked-out code. It runs in the same environment as the release job, so a stable
+  # release's key waits for the same reviewer. Without the BULWARK_UPDATE_SIGNING_KEY secret
+  # it signs nothing and says so, and the release goes out as before. With it, a manifest it
+  # can't sign stops the release.
+  sign-manifests:
+    name: Sign the update manifests
+    needs: [prepare, windows, macos, linux]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ contains(needs.prepare.outputs.version, '-') && 'beta' || 'release' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+
+      # Only esbuild and the noble packages are used here: no install scripts, no Electron.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Download manifests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: manifests-*
+          path: manifests
+          merge-multiple: true
+
+      # The key goes to a file only the script reads, and is gone before the step ends.
+      - name: Sign the update manifests
+        env:
+          SIGNING_KEY: ${{ secrets.BULWARK_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            umask 077
+            printf '%s' "$SIGNING_KEY" > "$RUNNER_TEMP/update-signing-key.json"
+            export BULWARK_UPDATE_SIGNING_KEY_FILE="$RUNNER_TEMP/update-signing-key.json"
+          fi
+          unset SIGNING_KEY
+          status=0
+          node scripts/sign-update-manifests.mjs manifests || status=$?
+          rm -f "$RUNNER_TEMP/update-signing-key.json"
+          exit "$status"
+
+      # Named like the build artifacts, so the release job takes the .sig files along.
+      - name: Upload signatures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-signatures
+          path: manifests/*.yml.sig
+          if-no-files-found: ignore
+          retention-days: 7
+
   release:
     name: Publish the release
-    needs: [prepare, windows, macos, linux, audit-native]
+    needs: [prepare, windows, macos, linux, audit-native, sign-manifests]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
