@@ -292,6 +292,26 @@ test.describe('the steps that guard publishing, run with bash (review 3, L2)', (
     }
   });
 
+  test('a stable release below the highest stable tag is not made Latest (review 5, L5)', () => {
+    const bin = path.join(work, 'bin');
+    mkdirSync(bin);
+    const calls = path.join(work, 'gh-calls');
+    // gh: the repository's tags for `api`, and every other call written down.
+    writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nif [ "$1" = api ]; then printf '%s\\n' $TAGS; exit 0; fi\necho "$*" >> "${calls.replace(/\\/g, '/')}"\n`, { mode: 0o755 });
+    mkdirSync(path.join(work, 'release'));
+    writeFileSync(path.join(work, 'notes.md'), 'notes');
+    const publish = (version: string, tags: string) => {
+      writeFileSync(calls, '');
+      const result = runStep('Publish', work, work, { VERSION: version, TAGS: tags, SHA: 'abc', GH_REPO: 'o/r', SIGNING_MODE: '', GITHUB_STEP_SUMMARY: path.join(work, 'summary'), PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+      expect(result.status, result.out).toBe(0);
+      return readFileSync(calls, 'utf8').split('\n').find((line) => line.startsWith('release create')) ?? '';
+    };
+    expect(publish('1.2.1', 'v1.3.0 v1.2.0 v1.3.0-beta.2')).toContain('--latest=false');
+    expect(publish('1.3.1', 'v1.3.0 v1.2.0 v1.4.0-beta.1')).not.toContain('--latest=false');
+    expect(publish('1.10.0', 'v1.9.0 v1.2.0')).not.toContain('--latest=false');
+    expect(publish('1.4.0-beta.2', 'v1.3.0')).toContain('--prerelease --latest=false');
+  });
+
   test('the signing job records the manifests and their .sig files after signing', () => {
     mkdirSync(path.join(work, 'manifests'));
     for (const [name, text] of Object.entries(signed)) writeFileSync(path.join(work, 'manifests', name), text);

@@ -883,6 +883,12 @@ jobs:
           flags=()
           case "$VERSION" in
             *-*) flags+=(--prerelease --latest=false) ;;
+            *)
+              # A hotfix on an older line must not become Latest: installs above it would fetch its
+              # manifest and, after a rotation, refuse it.
+              newest="$({ gh api "repos/$GH_REPO/tags" --paginate --jq '.[].name' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' || true; echo "$VERSION"; } | sort -V | tail -n 1)"
+              if [ "$newest" != "$VERSION" ]; then flags+=(--latest=false); fi
+              ;;
           esac
           gh release create "$tag" --draft --target "$SHA" --title "Bulwark $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
           gh release upload "$tag" release/* --clobber
