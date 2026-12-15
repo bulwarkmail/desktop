@@ -652,46 +652,6 @@ test.describe('the signing script', () => {
 
   const sigs = (dir: string) => readdirSync(dir).filter((name) => name.endsWith('.sig')).sort();
 
-  test('without a key it signs nothing, says why and succeeds', () => {
-    const dir = release();
-    try {
-      const result = run([dir]);
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain('No update signing key is configured (BULWARK_UPDATE_SIGNING_KEY_FILE is not set)');
-      expect(readdirSync(dir).filter((name) => name.endsWith('.sig'))).toEqual([]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test('a key that is configured but not there fails the release', () => {
-    const dir = release();
-    try {
-      const result = run([dir], path.join(dir, 'no-such-key.json'));
-      expect(result.status).toBe(1);
-      expect(readdirSync(dir).filter((name) => name.endsWith('.sig'))).toEqual([]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test('only update manifests are signed: electron-builder.yml or any other *.yml stops it (L5)', () => {
-    for (const other of ['electron-builder.yml', 'builder-debug.yml', '-x-linux.yml']) {
-      const dir = release();
-      try {
-        copyFileSync(path.join(FIXTURE, 'latest.yml'), path.join(dir, other));
-        const keyFile = path.join(dir, 'key.json');
-        writeFileSync(keyFile, JSON.stringify(signer));
-        const result = run([dir], keyFile);
-        expect(result.status, other).toBe(1);
-        expect(result.stderr).toContain(`not update manifests: ${other}`);
-        expect(sigs(dir)).toEqual([]);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    }
-  });
-
   test('verify, with no key pinned in the app, says so and passes', () => {
     const dir = release();
     for (const name of ['latest-linux.yml', 'latest-linux-arm64.yml']) copyFileSync(path.join(FIXTURE, 'latest.yml'), path.join(dir, name));
@@ -700,24 +660,6 @@ test.describe('the signing script', () => {
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain('No update key is pinned anywhere: 5 manifest(s) not checked.');
       expect(result.stdout).toContain('pins: this checkout (nothing)');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test('with the key, every manifest gets a .sig the app accepts', async () => {
-    const dir = release();
-    try {
-      const keyFile = path.join(dir, 'key.json');
-      writeFileSync(keyFile, JSON.stringify(signer));
-      const result = run([dir], keyFile);
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout + result.stderr).not.toContain(signer.secretKey);
-      expect(sigs(dir)).toEqual(['beta.yml.sig', 'latest-mac.yml.sig', 'latest.yml.sig']);
-      for (const name of ['latest.yml', 'latest-mac.yml', 'beta.yml']) {
-        const signature = readFileSync(path.join(dir, `${name}.sig`), 'utf8');
-        expect(await checkManifest({ mode: 'require', keys: [SIGNER], fileName: name, manifest: readFileSync(path.join(dir, name)), signature }), name).toMatchObject({ ok: true });
-      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -878,20 +820,7 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
       // One added, one missing, a line that isn't one.
       expect(() => checkExpected(dir, `${hash('latest.yml')}  latest.yml\n`)).toThrow(/not the ones the release run recorded/);
       expect(() => checkExpected(dir, `${list}rm -rf /\n`)).toThrow(/isn't a sha256sum line/);
-      // From the command line: refused, nothing signed; with the right list, signed.
-      const keyFile = path.join(dir, 'key.json');
-      writeFileSync(keyFile, JSON.stringify(signer));
-      writeFileSync(path.join(dir, 'list'), list);
-      const script = path.join(ROOT, 'scripts', 'sign-update-manifests.mjs');
-      const sign = () => spawnSync(process.execPath, [script, 'sign', dir, '--tag', 'v1.2.0', '--pins', NO_PINS, '--expect', path.join(dir, 'list')], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, BULWARK_UPDATE_SIGNING_KEY_FILE: keyFile } });
-      let result = sign();
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain('is not the file the release run recorded');
-      copyFileSync(path.join(FIXTURE, 'latest.yml'), path.join(dir, 'latest-mac.yml'));
-      result = sign();
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain('The manifests are the ones the release run recorded.');
-      expect(readdirSync(dir).filter((name) => name.endsWith('.sig')).sort()).toEqual(['latest-mac.yml.sig', 'latest.yml.sig']);
+      // From the command line: test/update-history-unit.spec.ts, in a repository of its own.
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -964,8 +893,10 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
       expect(result.status).toBe(1);
       expect(result.stdout).toContain(`pins: ${json} (run), deciding`);
       expect(result.stdout).toContain('pins: this checkout (nothing)');
+      // Signing and the count never take --pins (review 5, L2).
       result = cli('pinned', '--tag', 'v1.2.0', '--pins', json);
-      expect(result.stdout.trim()).toBe(String(1 + UPDATE_KEYS.length));
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('--pins is only for verify and check-pins');
       expect(cli('pinned').status).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });

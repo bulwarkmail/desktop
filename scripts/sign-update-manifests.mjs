@@ -5,7 +5,7 @@
 // Nothing a caller names is ever run. Which pins decide: scripts/update-manifests.ts, and
 // "Update signatures" in the README.
 //
-//   node scripts/sign-update-manifests.mjs sign <folder> --tag v<version> [--pins <file>] [--expect <hash list>]
+//   node scripts/sign-update-manifests.mjs sign <folder> --tag v<version> [--expect <hash list>]
 //       Signs every update manifest in the folder (latest*.yml, beta*.yml, rc*.yml, alpha*.yml;
 //       any other *.yml there, electron-builder.yml included, is refused) into <manifest>.sig,
 //       and checks each signature before it says done. The key comes from the file that
@@ -40,8 +40,8 @@
 //       Makes a new key pair, writes the key file (one line of JSON, readable by its owner only)
 //       and prints the entry to pin in src/main/update-pins.json. Refuses to overwrite a file.
 //
-// --pins <file> takes a pins file (the JSON of src/main/update-pins.json) in place of the earlier
-// tags' pins. Without it, git reads the tags of the checkout this script is in (not of the folder
+// --pins <file> (verify and check-pins only) takes a pins file (the JSON of
+// src/main/update-pins.json) in place of the earlier tags' pins, for a check by hand. Without it, git reads the tags of the checkout this script is in (not of the folder
 // it is started from), and a shallow clone, one without release tags, or any git failure stops it.
 //
 // CI signs in the sign-manifests job of release.yml, checks before publishing in the release job,
@@ -94,11 +94,15 @@ function option(args, name) {
   return args[at + 1];
 }
 
-/** The field's pins (earlier tags, or --pins) and this checkout's, all read as data. */
-function pinsFor(lib, args) {
+/**
+ * The field's pins (earlier tags, or --pins) and this checkout's, all read as data. --pins only
+ * where `pinsAllowed`: verify and check-pins. Signing and the count always read the tags.
+ */
+function pinsFor(lib, args, pinsAllowed = false) {
   const tag = option(args, '--tag');
   if (!tag || !/^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(tag)) throw new Error('Give the release with --tag v<version>');
   const pinsFile = option(args, '--pins');
+  if (pinsFile && !pinsAllowed) throw new Error('--pins is only for verify and check-pins: signing and the count of pinned keys always read the field from the tags');
   const { field, tags } = pinsFile ? { field: [lib.readPinsFile(pinsFile)], tags: undefined } : lib.fieldFromGit(tag, lib.gitIn(ROOT));
   const checkout = { ...lib.readPinsFile(path.join(ROOT, lib.PINS_PATH)), source: 'this checkout' };
   return { tag, pins: { field, checkout, tags } };
@@ -143,7 +147,7 @@ try {
   } else if (command === 'verify') {
     const lib = await load();
     const folder = folderArgument(argument);
-    const { tag, pins } = pinsFor(lib, args);
+    const { tag, pins } = pinsFor(lib, args, true);
     const failed = await lib.verifyFolder(folder, pins, say, { tag, complete: true });
     if (failed.length) throw new Error(`${failed.length} manifest(s) the installs in the field would refuse: ${failed.join(', ')}`);
   } else {

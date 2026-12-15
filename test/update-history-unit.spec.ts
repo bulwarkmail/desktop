@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { gitEnvironment, releaseTags, REQUIRED_MANIFESTS, type Git } from '../scripts/update-manifests';
 import type { PinnedUpdateKey } from '../src/main/update-pins';
-import { newSigningKey, type SigningKeyFile } from '../src/main/update-signature';
+import { checkManifest, newSigningKey, type SigningKeyFile } from '../src/main/update-signature';
 
 /**
  * The signing script's real command line against a real git history: a repository made here
@@ -473,5 +474,78 @@ test.describe('an incomplete set of tags is not a small field (review 5, L1)', (
     history.release({ keys: [A] }, 'v1.1.0').next({ keys: [A], supportedFrom: 'v1.1.0' });
     // v1.1.0 exists, but it is not before v1.0.5.
     expect(sign(history.dir, 'v1.0.5', 'a').out).toContain('is v1.1.0, which is not a release tag before this one');
+  });
+});
+
+test.describe('the signing script in a repository that pins nothing yet (moved here from the guard spec, review 5, L2)', () => {
+  const unpinned = () => new History({ keys: [] }).release({ keys: [] }, 'v1.0.0');
+  const sigs = (dir: string) => readdirSync(dir).filter((name) => name.endsWith('.sig')).sort();
+
+  test('without a key it signs nothing, says why and succeeds', () => {
+    const folder = manifests();
+    const result = cli(unpinned().dir, ['sign', folder, '--tag', 'v1.2.0']);
+    expect(result.status, result.out).toBe(0);
+    expect(result.out).toContain('No update signing key is configured (BULWARK_UPDATE_SIGNING_KEY_FILE is not set)');
+    expect(sigs(folder)).toEqual([]);
+  });
+
+  test('a key that is configured but not there fails the release', () => {
+    const history = unpinned();
+    const folder = manifests();
+    const result = spawnSync(process.execPath, [path.join(history.dir, 'scripts', 'sign-update-manifests.mjs'), 'sign', folder, '--tag', 'v1.2.0'], { cwd: work, encoding: 'utf8', env: { ...env, BULWARK_UPDATE_SIGNING_KEY_FILE: path.join(work, 'no-such-key.json') } });
+    expect(result.status).toBe(1);
+    expect(sigs(folder)).toEqual([]);
+  });
+
+  test('only update manifests are signed: electron-builder.yml or any other *.yml stops it', () => {
+    const history = unpinned();
+    for (const other of ['electron-builder.yml', 'builder-debug.yml', '-x-linux.yml']) {
+      const folder = manifests();
+      copyFileSync(MANIFEST, path.join(folder, other));
+      const result = cli(history.dir, ['sign', folder, '--tag', 'v1.2.0'], 'a');
+      expect(result.status, other).toBe(1);
+      expect(result.out).toContain(`not update manifests: ${other}`);
+      expect(sigs(folder)).toEqual([]);
+    }
+  });
+
+  test('with the key, every manifest gets a .sig the app accepts', async () => {
+    const folder = manifests();
+    const result = cli(unpinned().dir, ['sign', folder, '--tag', 'v1.2.0'], 'a');
+    expect(result.status, result.out).toBe(0);
+    expect(result.out).not.toContain(keyA.secretKey);
+    expect(sigs(folder)).toEqual(REQUIRED_MANIFESTS.map((name) => `${name}.sig`).sort());
+    for (const name of REQUIRED_MANIFESTS) {
+      const signature = readFileSync(path.join(folder, `${name}.sig`), 'utf8');
+      expect(await checkManifest({ mode: 'require', keys: [A], fileName: name, manifest: readFileSync(path.join(folder, name)), signature }), name).toMatchObject({ ok: true });
+    }
+  });
+
+  test('offline: --expect signs only the manifests the release run recorded', () => {
+    const history = unpinned();
+    const folder = manifests();
+    const hash = (name: string) => createHash('sha256').update(readFileSync(path.join(folder, name))).digest('hex');
+    const list = path.join(work, `list-${(count += 1)}`);
+    writeFileSync(list, REQUIRED_MANIFESTS.map((name) => `${hash(name)}  ${name}\n`).join(''));
+    writeFileSync(path.join(folder, 'latest-mac.yml'), 'version: 9.9.9\n');
+    let result = cli(history.dir, ['sign', folder, '--tag', 'v1.2.0', '--expect', list], 'a');
+    expect(result.status).toBe(1);
+    expect(result.out).toContain('is not the file the release run recorded');
+    expect(sigs(folder)).toEqual([]);
+    copyFileSync(MANIFEST, path.join(folder, 'latest-mac.yml'));
+    result = cli(history.dir, ['sign', folder, '--tag', 'v1.2.0', '--expect', list], 'a');
+    expect(result.status, result.out).toBe(0);
+    expect(result.out).toContain('The manifests are the ones the release run recorded.');
+  });
+
+  test('sign and pinned refuse --pins: they always read the field from the tags', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0');
+    const pins = path.join(work, `pins-${(count += 1)}.json`);
+    writeFileSync(pins, JSON.stringify({ mode: 'check-when-present', keys: [B] }));
+    for (const args of [['sign', manifests(), '--tag', 'v1.1.0', '--pins', pins], ['pinned', '--tag', 'v1.1.0', '--pins', pins]]) {
+      const result = cli(history.dir, args, 'b');
+      expect(result.status, args[0]).toBe(1);
+      expect(result.out).toContain('--pins is only for verify and check-pins');
+    }
   });
 });
