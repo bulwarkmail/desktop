@@ -212,6 +212,8 @@ export const MANIFEST_SOURCES: Readonly<Record<string, string>> = {
   'manifests-linux-arm64': '-linux-arm64',
 };
 const CHANNELS = ['latest', 'beta', 'rc', 'alpha'];
+/** The manifests every release has, one per build job. */
+export const REQUIRED_MANIFESTS: readonly string[] = Object.values(MANIFEST_SOURCES).map((suffix) => `latest${suffix}.yml`).sort();
 
 /**
  * Copies the manifests from the build jobs' artifact folders in `input` (one folder per
@@ -318,14 +320,18 @@ export async function signFolder(folder: string, keyText: string | null, pins: P
  * checkout's verdict is reported as well when it doesn't decide. With nothing pinned anywhere
  * it says so and passes. Gives the names that failed.
  */
-export async function verifyFolder(folder: string, pins: Pins, say: Say, options: { tag?: string } = {}): Promise<string[]> {
+export async function verifyFolder(folder: string, pins: Pins, say: Say, options: { tag?: string; complete?: boolean } = {}): Promise<string[]> {
   const manifests = manifestsIn(folder);
+  // A published release has every platform's manifest (electron-builder's GitHub provider writes
+  // latest*.yml for betas too): one missing is a release some installs never see.
+  const missing = options.complete ? REQUIRED_MANIFESTS.filter((name) => !manifests.includes(name)) : [];
+  for (const name of missing) say(`MISSING ${name}: every release must have it (MANIFEST_SOURCES)`);
   const deciding = decidingSets(pins);
   for (const set of [...pins.field.filter((each) => each.keys.length > 0), pins.checkout]) say(`pins: ${describe(set)}${deciding.includes(set) ? ', deciding' : ''}`);
   checkPins(pins);
   if (deciding.length === 0) {
     say(`No update key is pinned anywhere: ${manifests.length} manifest(s) not checked.`);
-    return [];
+    return missing;
   }
   const failed: string[] = [];
   for (const name of manifests) {
@@ -352,5 +358,5 @@ export async function verifyFolder(folder: string, pins: Pins, say: Say, options
       say(`  ${pins.checkout.source}: ${own.ok ? 'accepted too' : `not accepted (${own.reason}); expected only for the release that replaces a stolen key`}`);
     }
   }
-  return failed;
+  return [...missing, ...failed];
 }

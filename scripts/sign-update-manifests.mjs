@@ -18,7 +18,8 @@
 //   node scripts/sign-update-manifests.mjs verify <folder> --tag v<version> [--pins <file>]
 //       Checks each update manifest in the folder against its .sig, as an install in "require"
 //       would, with the pins of the releases installs run now, and its version against the tag.
-//       Says which pins it used, and whether this checkout's would accept it too.
+//       Says which pins it used, and whether this checkout's would accept it too. A release must
+//       have every platform's latest*.yml (MANIFEST_SOURCES); one missing fails it.
 //
 //   node scripts/sign-update-manifests.mjs pinned --tag v<version>
 //       Prints how many keys the field's and this checkout's pins hold together, for the release
@@ -143,7 +144,7 @@ try {
     const lib = await load();
     const folder = folderArgument(argument);
     const { tag, pins } = pinsFor(lib, args);
-    const failed = await lib.verifyFolder(folder, pins, say, { tag });
+    const failed = await lib.verifyFolder(folder, pins, say, { tag, complete: true });
     if (failed.length) throw new Error(`${failed.length} manifest(s) the installs in the field would refuse: ${failed.join(', ')}`);
   } else {
     const lib = await load();

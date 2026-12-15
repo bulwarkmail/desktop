@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { releaseTags, type Git } from '../scripts/update-manifests';
+import { releaseTags, REQUIRED_MANIFESTS, type Git } from '../scripts/update-manifests';
 import type { PinnedUpdateKey } from '../src/main/update-pins';
 import { newSigningKey, type SigningKeyFile } from '../src/main/update-signature';
 
@@ -132,11 +132,11 @@ class History {
   }
 }
 
-/** A folder with the release's manifests, as the signing job has them. */
+/** A folder with the release's manifests, every platform's, as the signing job has them. */
 function manifests(): string {
   const dir = path.join(work, `manifests-${(count += 1)}`);
   mkdirSync(dir);
-  copyFileSync(MANIFEST, path.join(dir, 'latest.yml'));
+  for (const name of REQUIRED_MANIFESTS) copyFileSync(MANIFEST, path.join(dir, name));
   return dir;
 }
 
@@ -375,4 +375,17 @@ test.describe('a pins change is checked, not warned about (review 4, M3)', () =>
     expect(checkPins(history.dir).out).toContain('can be signed for the installs in the field with key-a');
     expect(checkPins(history.clone('--no-tags')).out).toContain('no release tags');
   });
+});
+
+test('verify fails a release that lacks a platform\'s manifest (review 4, L2)', () => {
+  const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0');
+  const folder = manifests();
+  expect(cli(history.dir, ['sign', folder, '--tag', 'v1.2.0'], 'a').status).toBe(0);
+  expect(cli(history.dir, ['verify', folder, '--tag', 'v1.2.0']).status).toBe(0);
+  rmSync(path.join(folder, 'latest-mac.yml'));
+  rmSync(path.join(folder, 'latest-mac.yml.sig'));
+  const result = cli(history.dir, ['verify', folder, '--tag', 'v1.2.0']);
+  expect(result.status).toBe(1);
+  expect(result.out).toContain('MISSING latest-mac.yml');
+  expect(REQUIRED_MANIFESTS).toEqual(['latest-linux-arm64.yml', 'latest-linux.yml', 'latest-mac.yml', 'latest.yml']);
 });

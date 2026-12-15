@@ -212,6 +212,20 @@ test.describe('the steps that guard publishing, run with bash (review 3, L2)', (
     expect(result.out).toContain('latest.yml.sig comes from more than one build artifact');
   });
 
+  test('only plain names, compared without case, and nothing that looks like a manifest without being named one (review 4, L2)', () => {
+    for (const [artifact, name] of [['release-linux-arm64', 'latest.YML'], ['release-linux-arm64', 'latest.yml.SIG'], ['release-linux-arm64', 'latest.yml '], ['release-linux-arm64', 'Latest.yml'], ['release-macos', 'a b.zip'], ['release-macos', 'latest.yaml']] as const) {
+      rmSync(path.join(work, 'artifacts'), { recursive: true, force: true });
+      rmSync(path.join(work, 'release'), { recursive: true, force: true });
+      artifacts({ 'release-windows': { 'latest.yml': signed['latest.yml'] }, [artifact]: { [name]: 'x' } });
+      const result = assembled();
+      expect(result.status, name).not.toBe(0);
+    }
+    rmSync(path.join(work, 'artifacts'), { recursive: true, force: true });
+    rmSync(path.join(work, 'release'), { recursive: true, force: true });
+    artifacts({ 'release-windows': { 'latest.yml': signed['latest.yml'], 'Bulwark-Setup-1.2.0-x64.exe': 'x' }, 'release-macos': { 'latest-mac.yml': signed['latest-mac.yml'] } });
+    expect(assembled().status).toBe(0);
+  });
+
   test('what goes out must be what was recorded after signing, .sig files included', () => {
     artifacts({ 'release-windows': { 'latest.yml': signed['latest.yml'], 'latest-mac.yml': signed['latest-mac.yml'] }, 'release-signatures': { 'latest.yml.sig': signed['latest.yml.sig'], 'latest-mac.yml.sig': signed['latest-mac.yml.sig'] } });
     signedList(signed);

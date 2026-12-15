@@ -704,23 +704,33 @@ jobs:
           pattern: release-*
           path: artifacts
 
+      # Only plain names; a name that differs from another only in case, or looks like a manifest
+      # or a signature without being named exactly like one (latest.YML), stops it: nothing is
+      # published that the check below doesn't see.
       - name: Put the release together
         shell: bash
         run: |
           set -euo pipefail
           shopt -s nullglob dotglob
           mkdir release
+          declare -A seen=()
           for artifact in artifacts/*/; do
             for file in "$artifact"*; do
               name="${file##*/}"
-              if [ ! -f "$file" ]; then
-                echo "::error title=Release files::$file is not a file."
+              lower="${name,,}"
+              if [ ! -f "$file" ] || ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+                echo "::error title=Release files::$file is not a file with a plain name."
                 exit 1
               fi
-              if [ -e "release/$name" ]; then
-                echo "::error title=Release files::$name comes from more than one build artifact."
+              if [[ "$lower" =~ \.(yml|yaml)(\.sig)?$ ]] && ! [[ "$name" =~ \.yml(\.sig)?$ ]]; then
+                echo "::error title=Release files::$name looks like an update manifest or its signature, but isn't named as one."
                 exit 1
               fi
+              if [ -n "${seen[$lower]:-}" ]; then
+                echo "::error title=Release files::$name comes from more than one build artifact (names compared without case)."
+                exit 1
+              fi
+              seen[$lower]=1
               cp -- "$file" "release/$name"
             done
           done

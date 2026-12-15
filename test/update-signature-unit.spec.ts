@@ -694,10 +694,11 @@ test.describe('the signing script', () => {
 
   test('verify, with no key pinned in the app, says so and passes', () => {
     const dir = release();
+    for (const name of ['latest-linux.yml', 'latest-linux-arm64.yml']) copyFileSync(path.join(FIXTURE, 'latest.yml'), path.join(dir, name));
     try {
       const result = run(['verify', dir]);
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain('No update key is pinned anywhere: 3 manifest(s) not checked.');
+      expect(result.stdout).toContain('No update key is pinned anywhere: 5 manifest(s) not checked.');
       expect(result.stdout).toContain('pins: this checkout (nothing)');
     } finally {
       rmSync(dir, { recursive: true, force: true });
