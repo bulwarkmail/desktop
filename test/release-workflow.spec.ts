@@ -58,6 +58,7 @@ test('a job of its own signs the update manifests, and the release waits for it'
   expect(sign).not.toMatch(/contents: write|id-token|GITHUB_TOKEN/);
   expect(sign).toContain("environment: ${{ contains(needs.prepare.outputs.version, '-') && 'beta' || 'release' }}");
   expect(sign).toContain('npm ci --ignore-scripts');
+  expect(sign).not.toContain('cache: npm');
   // The key only in the step that signs, and gone at its end.
   expect(workflow.split('secrets.BULWARK_UPDATE_SIGNING_KEY').length).toBe(2);
   expect(step('Sign the update manifests')).toContain('rm -f "$RUNNER_TEMP/update-signing-key.json"');
@@ -67,4 +68,17 @@ test('a job of its own signs the update manifests, and the release waits for it'
   for (const name of ['manifests-windows', 'manifests-macos', 'manifests-linux-${{ matrix.arch }}']) expect(workflow).toContain(`name: ${name}\n`);
   expect(job('release')).toContain('pattern: release-*');
   expect(step('Publish')).toContain('gh release upload "$tag" release/* --clobber');
+});
+
+// With a key pinned in the app, a release that went out unsigned must not pass unnoticed: the
+// published manifests are checked as installs download them, by a read-only job.
+test('the published release is verified against the pinned keys', () => {
+  const verify = job('verify-signatures');
+  expect(verify).toMatch(/needs: \[[^\]]*release[^\]]*\]/);
+  expect(verify).toMatch(/permissions:\n\s+contents: read\n/);
+  expect(verify).not.toMatch(/contents: write|id-token|secrets\.BULWARK/);
+  expect(verify).toContain(`gh release download "v$VERSION" -p '*.yml' -p '*.yml.sig'`);
+  expect(verify).toContain('node scripts/sign-update-manifests.mjs verify "$RUNNER_TEMP/published"');
+  // The release job itself still runs no checked-out code.
+  expect(job('release')).not.toContain('actions/checkout');
 });

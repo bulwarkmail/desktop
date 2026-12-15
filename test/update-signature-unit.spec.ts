@@ -12,6 +12,7 @@ import { SIGNATURE_CONTEXTS, type SignatureContext } from '../src/main/pqc/ids';
 import { compositePublicKey, isAcceptableCompositePublicKey, signComposite, verifyComposite } from '../src/main/pqc/signature';
 import { UPDATE_KEYS, UPDATE_SIGNATURE_MODE, type PinnedUpdateKey } from '../src/main/update-keys';
 import { acceptDownload, judgeFeedVersion, manifestRefused } from '../src/main/update-rules';
+import { signFolder, verifyFolder } from '../scripts/update-manifests';
 import {
   checkManifest,
   guardUpdateRequests,
@@ -43,6 +44,13 @@ const fixtureSig = readFileSync(path.join(FIXTURE, 'latest.yml.sig'), 'utf8');
 const testKey = JSON.parse(readFileSync(path.join(FIXTURE, 'test-public-key.json'), 'utf8')) as { alg: string; publicKey: string };
 const PIN: PinnedUpdateKey = { name: 'test-1', alg: 'mldsa65-ed25519', publicKey: testKey.publicKey };
 const CONTEXT = SIGNATURE_CONTEXTS.desktopUpdateManifest;
+
+/** Public keys of the test fixtures here and of the webmail's composite vectors: never to be pinned. */
+function isTestKey(publicKey: string): boolean {
+  const vectors = JSON.parse(readFileSync(path.join(ROOT, 'src', 'main', 'pqc', 'mldsa65-ed25519.bulwark.json'), 'utf8')) as { publicKey: string; mustFail: { publicKey: string }[] };
+  const known = [testKey.publicKey, vectors.publicKey, ...vectors.mustFail.map((entry) => entry.publicKey)].map((key) => (key === testKey.publicKey ? key : Buffer.from(key, 'hex').toString('base64')));
+  return known.includes(publicKey);
+}
 
 /** A key made for this run, and its pin. */
 let signer: SigningKeyFile;
@@ -173,6 +181,13 @@ test.describe('pinned keys', () => {
     for (const key of UPDATE_KEYS) expect(await isUsablePin(key), key.name).toBe(true);
     // Requiring signatures with nothing pinned would check nothing: never ship that.
     if (UPDATE_SIGNATURE_MODE === 'require') expect(UPDATE_KEYS.length).toBeGreaterThan(0);
+    expect(UPDATE_KEYS.filter((key) => isTestKey(key.publicKey)).map((key) => key.name), 'test keys in the pin slot').toEqual([]);
+  });
+
+  test('the test keys are recognised as such, so the pin slot refuses them (L1)', () => {
+    expect(isTestKey(testKey.publicKey)).toBe(true);
+    expect(isTestKey(PIN.publicKey)).toBe(true);
+    expect(isTestKey(signer.publicKey)).toBe(false);
   });
 
   test('a pin that could never verify is not usable', async () => {
@@ -519,9 +534,11 @@ test.describe('the signing script', () => {
 
   function release(): string {
     const dir = mkdtempSync(path.join(tmpdir(), 'bulwark-manifests-'));
-    for (const name of ['latest.yml', 'latest-mac.yml', 'beta.yml', 'builder-debug.yml']) copyFileSync(path.join(FIXTURE, 'latest.yml'), path.join(dir, name));
+    for (const name of ['latest.yml', 'latest-mac.yml', 'beta.yml']) copyFileSync(path.join(FIXTURE, 'latest.yml'), path.join(dir, name));
     return dir;
   }
+
+  const sigs = (dir: string) => readdirSync(dir).filter((name) => name.endsWith('.sig')).sort();
 
   test('without a key it signs nothing, says why and succeeds', () => {
     const dir = release();
@@ -546,7 +563,35 @@ test.describe('the signing script', () => {
     }
   });
 
-  test('with the key, every manifest gets a .sig the app accepts, and builder-debug.yml none', async () => {
+  test('only update manifests are signed: electron-builder.yml or any other *.yml stops it (L5)', () => {
+    for (const other of ['electron-builder.yml', 'builder-debug.yml', '-x-linux.yml']) {
+      const dir = release();
+      try {
+        copyFileSync(path.join(FIXTURE, 'latest.yml'), path.join(dir, other));
+        const keyFile = path.join(dir, 'key.json');
+        writeFileSync(keyFile, JSON.stringify(signer));
+        const result = run([dir], keyFile);
+        expect(result.status, other).toBe(1);
+        expect(result.stderr).toContain(`not update manifests: ${other}`);
+        expect(sigs(dir)).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('verify, with no key pinned in the app, says so and passes', () => {
+    const dir = release();
+    try {
+      const result = run(['verify', dir]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('No update key is pinned in the app: 3 manifest(s) not checked.');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('with the key, every manifest gets a .sig the app accepts', async () => {
     const dir = release();
     try {
       const keyFile = path.join(dir, 'key.json');
@@ -554,7 +599,7 @@ test.describe('the signing script', () => {
       const result = run([dir], keyFile);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout + result.stderr).not.toContain(signer.secretKey);
-      expect(readdirSync(dir).filter((name) => name.endsWith('.sig')).sort()).toEqual(['beta.yml.sig', 'latest-mac.yml.sig', 'latest.yml.sig']);
+      expect(sigs(dir)).toEqual(['beta.yml.sig', 'latest-mac.yml.sig', 'latest.yml.sig']);
       for (const name of ['latest.yml', 'latest-mac.yml', 'beta.yml']) {
         const signature = readFileSync(path.join(dir, `${name}.sig`), 'utf8');
         expect(await checkManifest({ mode: 'require', keys: [SIGNER], fileName: name, manifest: readFileSync(path.join(dir, name)), signature }), name).toMatchObject({ ok: true });
@@ -570,6 +615,8 @@ test.describe('the signing script', () => {
       const file = path.join(dir, 'key.json');
       const made = run(['keygen', file]);
       expect(made.status, made.stderr).toBe(0);
+      // One line, so a CI secret holds it whole.
+      expect(readFileSync(file, 'utf8').trimEnd().split('\n')).toHaveLength(1);
       const key = JSON.parse(readFileSync(file, 'utf8')) as { secretKey: string; publicKey: string };
       expect(made.stdout).toContain(key.publicKey);
       expect(made.stdout).not.toContain(key.secretKey);
@@ -586,6 +633,57 @@ test.describe('the signing script', () => {
   test('a key file with another algorithm id is refused', async () => {
     await expect(readSigningKey(JSON.stringify({ ...signer, alg: 'ed25519' }))).rejects.toThrow(/algorithm/);
     await expect(readSigningKey(JSON.stringify({ ...signer, publicKey: PIN.publicKey.replace(/^./, (c) => (c === 'A' ? 'B' : 'A')) }))).rejects.toThrow(/publicKey/);
+  });
+});
+
+test.describe('signing and verifying a release once a key is pinned (M5)', () => {
+  function release(): string {
+    const dir = mkdtempSync(path.join(tmpdir(), 'bulwark-pinned-'));
+    for (const name of ['latest.yml', 'latest-linux.yml']) copyFileSync(path.join(FIXTURE, 'latest.yml'), path.join(dir, name));
+    return dir;
+  }
+  const quiet = () => {};
+
+  test('a missing key is an error once one is pinned', async () => {
+    const dir = release();
+    try {
+      await expect(signFolder(dir, null, [SIGNER], quiet)).rejects.toThrow(/the app pins one/);
+      // Nothing pinned: it says so and signs nothing.
+      const lines: string[] = [];
+      expect(await signFolder(dir, null, [], (line) => lines.push(line))).toBe(0);
+      expect(lines[0]).toContain('go out unsigned');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a key the app does not pin signs nothing', async () => {
+    const dir = release();
+    try {
+      await expect(signFolder(dir, JSON.stringify(signer), [PIN], quiet)).rejects.toThrow(/not one the app pins/);
+      expect(readdirSync(dir).filter((name) => name.endsWith('.sig'))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('verify passes a signed release and names each manifest without a valid signature', async () => {
+    const dir = release();
+    try {
+      expect(await signFolder(dir, JSON.stringify(signer), [PIN, SIGNER], quiet)).toBe(2);
+      const lines: string[] = [];
+      expect(await verifyFolder(dir, [SIGNER], (line) => lines.push(line))).toEqual([]);
+      expect(lines).toEqual(['ok latest-linux.yml: latest-linux.yml is signed with the key run', 'ok latest.yml: latest.yml is signed with the key run']);
+      // A signature lost on the way, and one for another manifest.
+      rmSync(path.join(dir, 'latest-linux.yml.sig'));
+      expect(await verifyFolder(dir, [SIGNER], quiet)).toEqual(['latest-linux.yml']);
+      copyFileSync(path.join(dir, 'latest.yml.sig'), path.join(dir, 'latest-linux.yml.sig'));
+      expect(await verifyFolder(dir, [SIGNER], quiet)).toEqual(['latest-linux.yml']);
+      // Signed by a key that isn't pinned.
+      expect(await verifyFolder(dir, [PIN], quiet)).toEqual(['latest-linux.yml', 'latest.yml']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

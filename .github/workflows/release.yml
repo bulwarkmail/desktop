@@ -574,11 +574,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # No npm cache in the job that holds the key: what it runs comes from the lockfile, fresh.
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
-          cache: npm
 
       # Only esbuild and the noble packages are used here: no install scripts, no Electron.
       - name: Install dependencies
@@ -751,3 +751,39 @@ jobs:
           gh release create "$tag" --draft --target "$SHA" --title "Bulwark $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
           gh release upload "$tag" release/* --clobber
           gh release edit "$tag" --draft=false "${flags[@]}"
+
+  # Every manifest on the published release, as installs download it, checked against the keys
+  # the app pins (scripts/sign-update-manifests.mjs verify). With a key pinned, a manifest
+  # without a valid signature fails this job, and so the run; with none pinned it says so and
+  # passes. A job of its own, read-only, so the release job still runs no checked-out code. The
+  # release is public by then: a failure here means sign it now (see "Update signatures").
+  verify-signatures:
+    name: Verify the published signatures
+    needs: [prepare, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Verify the published signatures
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release download "v$VERSION" -p '*.yml' -p '*.yml.sig' -D "$RUNNER_TEMP/published"
+          node scripts/sign-update-manifests.mjs verify "$RUNNER_TEMP/published"
