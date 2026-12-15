@@ -620,11 +620,13 @@ jobs:
       # repository variable UPDATE_SIGNING set to "offline", nothing is signed here: the release
       # job leaves the release a draft for the maintainer to sign. Any other value is a mistake.
       - name: Sign the update manifests
+        shell: bash
         env:
           SIGNING_KEY: ${{ secrets.BULWARK_UPDATE_SIGNING_KEY }}
           SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          set -euo pipefail
           case "$SIGNING_MODE" in
             offline)
               echo "UPDATE_SIGNING is offline: nothing is signed here, and the release stays a draft until its signatures are uploaded."
@@ -864,7 +866,9 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           SHA: ${{ github.sha }}
           SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}
+        shell: bash
         run: |
+          set -euo pipefail
           tag="v$VERSION"
           flags=()
           case "$VERSION" in
@@ -938,6 +942,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
         run: |
+          set -euo pipefail
           gh release download "v$VERSION" -p '*.yml' -p '*.yml.sig' -D "$RUNNER_TEMP/published"
           node scripts/sign-update-manifests.mjs verify "$RUNNER_TEMP/published" --tag "v$VERSION"

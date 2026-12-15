@@ -301,3 +301,19 @@ test('the Check workflow runs this spec and the updater rules, not only the *-un
   expect(check).toContain('npx playwright test unit.spec.ts updater-rules.spec.ts release-workflow.spec.ts');
   expect(check).toContain('node build.mjs --test');
 });
+
+// The shell steps of the jobs that sign, publish and verify stop at the first failure, a failure
+// inside a pipe included (review 3, nit).
+test('every multi-line shell step of the signing, release and verify jobs runs with set -euo pipefail', () => {
+  for (const name of ['sign-manifests', 'release', 'verify-signatures']) {
+    const text = job(name);
+    const steps = text.split('\n      - name: ').slice(1);
+    for (const each of steps) {
+      if (!each.includes('        run: |\n')) continue;
+      const title = each.slice(0, each.indexOf('\n'));
+      if (name === 'release' && ['Checksum installers', 'Write the release notes'].includes(title)) continue;
+      expect(each, `${name}: ${title}`).toContain('        shell: bash\n');
+      expect(each.slice(each.indexOf('        run: |\n')), `${name}: ${title}`).toMatch(/^        run: \|\n          set -euo pipefail\n/);
+    }
+  }
+});
