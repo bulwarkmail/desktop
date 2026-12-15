@@ -15,7 +15,7 @@ import type { UpdaterHarness } from './support/updater-stubs';
  * replaced (test/support/updater-stubs.ts) and electron-updater replaced by a fake
  * (test/support/updater-lib-fake.cjs), so the wiring runs here: that the signature check is in
  * place before the first request of every way into a check, that a refusal reaches the menu,
- * the dialog and updater.log.
+ * the dialog and updater.log, and what happens when the check can't be loaded.
  */
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -234,5 +234,31 @@ test.describe('every way into a check goes through the signature check', () => {
     expect(((await unpinned.handlers[CHANNEL.updatesCheck]()) as UpdateState).status).toBe('available');
     // No .sig is even asked for.
     expect(unpinned.lib.made.map((made) => made.path.slice(made.path.lastIndexOf('/') + 1))).toEqual([manifestName]);
+  });
+});
+
+test.describe('a signature check that does not load (M3)', () => {
+  test('refuses every check, says so in the menu and the log, and asks electron-updater nothing', async () => {
+    const run = await start({ sig: 'good', dir: withoutCheck });
+    await run.handlers[CHANNEL.updatesCheck]();
+    expect(last(run).status).toBe('error');
+    expect(last(run).problem).toBe('update-refused');
+    expect(run.menu().find((item) => item.id === 'update-refused')).toBeTruthy();
+    expect(run.log()).toContain('Update refused: the signature check could not be loaded');
+    expect(run.lib.checks).toBe(0);
+    expect(run.lib.made).toEqual([]);
+  });
+
+  test('later checks wire electron-updater only once, with the check missing or not', async () => {
+    for (const dir of [withoutCheck, withCheck]) {
+      const run = await start({ sig: 'bad', dir });
+      for (let i = 0; i < 3; i += 1) await Promise.resolve(run.handlers[CHANNEL.updatesCheck]()).catch(() => {});
+      const lib = nodeRequire(path.join(dir, 'updater-lib.cjs')) as { autoUpdater: { listenerCount: (event: string) => number; httpExecutor: { request: (options: unknown) => Promise<unknown> } } };
+      for (const event of ['error', 'download-progress', 'update-downloaded']) expect(lib.autoUpdater.listenerCount(event), `${path.basename(dir)}: ${event}`).toBe(1);
+      // One request-tracking wrapper around a request, not one per check.
+      await lib.autoUpdater.httpExecutor.request({ protocol: 'https:', hostname: 'github.com', path: `/bulwarkmail/desktop/releases.atom` }).catch(() => {});
+      expect(run.lib.made.length).toBeGreaterThan(0);
+      for (const made of run.lib.made) expect(made.request.trackers, path.basename(dir)).toBe(1);
+    }
   });
 });

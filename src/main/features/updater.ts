@@ -185,6 +185,8 @@ class Updater {
 
   private status: UpdateState['status'] = 'idle';
   private guard: import('../update-signature').UpdateGuard | null = null;
+  /** Why update-check.cjs didn't load, with a key pinned. */
+  private verifierProblem: string | null = null;
   private problem: UpdateState['problem'];
   private target: string | undefined;
   private percent: number | undefined;
@@ -281,11 +283,28 @@ class Updater {
     return items;
   }
 
-  /** electron-updater only when it's first needed, so it costs a start nothing. */
+  /**
+   * The signature check (update-check.cjs), first and only with a key pinned. A bundle that
+   * doesn't load leaves `verifierProblem` set: every check is then refused, and says so.
+   */
+  private loadVerifier(): typeof import('../update-signature') | null {
+    if (UPDATE_KEYS.length === 0) return null;
+    try {
+      return createRequire(import.meta.url)('./update-check.cjs') as typeof import('../update-signature');
+    } catch (error) {
+      this.verifierProblem = error instanceof Error ? error.message : String(error);
+      return null;
+    }
+  }
+
+  /** electron-updater only when it's first needed, so it costs a start nothing. Wired once. */
   private load(): AppUpdater {
     if (this.updater) return this.updater;
+    const verifier = this.loadVerifier();
     const require = createRequire(import.meta.url);
     const { autoUpdater } = require('./updater-lib.cjs') as { autoUpdater: AppUpdater };
+    // Set before the wiring below, so a later call never wires the same singleton twice.
+    this.updater = autoUpdater;
     autoUpdater.logger = logger;
     autoUpdater.autoDownload = false;
     // Only true once a right version is on disk: see `onDownloaded`.
@@ -329,8 +348,7 @@ class Updater {
     };
     // Only what the signature check can name gets through, before electron-updater reads anything.
     // Nothing at all without a pinned key.
-    if (UPDATE_KEYS.length > 0) {
-      const verifier = require('./update-check.cjs') as typeof import('../update-signature');
+    if (verifier) {
       this.guard = verifier.guardUpdateRequests(executor as unknown as import('../update-signature').UpdateExecutor, {
         mode: UPDATE_SIGNATURE_MODE,
         keys: UPDATE_KEYS,
@@ -353,7 +371,6 @@ class Updater {
       nativeUpdater.on('update-downloaded', () => this.onSquirrelDownloaded());
       nativeUpdater.on('before-quit-for-update', () => updaterLog('info', 'Squirrel: before-quit-for-update'));
     }
-    this.updater = autoUpdater;
     return autoUpdater;
   }
 
@@ -507,6 +524,11 @@ class Updater {
     if (this.status === 'ready') return this.state();
     this.lastCheckAt = Date.now();
     const updater = this.load();
+    if (this.verifierProblem) {
+      updaterLog('error', `Update refused: the signature check could not be loaded (${this.verifierProblem}). Nothing was downloaded; this version keeps running.`);
+      this.setStatus('error', undefined, undefined, 'update-refused');
+      return this.state();
+    }
     this.guard?.startCheck();
     // `update-downloaded` puts this back. A download from another channel doesn't count.
     updater.autoInstallOnAppQuit = false;
