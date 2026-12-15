@@ -301,11 +301,12 @@ function batchCheck(run: Git, inputs: string[], what: string): ({ oid: string; t
  */
 export function pinsAtTags(run: Git, tags: readonly string[]): PinSet[] {
   if (tags.length === 0) return [];
-  const trees = batchCheck(run, tags.map((tag) => `${tag}^{tree}`), 'read the trees of the release tags');
+  // Full ref names: a short name would resolve $GIT_DIR/<tag> and refs/<tag> before refs/tags/<tag>.
+  const trees = batchCheck(run, tags.map((tag) => `refs/tags/${tag}^{tree}`), 'read the trees of the release tags');
   trees.forEach((tree, index) => {
     if (!tree || tree.type !== 'tree') throw new Error(`git could not read ${tags[index]} as a release: it doesn't point at a commit or tree. Delete the tag if it isn't a release. ${FETCH_ADVICE}`);
   });
-  const files = batchCheck(run, tags.map((tag) => `${tag}:${PINS_PATH}`), 'look up the pins files of the release tags');
+  const files = batchCheck(run, tags.map((tag) => `refs/tags/${tag}:${PINS_PATH}`), 'look up the pins files of the release tags');
   const wanted = files.map((file, index) => {
     const where = `${tags[index]}:${PINS_PATH}`;
     if (!file) return null;

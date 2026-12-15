@@ -310,6 +310,14 @@ test.describe('the field is read from the checkout\'s own history, and only from
     expect(() => releaseTags(answers('false\n', v1, { ok: false, out: '', err: 'fatal: bad config line 3' }))).toThrow(/could not tell whether this clone is partial: fatal: bad config line 3/);
   });
 
+  test('a tag is read as refs/tags/<tag>, never as another ref of the same short name (review 6)', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release({ keys: [B] });
+    // refs/v1.0.0 comes before refs/tags/v1.0.0 when git resolves the short name.
+    history.git('update-ref', 'refs/v1.0.0', 'HEAD');
+    expect(history.git('rev-parse', `v1.0.0:${PINS}`).trim()).toBe(history.git('rev-parse', `HEAD:${PINS}`).trim());
+    expect(pinsAtTags(gitIn(history.dir), ['v1.0.0'])[0].keys.map((key) => key.publicKey)).toEqual([A.publicKey]);
+  });
+
   test('the pins files are matched to their tags by object id, never by the order git answers in (review 6)', () => {
     const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release({ keys: [B] }, 'v1.1.0');
     const real = gitIn(history.dir);
