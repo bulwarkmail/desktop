@@ -11,10 +11,11 @@
  *
  * The file name is in the signed bytes so a signature can't be moved to another manifest of the
  * same release: latest.yml's to latest-mac.yml, or latest.yml's to the beta.yml a prerelease
- * also has. Across releases the manifest's own `version` binds it: a stable copy never takes a
- * prerelease version, and an older version is never installed without the user's yes
- * (update-rules.ts judgeFeedVersion, acceptDownload). A manifest replayed from an older
- * release verifies and is then ignored there.
+ * also has. Across releases the manifest's own `version` binds it: it must be the tag the
+ * manifest was fetched under (guardUpdateRequests), a stable copy never takes a prerelease
+ * version, and an older version is never installed without the user's yes (update-rules.ts
+ * judgeFeedVersion, acceptDownload). Members of the `.sig` this version doesn't know are ignored,
+ * so a later format can add some under the same `v`. A `.sig` over 16 KB is refused unread.
  */
 
 import { fromBase64, toBase64, concatBytes, utf8 } from './pqc/bytes';
@@ -28,6 +29,11 @@ const CONTEXT = SIGNATURE_CONTEXTS.desktopUpdateManifest;
 
 /** What electron-updater fetches as a manifest: the last path segment of a request. */
 export const MANIFEST_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.yml$/;
+
+/** The manifests electron-builder writes for our targets and channels: all the signing script signs. */
+export const RELEASE_MANIFEST_NAME = /^(latest|beta|rc|alpha)(-mac|-linux(-arm64)?)?\.yml$/;
+
+const MAX_SIGNATURE_FILE = 16 * 1024;
 
 /** The bytes a signature covers. */
 export function manifestMessage(fileName: string, manifest: Uint8Array): Uint8Array {
@@ -94,6 +100,7 @@ export async function checkManifest({ mode, keys, fileName, manifest, signature 
       ? { ok: false, reason: `${fileName} has no signature (${fileName}.sig is missing from the release)` }
       : { ok: true, note: `${fileName} has no signature, accepted until signatures are required` };
   }
+  if (signature.length > MAX_SIGNATURE_FILE) return { ok: false, reason: `${fileName}.sig is larger than a signature can be` };
   let parsed: { v?: unknown; alg?: unknown; signature?: unknown };
   try {
     parsed = JSON.parse(signature) as typeof parsed;
@@ -135,82 +142,276 @@ export async function isUsablePin(key: PinnedUpdateKey): Promise<boolean> {
 }
 
 /** builder-util-runtime's request options, as far as this reads and copies them. */
-export interface ManifestRequestOptions {
+export interface UpdateRequestOptions {
   protocol?: string | null;
   hostname?: string | null;
+  host?: string | null;
   port?: string | number | null;
   path?: string | null;
   headers?: Record<string, unknown> | null;
   [other: string]: unknown;
 }
 
-/** electron-updater's HTTP executor: every manifest it reads comes through `request`. */
-export interface ManifestRequestExecutor {
-  request(options: ManifestRequestOptions, cancellationToken?: unknown, data?: unknown): Promise<string | null | undefined>;
+/**
+ * electron-updater's HTTP executor. `request` reads the feed and the manifests, `download` the
+ * installer, `downloadToBuffer` the blockmaps, and `createRequest` is under all three and also
+ * makes the differential download's range requests.
+ */
+export interface UpdateExecutor {
+  request(options: UpdateRequestOptions, cancellationToken?: unknown, data?: unknown): Promise<string | null | undefined>;
+  download?(url: URL, destination: string, options: { sha512?: string | null; [other: string]: unknown }): Promise<string>;
+  downloadToBuffer?(url: URL, options: { [other: string]: unknown }): Promise<Buffer>;
+  createRequest?(options: UpdateRequestOptions, callback: (response: unknown) => void): unknown;
 }
 
-/** The manifest's file name, when a request fetches one. */
-export function manifestNameOf(options: ManifestRequestOptions): string | null {
-  const pathname = String(options.path ?? '').split(/[?#]/)[0];
-  let last: string;
+function urlOf(options: UpdateRequestOptions): URL | null {
   try {
-    last = decodeURIComponent(pathname.slice(pathname.lastIndexOf('/') + 1));
+    const host = options.hostname ?? options.host ?? '';
+    const port = options.port ? `:${options.port}` : '';
+    return new URL(`${options.protocol ?? 'https:'}//${host}${port}${options.path ?? '/'}`);
   } catch {
     return null;
   }
-  return MANIFEST_NAME.test(last) ? last : null;
 }
 
-function signatureRequest(options: ManifestRequestOptions): ManifestRequestOptions {
-  const full = String(options.path ?? '');
-  const cut = full.search(/[?#]/);
-  const path = cut === -1 ? `${full}.sig` : `${full.slice(0, cut)}.sig${full.slice(cut)}`;
-  return { ...options, headers: options.headers ? { ...options.headers } : options.headers, path };
+/** A request's place, without query or fragment: what the lists below compare. */
+function placeOf(url: URL): string {
+  return `${url.host.toLowerCase()}${url.pathname}`;
+}
+
+function decodedSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+/** The manifest's file name, when a request fetches one by its name alone. */
+export function manifestNameOf(options: UpdateRequestOptions): string | null {
+  const pathname = String(options.path ?? '').split(/[?#]/)[0];
+  const last = decodedSegment(pathname.slice(pathname.lastIndexOf('/') + 1));
+  return last && MANIFEST_NAME.test(last) ? last : null;
+}
+
+/**
+ * The manifest names this copy can ask for: the channels the app follows (stable is `latest`;
+ * beta also reads `beta` and `rc` releases) with electron-updater's platform suffix
+ * (Provider.getChannelFilePrefix).
+ */
+export function expectedManifestNames(platform: string, arch: string): string[] {
+  const suffix = platform === 'linux' ? `-linux${arch === 'x64' ? '' : `-${arch}`}` : platform === 'darwin' ? '-mac' : '';
+  return ['latest', 'beta', 'rc'].map((channel) => `${channel}${suffix}.yml`);
+}
+
+function unquote(value: string): string {
+  const text = value.trim();
+  return /^(['"]).*\1$/.test(text) ? text.slice(1, -1) : text;
+}
+
+/** `version` and the files with their sha512, as electron-builder writes a manifest. Anything else reads as nothing. */
+export function readManifest(text: string): { version: string | null; files: { url: string; sha512: string }[] } {
+  let version: string | null = null;
+  const files: { url: string; sha512: string }[] = [];
+  let current: { url: string; sha512?: string } | null = null;
+  let topPath: string | null = null;
+  let topSha: string | null = null;
+  const close = () => {
+    if (current?.sha512) files.push({ url: current.url, sha512: current.sha512 });
+    current = null;
+  };
+  for (const line of text.split(/\r?\n/)) {
+    let match: RegExpExecArray | null;
+    if ((match = /^\s*-\s+url:\s*(.+)$/.exec(line))) {
+      close();
+      current = { url: unquote(match[1]) };
+    } else if (current && (match = /^\s+sha512:\s*(.+)$/.exec(line))) {
+      current.sha512 = unquote(match[1]);
+    } else if (/^\S/.test(line)) {
+      close();
+      if ((match = /^version:\s*(.+)$/.exec(line))) version = unquote(match[1]);
+      else if ((match = /^path:\s*(.+)$/.exec(line))) topPath = unquote(match[1]);
+      else if ((match = /^sha512:\s*(.+)$/.exec(line))) topSha = unquote(match[1]);
+    }
+  }
+  close();
+  if (topPath && topSha) files.push({ url: topPath, sha512: topSha });
+  return { version, files };
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function isNotFound(error: unknown): boolean {
   return (error as { statusCode?: unknown } | null)?.statusCode === 404;
 }
 
-/** The error a refused manifest fails the check with: update-rules.ts manifestRefused knows it. */
+/** The error a refused update fails the check or the download with: update-rules.ts manifestRefused knows it. */
 export function manifestRefusal(reason: string): Error {
   return Object.assign(new Error(`Update refused: ${reason}. Nothing was downloaded.`), { code: MANIFEST_REFUSED });
 }
 
-export interface ManifestGuard {
+export interface UpdateGuardSettings {
   mode: UpdateSignatureMode;
   keys: readonly PinnedUpdateKey[];
   log: (level: 'info' | 'warn' | 'error', message: string) => void;
+  /** The GitHub repository updates come from. */
+  owner: string;
+  repo: string;
+  /** What electron-updater picks the manifest name by. */
+  platform: string;
+  arch: string;
+  /** The running version: the differential download fetches its blockmap too. */
+  currentVersion: string;
+}
+
+export interface UpdateGuard {
+  /** Forgets what earlier checks verified: call it before each check. */
+  startCheck(): void;
 }
 
 /**
- * Makes every manifest electron-updater reads pass checkManifest first, on the same bytes it
- * then parses: the `.sig` is fetched through the same executor (GitHub only, every hop, as
- * updater.ts allows), and a refusal fails electron-updater's check, so nothing downloads.
+ * Once a key is pinned, electron-updater's executor answers only the requests this can name,
+ * and refuses and logs every other one:
+ *
+ * - the releases feed and GitHub's "latest release" (`request`);
+ * - a manifest of a name this copy expects (expectedManifestNames), under
+ *   `/releases/download/<tag>/`, which must pass checkManifest on the bytes electron-updater
+ *   then parses and say the tag's version; and its `.sig`;
+ * - a download of a file a manifest verified in this check names, with that manifest's sha512
+ *   (`download`);
+ * - the new and the running version's blockmap of such a file (`downloadToBuffer`);
+ * - underneath all of them (`createRequest`): the places above, the differential download's range
+ *   requests to a verified file, and the hops GitHub redirects downloads to on
+ *   `*.githubusercontent.com` (updater.ts lets no other host through, on any hop).
+ *
+ * A refusal fails electron-updater's check or download, so nothing installs. GitHubProvider
+ * reads a prerelease's own manifest first and falls back to `latest.yml` on any error: a
+ * refusal earlier in the same check is thrown again then, so it can't fall back quietly.
  * Only a 404 counts as a missing `.sig`; any other failure fetching it fails the check, which
- * the next one tries again. With no key pinned it changes nothing and says false.
+ * the next one tries again. With no key pinned it changes nothing and gives null.
  */
-export function guardManifestRequests(executor: ManifestRequestExecutor, guard: ManifestGuard): boolean {
-  if (guard.keys.length === 0) return false;
+export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGuardSettings): UpdateGuard | null {
+  const { mode, keys, log, owner, repo } = settings;
+  if (keys.length === 0) return null;
+  const base = `/${owner}/${repo}`;
+  const feeds = new Set([`${base}/releases.atom`, `${base}/releases/latest`, `/api/v3/repos/${owner}/${repo}/releases/latest`]);
+  const downloadPath = new RegExp(`^${escapeRegExp(base)}/releases/download/([^/]+)/([^/]+)$`);
+  const expected = new Set(expectedManifestNames(settings.platform, settings.arch));
+
+  /** Manifests and their signatures asked for in this check. */
+  let manifests = new Set<string>();
+  /** Files verified manifests name, with their sha512. */
+  let files = new Map<string, string>();
+  let blockmaps = new Set<string>();
+  let refusal: Error | null = null;
+
+  const refuse = (reason: string): never => {
+    const error = manifestRefusal(reason);
+    log('error', `Update refused: ${reason}. Nothing was downloaded; this version keeps running.`);
+    refusal ??= error;
+    throw error;
+  };
+
+  const record = (manifestUrl: URL, text: string, version: string) => {
+    for (const file of readManifest(text).files) {
+      let url: URL;
+      try {
+        url = /^[a-z][a-z0-9+.-]*:/i.test(file.url) ? new URL(file.url) : new URL(file.url.replace(/ /g, '-'), manifestUrl);
+      } catch {
+        continue;
+      }
+      files.set(placeOf(url), file.sha512);
+      // electron-updater's getBlockMapFiles: the new file's, and the running version's by name.
+      blockmaps.add(`${placeOf(url)}.blockmap`);
+      const old = new URL(url.href);
+      old.pathname = url.pathname.replace(new RegExp(escapeRegExp(version), 'g'), settings.currentVersion);
+      blockmaps.add(`${placeOf(old)}.blockmap`);
+    }
+  };
+
   const request = executor.request.bind(executor);
   executor.request = async (options, cancellationToken, data) => {
+    const url = urlOf(options);
+    if (!url) return refuse(`a request without an address (${JSON.stringify(options.path ?? null)})`);
+    if (feeds.has(url.pathname)) return request(options, cancellationToken, data);
+    const match = downloadPath.exec(url.pathname);
+    const tag = match ? decodedSegment(match[1]) : null;
+    const name = match ? decodedSegment(match[2]) : null;
+    if (!match || tag === null || name === null || !name.endsWith('.yml')) return refuse(`${url.href} is not a request the updater makes`);
+    if (!expected.has(name)) {
+      // GitHubProvider falls back to latest*.yml after this: the refusal stands for the whole check.
+      return refuse(`${url.href} is not an update manifest for this system (${[...expected].join(', ')})`);
+    }
+    try {
+      return await checked(url, options, tag, name, cancellationToken, data);
+    } catch (error) {
+      // A refusal earlier in this check outlives whatever GitHubProvider fell back to.
+      throw refusal ?? error;
+    }
+  };
+
+  const checked = async (url: URL, options: UpdateRequestOptions, tag: string, name: string, cancellationToken: unknown, data: unknown) => {
+    const sigOptions: UpdateRequestOptions = { ...options, headers: options.headers ? { ...options.headers } : options.headers, path: String(options.path).replace(/^([^?#]*)/, '$1.sig') };
+    manifests.add(placeOf(url));
+    manifests.add(`${placeOf(url)}.sig`);
     const body = await request(options, cancellationToken, data);
-    const fileName = manifestNameOf(options);
-    if (!fileName) return body;
     let signature: string | null;
     try {
-      signature = (await request(signatureRequest(options), cancellationToken)) ?? '';
+      signature = (await request(sigOptions, cancellationToken)) ?? '';
     } catch (error) {
-      if (!isNotFound(error)) throw error;
+      if (!isNotFound(error)) {
+        log('warn', `${name}.sig could not be fetched, so this check fails: ${error instanceof Error ? error.message : String(error)}`);
+        throw error;
+      }
       signature = null;
     }
-    const verdict = await checkManifest({ mode: guard.mode, keys: guard.keys, fileName, manifest: utf8(body ?? ''), signature });
-    if (!verdict.ok) {
-      guard.log('error', `Update refused: ${verdict.reason}. Nothing was downloaded; this version keeps running.`);
-      throw manifestRefusal(verdict.reason);
-    }
-    guard.log(verdict.key ? 'info' : 'warn', verdict.note);
+    const text = body ?? '';
+    const verdict = await checkManifest({ mode, keys, fileName: name, manifest: utf8(text), signature });
+    if (!verdict.ok) return refuse(verdict.reason);
+    // The signed version must be the release's own, so an old manifest can't stand in under a new tag.
+    const { version } = readManifest(text);
+    if (!version || tag !== `v${version}`) return refuse(`${name} says version ${JSON.stringify(version)}, but was published under the tag ${tag}`);
+    log(verdict.key ? 'info' : 'warn', verdict.note);
+    if (refusal) throw refusal;
+    record(url, text, version);
     return body;
   };
-  return true;
+
+  if (executor.download) {
+    const download = executor.download.bind(executor);
+    executor.download = async (url, destination, options) => {
+      const sha512 = files.get(placeOf(url));
+      if (!sha512) return refuse(`${url.href} is not a file a verified manifest names`);
+      if (options.sha512 !== sha512) return refuse(`${url.href} was asked for with another checksum than its manifest's`);
+      return download(url, destination, options);
+    };
+  }
+  if (executor.downloadToBuffer) {
+    const downloadToBuffer = executor.downloadToBuffer.bind(executor);
+    executor.downloadToBuffer = async (url, options) => {
+      if (!blockmaps.has(placeOf(url))) return refuse(`${url.href} is not the blockmap of a file a verified manifest names`);
+      return downloadToBuffer(url, options);
+    };
+  }
+  if (executor.createRequest) {
+    const createRequest = executor.createRequest.bind(executor);
+    executor.createRequest = (options, callback) => {
+      const url = urlOf(options);
+      const place = url ? placeOf(url) : '';
+      const known = !!url && (feeds.has(url.pathname) || manifests.has(place) || files.has(place) || blockmaps.has(place) || url.hostname.toLowerCase().endsWith('.githubusercontent.com'));
+      if (!known) refuse(`${url?.href ?? 'a request without an address'} is not a request the updater makes`);
+      return createRequest(options, callback);
+    };
+  }
+
+  return {
+    startCheck() {
+      manifests = new Set();
+      files = new Map();
+      blockmaps = new Set();
+      refusal = null;
+    },
+  };
 }

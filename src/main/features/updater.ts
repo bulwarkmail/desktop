@@ -184,6 +184,7 @@ class Updater {
   private readonly testFeed: string | undefined = __BULWARK_UPDATER_TEST__ ? argValue('bulwark-test-update-feed') : undefined;
 
   private status: UpdateState['status'] = 'idle';
+  private guard: import('../update-signature').UpdateGuard | null = null;
   private problem: UpdateState['problem'];
   private target: string | undefined;
   private percent: number | undefined;
@@ -326,10 +327,20 @@ class Updater {
       });
       return request;
     };
-    // The manifest's signature, before electron-updater reads it. Nothing at all without a pinned key.
+    // Only what the signature check can name gets through, before electron-updater reads anything.
+    // Nothing at all without a pinned key.
     if (UPDATE_KEYS.length > 0) {
-      const { guardManifestRequests } = require('./update-check.cjs') as typeof import('../update-signature');
-      guardManifestRequests(executor as unknown as import('../update-signature').ManifestRequestExecutor, { mode: UPDATE_SIGNATURE_MODE, keys: UPDATE_KEYS, log: (level, message) => updaterLog(level, message) });
+      const verifier = require('./update-check.cjs') as typeof import('../update-signature');
+      this.guard = verifier.guardUpdateRequests(executor as unknown as import('../update-signature').UpdateExecutor, {
+        mode: UPDATE_SIGNATURE_MODE,
+        keys: UPDATE_KEYS,
+        log: (level, message) => updaterLog(level, message),
+        owner: OWNER,
+        repo: REPO,
+        platform: process.platform,
+        arch: process.env.TEST_UPDATER_ARCH || process.arch,
+        currentVersion: app.getVersion(),
+      });
     }
     autoUpdater.on('error', (error: Error) => this.onError(error));
     if (process.platform === 'darwin') {
@@ -359,7 +370,7 @@ class Updater {
    * version: electron-updater takes the newest entry, so a stable hotfix published after a
    * beta would hide that beta until the next one.
    */
-  private async pointFeed(updater: AppUpdater, channel: UpdateChannel): Promise<void> {
+  private async pointFeed(updater: AppUpdater, channel: UpdateChannel): Promise<'none' | void> {
     const { host, protocol, base } = this.feedBase;
     if (channel === 'beta') {
       try {
@@ -371,6 +382,9 @@ class Updater {
           updater.setFeedURL({ provider: 'generic', url: `${base}/${OWNER}/${REPO}/releases/download/v${newest}/`, useMultipleRangeRequest: false });
           return;
         }
+        // With a key pinned, a feed with no tag the app follows is nothing to get: GitHub's own
+        // pick would take whatever came first.
+        if (response.ok && this.guard) return 'none';
       } catch (error) {
         console.warn('[updater]', error instanceof Error ? error.message : error);
       }
@@ -493,6 +507,7 @@ class Updater {
     if (this.status === 'ready') return this.state();
     this.lastCheckAt = Date.now();
     const updater = this.load();
+    this.guard?.startCheck();
     // `update-downloaded` puts this back. A download from another channel doesn't count.
     updater.autoInstallOnAppQuit = false;
     const channel = this.channel;
@@ -502,7 +517,10 @@ class Updater {
     updater.allowDowngrade = true;
     this.setStatus('checking');
     try {
-      await this.pointFeed(updater, channel);
+      if ((await this.pointFeed(updater, channel)) === 'none') {
+        this.setStatus('up-to-date');
+        return this.state();
+      }
       const result = await updater.checkForUpdates();
       const version = result?.updateInfo.version;
       if (!version) {

@@ -14,15 +14,17 @@ import { UPDATE_KEYS, UPDATE_SIGNATURE_MODE, type PinnedUpdateKey } from '../src
 import { acceptDownload, judgeFeedVersion, manifestRefused } from '../src/main/update-rules';
 import {
   checkManifest,
-  guardManifestRequests,
+  guardUpdateRequests,
+  readManifest,
   isUsablePin,
   manifestMessage,
   manifestNameOf,
   newSigningKey,
   readSigningKey,
   signManifest,
-  type ManifestRequestExecutor,
-  type ManifestRequestOptions,
+  type UpdateExecutor,
+  type UpdateGuardSettings,
+  type UpdateRequestOptions,
   type SigningKeyFile,
 } from '../src/main/update-signature';
 
@@ -159,9 +161,9 @@ test.describe('pinned keys', () => {
   test('with no key pinned, nothing is checked and no request changes', async () => {
     expect(await checkManifest({ mode: 'require', keys: [], fileName: 'latest.yml', manifest, signature: 'garbage' })).toMatchObject({ ok: true });
     const executor = fakeExecutor({});
-    const before = executor.request;
-    expect(guardManifestRequests(executor, { mode: 'require', keys: [], log: () => {} })).toBe(false);
-    expect(executor.request).toBe(before);
+    const before = { request: executor.request, download: executor.download, downloadToBuffer: executor.downloadToBuffer, createRequest: executor.createRequest };
+    expect(guardUpdateRequests(executor, settings('require', { keys: [] }))).toBeNull();
+    expect({ request: executor.request, download: executor.download, downloadToBuffer: executor.downloadToBuffer, createRequest: executor.createRequest }).toEqual(before);
   });
 
   test("what this build pins is usable: at most two, named once each, and verifiable", async () => {
@@ -184,41 +186,104 @@ test.describe('pinned keys', () => {
   });
 });
 
-/** A stand-in for electron-updater's HTTP executor: answers per path, 404 for the rest. */
-function fakeExecutor(files: Record<string, string>): ManifestRequestExecutor & { asked: string[] } {
+const OWNER = 'bulwarkmail';
+const REPO = 'desktop';
+const RELEASES = `/${OWNER}/${REPO}/releases`;
+
+function settings(mode: 'require' | 'check-when-present', extra: Partial<UpdateGuardSettings> = {}): UpdateGuardSettings {
+  return { mode, keys: [PIN, SIGNER], log: () => {}, owner: OWNER, repo: REPO, platform: 'win32', arch: 'x64', currentVersion: '1.1.0', ...extra };
+}
+
+/**
+ * A stand-in for electron-updater's HTTP executor, built the way builder-util-runtime's is:
+ * `request`, `download` and `downloadToBuffer` each go through `createRequest`, which records
+ * every request made. Files are served by their last path segment; anything else is a 404.
+ */
+function fakeExecutor(files: Record<string, string | Buffer>): UpdateExecutor & Required<Pick<UpdateExecutor, 'download' | 'downloadToBuffer' | 'createRequest'>> & { asked: string[]; made: string[] } {
   const { HttpError } = require('builder-util-runtime') as { HttpError: new (status: number) => Error };
   const asked: string[] = [];
-  return {
+  const made: string[] = [];
+  const serve = (pathname: string) => {
+    const name = decodeURIComponent(pathname.slice(pathname.lastIndexOf('/') + 1));
+    if (!(name in files)) throw new HttpError(404);
+    return files[name];
+  };
+  const executor = {
     asked,
-    async request(options: ManifestRequestOptions) {
-      const path = String(options.path).split('?')[0];
-      asked.push(path);
-      const name = path.slice(path.lastIndexOf('/') + 1);
-      if (!(name in files)) throw new HttpError(404);
-      return files[name];
+    made,
+    createRequest(options: UpdateRequestOptions) {
+      made.push(`${options.hostname}${String(options.path).split('?')[0]}`);
+      return {};
+    },
+    async request(options: UpdateRequestOptions) {
+      executor.createRequest(options);
+      const pathname = String(options.path).split('?')[0];
+      asked.push(pathname);
+      return String(serve(pathname));
+    },
+    async download(url: URL, destination: string) {
+      executor.createRequest({ protocol: url.protocol, hostname: url.hostname, path: url.pathname });
+      asked.push(url.pathname);
+      serve(url.pathname);
+      return destination;
+    },
+    async downloadToBuffer(url: URL) {
+      executor.createRequest({ protocol: url.protocol, hostname: url.hostname, path: url.pathname });
+      asked.push(url.pathname);
+      return Buffer.from(serve(url.pathname));
     },
   };
+  return executor;
 }
 
-/** electron-updater's own generic provider, on the executor: what the app's check would read. */
-function provider(executor: ManifestRequestExecutor) {
-  const { GenericProvider } = require('electron-updater/out/providers/GenericProvider.js') as {
-    GenericProvider: new (configuration: unknown, updater: unknown, runtimeOptions: unknown) => {
-      getLatestVersion(): Promise<{ version: string; files: unknown[] }>;
-      resolveFiles(info: unknown): { url: URL; info: { sha512: string } }[];
-    };
-  };
-  return new GenericProvider({ provider: 'generic', url: 'https://github.com/bulwarkmail/desktop/releases/download/v1.2.0/' }, { channel: null, isAddNoCacheQuery: false }, { executor, platform: 'win32', isUseMultipleRangeRequest: false });
+/** Runs a promise to its end and hands back what it failed with, or null. */
+function failure(run: Promise<unknown>): Promise<unknown> {
+  return run.then(() => null, (error: unknown) => error);
 }
 
-test.describe("through electron-updater's provider", () => {
+type Provider = {
+  getLatestVersion(): Promise<{ version: string; path: string; files: unknown[] }>;
+  resolveFiles(info: unknown): { url: URL; info: { sha512: string } }[];
+  getBlockMapFiles(url: URL, oldVersion: string, newVersion: string): Promise<URL[]>;
+};
+
+/** electron-updater's own generic provider, as updater.ts points it at a beta release. */
+function generic(executor: UpdateExecutor, tag = 'v1.2.0', platform = 'win32'): Provider {
+  const { GenericProvider } = require('electron-updater/out/providers/GenericProvider.js') as { GenericProvider: new (configuration: unknown, updater: unknown, runtimeOptions: unknown) => Provider };
+  return new GenericProvider({ provider: 'generic', url: `https://github.com${RELEASES}/download/${tag}/` }, { channel: null, isAddNoCacheQuery: false }, { executor, platform, isUseMultipleRangeRequest: false });
+}
+
+/** electron-updater's own GitHub provider, as updater.ts uses it for stable and as the beta fallback. */
+function github(executor: UpdateExecutor, platform: string, allowPrerelease: boolean, currentVersion = '1.1.0'): Provider {
+  const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider.js') as { GitHubProvider: new (configuration: unknown, updater: unknown, runtimeOptions: unknown) => Provider };
+  const updater = { allowPrerelease, channel: null, currentVersion: { version: currentVersion }, fullChangelog: false };
+  return new GitHubProvider({ provider: 'github', owner: OWNER, repo: REPO }, updater, { executor, platform, isUseMultipleRangeRequest: false });
+}
+
+function atom(...tags: string[]): string {
+  const entries = tags.map((tag) => `<entry><id>${tag}</id><link rel="alternate" type="text/html" href="https://github.com${RELEASES}/tag/${tag}"/><title>${tag}</title><content>x</content><updated>2026-12-15T00:00:00Z</updated></entry>`);
+  return `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">${entries.join('')}</feed>`;
+}
+
+/** The fixture manifest under another version, signed for this run. */
+async function signedRelease(version: string, names: string[]): Promise<Record<string, string>> {
+  const text = manifest.toString('utf8').replaceAll('1.2.0', version);
+  const out: Record<string, string> = {};
+  for (const name of names) {
+    out[name] = text;
+    out[`${name}.sig`] = await signManifest(fromBase64(signer.secretKey), name, Buffer.from(text));
+  }
+  return out;
+}
+
+test.describe("through electron-updater's providers", () => {
   test('require: a missing or bad signature fails the check, so there is nothing to download', async () => {
     const releases: Record<string, string>[] = [{ 'latest.yml': manifest.toString('utf8') }, { 'latest.yml': manifest.toString('utf8'), 'latest.yml.sig': flip(fixtureSig, 5) }];
     for (const files of releases) {
       const executor = fakeExecutor(files);
       const lines: string[] = [];
-      guardManifestRequests(executor, { mode: 'require', keys: [PIN], log: (level, line) => lines.push(`${level} ${line}`) });
-      const error = await provider(executor).getLatestVersion().then(() => null, (failure: unknown) => failure);
+      guardUpdateRequests(executor, settings('require', { log: (level, line) => lines.push(`${level} ${line}`) }));
+      const error = await failure(generic(executor).getLatestVersion());
       expect(manifestRefused(error), String(error)).toBe(true);
       expect(String((error as Error).message)).toMatch(/^Update refused: .*Nothing was downloaded\.$/);
       expect(lines.some((line) => line.startsWith('error Update refused'))).toBe(true);
@@ -230,33 +295,35 @@ test.describe("through electron-updater's provider", () => {
   test('check when present: a missing signature lets the update through, logged; a bad one does not', async () => {
     const lines: string[] = [];
     const executor = fakeExecutor({ 'latest.yml': manifest.toString('utf8') });
-    guardManifestRequests(executor, { mode: 'check-when-present', keys: [PIN], log: (level, line) => lines.push(`${level} ${line}`) });
-    expect((await provider(executor).getLatestVersion()).version).toBe('1.2.0');
+    guardUpdateRequests(executor, settings('check-when-present', { log: (level, line) => lines.push(`${level} ${line}`) }));
+    expect((await generic(executor).getLatestVersion()).version).toBe('1.2.0');
     expect(lines).toEqual(['warn latest.yml has no signature, accepted until signatures are required']);
     const bad = fakeExecutor({ 'latest.yml': manifest.toString('utf8'), 'latest.yml.sig': flip(fixtureSig, 3340) });
-    guardManifestRequests(bad, { mode: 'check-when-present', keys: [PIN], log: () => {} });
-    expect(manifestRefused(await provider(bad).getLatestVersion().then(() => null, (failure: unknown) => failure))).toBe(true);
+    guardUpdateRequests(bad, settings('check-when-present'));
+    expect(manifestRefused(await failure(generic(bad).getLatestVersion()))).toBe(true);
   });
 
-  test('a signature that fails to download for another reason than 404 fails the check', async () => {
+  test('a signature that fails to download for another reason than 404 fails the check, and says so', async () => {
     const executor = fakeExecutor({ 'latest.yml': manifest.toString('utf8') });
     const inner = executor.request.bind(executor);
     executor.request = async (options) => {
       if (String(options.path).endsWith('.sig')) throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
       return inner(options);
     };
-    guardManifestRequests(executor, { mode: 'check-when-present', keys: [PIN], log: () => {} });
-    const error = await provider(executor).getLatestVersion().then(() => null, (failure: unknown) => failure);
+    const lines: string[] = [];
+    guardUpdateRequests(executor, settings('check-when-present', { log: (level, line) => lines.push(`${level} ${line}`) }));
+    const error = await failure(generic(executor).getLatestVersion());
     expect((error as Error).message).toBe('socket hang up');
+    expect(lines).toEqual(['warn latest.yml.sig could not be fetched, so this check fails: socket hang up']);
   });
 
   test('a valid manifest whose file has another sha512 is refused by the download check', async () => {
     const executor = fakeExecutor({ 'latest.yml': manifest.toString('utf8'), 'latest.yml.sig': fixtureSig });
-    guardManifestRequests(executor, { mode: 'require', keys: [PIN], log: () => {} });
-    const updates = provider(executor);
+    guardUpdateRequests(executor, settings('require'));
+    const updates = generic(executor);
     const info = await updates.getLatestVersion();
     const [file] = updates.resolveFiles(info);
-    expect(file.url.href).toBe('https://github.com/bulwarkmail/desktop/releases/download/v1.2.0/Bulwark-Setup-1.2.0-x64.exe');
+    expect(file.url.href).toBe(`https://github.com${RELEASES}/download/v1.2.0/Bulwark-Setup-1.2.0-x64.exe`);
     // electron-updater downloads through this transform with the manifest's sha512 (AppUpdater.executeDownload).
     const { DigestTransform } = require('builder-util-runtime') as { DigestTransform: new (expected: string) => NodeJS.ReadWriteStream };
     const sink = () => new Writable({ write: (_chunk, _encoding, done) => done() });
@@ -264,23 +331,180 @@ test.describe("through electron-updater's provider", () => {
     await expect(pipeline(Readable.from([other]), new DigestTransform(file.info.sha512), sink())).rejects.toThrow(/sha512 checksum mismatch/);
     // The transform does pass a file that matches.
     await pipeline(Readable.from([other]), new DigestTransform(createHash('sha512').update(other).digest('base64')), sink());
+    // And the guard lets a download through only with the manifest's own checksum.
+    expect(manifestRefused(await failure(executor.download(file.url, 'x', { sha512: createHash('sha512').update(other).digest('base64') })))).toBe(true);
   });
 
   test('an older signed manifest verifies, and the version check then ignores it', async () => {
     const executor = fakeExecutor({ 'latest.yml': manifest.toString('utf8'), 'latest.yml.sig': fixtureSig });
-    guardManifestRequests(executor, { mode: 'require', keys: [PIN], log: () => {} });
-    const { version } = await provider(executor).getLatestVersion();
+    guardUpdateRequests(executor, settings('require'));
+    const { version } = await generic(executor).getLatestVersion();
     // updater.ts sets allowDowngrade for the check, so electron-updater's own rule doesn't apply: this one does.
     expect(judgeFeedVersion('1.3.0', version, 'stable')).toBe('ignore');
     expect(judgeFeedVersion('1.3.0-beta.2', version, 'beta')).toBe('ignore');
     expect(acceptDownload({ allowed: true, wanted: { version, older: false }, version, current: '1.3.0', channel: 'stable' })).toBe(false);
   });
 
-  test('only manifests are checked, by their file name', () => {
-    expect(manifestNameOf({ path: '/bulwarkmail/desktop/releases/download/v1.2.0/latest.yml' })).toBe('latest.yml');
+  test("a signed manifest served under another release's tag is refused (L3)", async () => {
+    const executor = fakeExecutor({ 'latest.yml': manifest.toString('utf8'), 'latest.yml.sig': fixtureSig });
+    const lines: string[] = [];
+    guardUpdateRequests(executor, settings('require', { log: (level, line) => lines.push(`${level} ${line}`) }));
+    const error = await failure(generic(executor, 'v1.3.0').getLatestVersion());
+    expect(manifestRefused(error)).toBe(true);
+    expect(lines.join('\n')).toContain('latest.yml says version "1.2.0", but was published under the tag v1.3.0');
+  });
+
+  test('a tag whose prerelease name gives a manifest name of its own is refused, not passed through (H1)', async () => {
+    // The review's reproduction: GitHubProvider builds the channel file from the tag, so v9.0.0--x reads "-x-linux*.yml".
+    const arch = process.env.TEST_UPDATER_ARCH || process.arch;
+    const name = `-x-linux${arch === 'x64' ? '' : `-${arch}`}.yml`;
+    const evil = 'version: 9.0.0\nfiles:\n  - url: evil.AppImage\n    sha512: AAAA\n    size: 1\npath: evil.AppImage\nsha512: AAAA\nreleaseDate: 2026-12-15T00:00:00.000Z\n';
+    const executor = fakeExecutor({ 'releases.atom': atom('v9.0.0--x'), [name]: evil });
+    const lines: string[] = [];
+    guardUpdateRequests(executor, settings('require', { platform: 'linux', arch, log: (level, line) => lines.push(`${level} ${line}`) }));
+    const error = await failure(github(executor, 'linux', true, '1.0.0').getLatestVersion());
+    expect(manifestRefused(error), String(error)).toBe(true);
+    expect(lines.join('\n')).toContain(`${RELEASES}/download/v9.0.0--x/${name} is not an update manifest for this system`);
+    // Not fetched, and nothing the evil manifest names can be downloaded.
+    expect(executor.asked).not.toContain(`${RELEASES}/download/v9.0.0--x/${name}`);
+    expect(manifestRefused(await failure(executor.download(new URL(`https://github.com${RELEASES}/download/v9.0.0--x/evil.AppImage`), 'x', { sha512: 'AAAA' })))).toBe(true);
+  });
+
+  test("a refused beta.yml stays refused when GitHubProvider falls back to the tag's latest.yml (L4)", async () => {
+    const release = await signedRelease('1.2.0-beta.1', ['beta.yml', 'latest.yml']);
+    release['beta.yml.sig'] = flip(release['beta.yml.sig'], 7);
+    const executor = fakeExecutor({ 'releases.atom': atom('v1.2.0-beta.1'), ...release });
+    const lines: string[] = [];
+    const guard = guardUpdateRequests(executor, settings('require', { log: (level, line) => lines.push(`${level} ${line}`) }))!;
+    const error = await failure(github(executor, 'win32', true, '1.1.0-beta.3').getLatestVersion());
+    expect(manifestRefused(error), String(error)).toBe(true);
+    expect((error as Error).message).toContain("beta.yml's signature doesn't verify");
+    // GitHubProvider did fall back, and latest.yml itself verified: the earlier refusal is what counts.
+    expect(executor.asked).toContain(`${RELEASES}/download/v1.2.0-beta.1/latest.yml`);
+    // The next check starts clean.
+    guard.startCheck();
+    release['beta.yml.sig'] = await signManifest(fromBase64(signer.secretKey), 'beta.yml', Buffer.from(release['beta.yml']));
+    const good = fakeExecutor({ 'releases.atom': atom('v1.2.0-beta.1'), ...release });
+    guardUpdateRequests(good, settings('require'));
+    expect((await github(good, 'win32', true, '1.1.0-beta.3').getLatestVersion()).version).toBe('1.2.0-beta.1');
+  });
+
+  test('a manifest name for another system is refused before it is fetched', async () => {
+    const release = await signedRelease('1.2.0', ['latest-mac.yml']);
+    const executor = fakeExecutor(release);
+    guardUpdateRequests(executor, settings('require'));
+    expect(manifestRefused(await failure(generic(executor, 'v1.2.0', 'darwin').getLatestVersion()))).toBe(true);
+    expect(executor.asked).toEqual([]);
+  });
+});
+
+/**
+ * Every request electron-updater makes in a stable check, a beta check and a Windows
+ * differential download, walked with its own providers and URL rules. Each one the executor
+ * makes must be on this list; anything else must be refused.
+ */
+const ALLOWED = [
+  { what: 'releases feed', place: /^github\.com\/bulwarkmail\/desktop\/releases\.atom$/ },
+  { what: 'latest release (stable)', place: /^github\.com\/bulwarkmail\/desktop\/releases\/latest$/ },
+  { what: 'manifest', place: /^github\.com\/bulwarkmail\/desktop\/releases\/download\/v[^/]+\/(latest|beta|rc)\.yml$/ },
+  { what: 'its signature', place: /^github\.com\/bulwarkmail\/desktop\/releases\/download\/v[^/]+\/(latest|beta|rc)\.yml\.sig$/ },
+  { what: 'installer of a verified manifest', place: /^github\.com\/bulwarkmail\/desktop\/releases\/download\/v[^/]+\/Bulwark-Setup-[^/]+\.exe$/ },
+  { what: 'blockmaps, new and running version', place: /^github\.com\/bulwarkmail\/desktop\/releases\/download\/v[^/]+\/Bulwark-Setup-[^/]+\.exe\.blockmap$/ },
+];
+
+function onList(made: string[]): string[] {
+  return made.filter((place) => !ALLOWED.some((entry) => entry.place.test(place)));
+}
+
+test.describe('what the guard lets through', () => {
+  test('a stable check and its download make only requests on the list', async () => {
+    const release = await signedRelease('1.2.0', ['latest.yml']);
+    const executor = fakeExecutor({ 'releases.atom': atom('v1.2.0'), latest: JSON.stringify({ tag_name: 'v1.2.0' }), ...release, 'Bulwark-Setup-1.2.0-x64.exe': 'x' });
+    guardUpdateRequests(executor, settings('require'));
+    const updates = github(executor, 'win32', false);
+    const info = await updates.getLatestVersion();
+    const [file] = updates.resolveFiles(info);
+    await executor.download(file.url, 'x', { sha512: file.info.sha512 });
+    expect(executor.made).toEqual([
+      `github.com${RELEASES}.atom`,
+      `github.com${RELEASES}/latest`,
+      `github.com${RELEASES}/download/v1.2.0/latest.yml`,
+      `github.com${RELEASES}/download/v1.2.0/latest.yml.sig`,
+      `github.com${RELEASES}/download/v1.2.0/Bulwark-Setup-1.2.0-x64.exe`,
+    ]);
+    expect(onList(executor.made)).toEqual([]);
+  });
+
+  test('a beta check, its differential download and the range requests make only requests on the list', async () => {
+    const version = '1.2.0-beta.4';
+    const release = await signedRelease(version, ['latest.yml']);
+    const installer = `Bulwark-Setup-${version}-x64.exe`;
+    const executor = fakeExecutor({ ...release, [installer]: 'x', [`${installer}.blockmap`]: 'new', 'Bulwark-Setup-1.1.0-x64.exe.blockmap': 'old' });
+    guardUpdateRequests(executor, settings('require', { currentVersion: '1.1.0' }));
+    const updates = generic(executor, `v${version}`);
+    const info = await updates.getLatestVersion();
+    const [file] = updates.resolveFiles(info);
+    // AppUpdater.differentialDownloadInstaller: the blockmaps by electron-updater's own rule, then range requests to the file.
+    const [oldMap, newMap] = await updates.getBlockMapFiles(file.url, '1.1.0', version);
+    await executor.downloadToBuffer(newMap, {});
+    await executor.downloadToBuffer(oldMap, {});
+    executor.createRequest({ protocol: 'https:', hostname: 'github.com', path: file.url.pathname, headers: { range: 'bytes=0-99' } }, () => {});
+    // A redirect hop of any of these goes to GitHub's download host.
+    executor.createRequest({ protocol: 'https:', hostname: 'release-assets.githubusercontent.com', path: '/github-production-release-asset/1/abc' }, () => {});
+    await executor.download(file.url, 'x', { sha512: file.info.sha512 });
+    const made = executor.made.filter((place) => !place.startsWith('release-assets.githubusercontent.com/'));
+    expect(onList(made)).toEqual([]);
+    // The running version's blockmap sits in its own release: electron-updater swaps the version everywhere in the path.
+    expect(made).toContain(`github.com${RELEASES}/download/v1.1.0/Bulwark-Setup-1.1.0-x64.exe.blockmap`);
+    expect(made).toContain(`github.com${RELEASES}/download/v${version}/${installer}.blockmap`);
+  });
+
+  test('anything else is refused, and the log names it', async () => {
+    const release = await signedRelease('1.2.0', ['latest.yml']);
+    const executor = fakeExecutor({ ...release, 'evil.exe': 'x', 'notes.txt': 'x' });
+    const lines: string[] = [];
+    guardUpdateRequests(executor, settings('require', { log: (level, line) => lines.push(`${level} ${line}`) }));
+    const info = await generic(executor).getLatestVersion();
+    expect(info.version).toBe('1.2.0');
+    const at = (name: string) => new URL(`https://github.com${RELEASES}/download/v1.2.0/${name}`);
+    const refused = [
+      failure(executor.request({ protocol: 'https:', hostname: 'github.com', path: `${RELEASES}/download/v1.2.0/notes.txt` })),
+      failure(executor.request({ protocol: 'https:', hostname: 'github.com', path: '/someone/else/releases/download/v1.2.0/latest.yml' })),
+      failure(executor.request({ protocol: 'https:', hostname: 'github.com', path: `${RELEASES}/download/v1.2.0/electron-builder.yml` })),
+      failure(executor.download(at('evil.exe'), 'x', { sha512: 'AAAA' })),
+      failure(executor.downloadToBuffer(at('evil.exe.blockmap'), {})),
+      failure(Promise.resolve().then(() => executor.createRequest({ protocol: 'https:', hostname: 'github.com', path: `${RELEASES}/download/v1.2.0/evil.exe` }, () => {}))),
+    ];
+    for (const error of await Promise.all(refused)) expect(manifestRefused(error), String(error)).toBe(true);
+    expect(lines.filter((line) => line.startsWith('error Update refused')).length).toBe(6);
+    expect(lines.join('\n')).toContain(`https://github.com${RELEASES}/download/v1.2.0/evil.exe is not a file a verified manifest names`);
+  });
+
+  test('the next check forgets what the last one verified', async () => {
+    const release = await signedRelease('1.2.0', ['latest.yml']);
+    const executor = fakeExecutor({ ...release, 'Bulwark-Setup-1.2.0-x64.exe': 'x' });
+    const guard = guardUpdateRequests(executor, settings('require'))!;
+    const updates = generic(executor);
+    const [file] = updates.resolveFiles(await updates.getLatestVersion());
+    guard.startCheck();
+    expect(manifestRefused(await failure(executor.download(file.url, 'x', { sha512: file.info.sha512 })))).toBe(true);
+  });
+
+  test('reads version and files the way electron-builder writes them', () => {
+    expect(readManifest(manifest.toString('utf8'))).toEqual({
+      version: '1.2.0',
+      files: [
+        { url: 'Bulwark-Setup-1.2.0-x64.exe', sha512: '4Hhkh2N5jvl3ZsEFjkSwBg8zr1q7Kf2JRwhCqzOO6tsnRIXHCcU0Dm8uEZ7Mmhhs6wfI9wJFaBwF4Q0fBdUlXQ==' },
+        { url: 'Bulwark-Setup-1.2.0-arm64.exe', sha512: 'qbQ0x7Jz8f8tIQYrVYwR8hVv1dHmnFqC9sV3bW4hGkq8P1bJ2Y0wP3sM8nU1fC4tY3hGq1bS5rV0wN2mK9pL7A==' },
+        { url: 'Bulwark-Setup-1.2.0-x64.exe', sha512: '4Hhkh2N5jvl3ZsEFjkSwBg8zr1q7Kf2JRwhCqzOO6tsnRIXHCcU0Dm8uEZ7Mmhhs6wfI9wJFaBwF4Q0fBdUlXQ==' },
+      ],
+    });
+  });
+
+  test('only manifests are named as such, by their file name', () => {
+    expect(manifestNameOf({ path: `${RELEASES}/download/v1.2.0/latest.yml` })).toBe('latest.yml');
     expect(manifestNameOf({ path: '/x/latest-linux-arm64.yml?noCache=1abc' })).toBe('latest-linux-arm64.yml');
-    expect(manifestNameOf({ path: '/bulwarkmail/desktop/releases.atom' })).toBeNull();
-    expect(manifestNameOf({ path: '/bulwarkmail/desktop/releases/latest' })).toBeNull();
+    expect(manifestNameOf({ path: `${RELEASES}.atom` })).toBeNull();
     expect(manifestNameOf({ path: '/x/Bulwark-Setup-1.2.0-x64.exe' })).toBeNull();
   });
 });
