@@ -101,6 +101,27 @@ On signed macOS the update counts as ready only once Squirrel.Mac has it staged.
 - **macOS.** CI signs every build, betas included, with the Developer ID and notarizes it, when the `MAC_*` and `APPLE_*` secrets are there. The job fails if the app lacks a Developer ID signature, a stapled ticket or Gatekeeper's approval. Without the secrets, and in a local build, the app gets an ad-hoc signature, Gatekeeper warns (System Settings > Privacy & Security > Open Anyway the first time), and it can't update itself. An ad-hoc copy can't update itself to a signed one either: install the first signed build by hand.
 - **Linux.** AppImage, deb and rpm have no such check. The AppImage updater has no signature check at all.
 
+### Update signatures
+
+On top of the above, each release's update manifests (`latest.yml`, `latest-mac.yml`, `latest-linux.yml`, `latest-linux-arm64.yml`, and `beta.yml` and its siblings on a beta) can carry a signature of our own, `<manifest>.sig`, made with the post-quantum hybrid `mldsa65-ed25519` (ML-DSA-65 and Ed25519, both must verify; the webmail's `lib/pqc`, copied to `src/main/pqc` by `scripts/sync-webmail-pqc.mjs`). Once a key is pinned in `src/main/update-keys.ts`, the app checks the signature before electron-updater reads the manifest, and electron-updater then checks the download against the manifest's sha512 as before. That covers every install the updater replaces, the AppImage and unsigned Windows builds included. The signature covers the manifest's file name too, so one manifest's signature doesn't fit another.
+
+A refused update downloads nothing and interrupts nothing. The app keeps running its version, `logs/updater.log` says why, and the menu shows "Update refused…", which explains it and links the releases page. The next check, four hours later, tries again.
+
+Signing runs in the `sign-manifests` job of the release workflow: `node scripts/sign-update-manifests.mjs <folder>` signs every manifest in the folder with the key file named by `BULWARK_UPDATE_SIGNING_KEY_FILE`, and checks each signature before it writes it. Without that variable it signs nothing and says so; a configured key it can't use stops the release. The key itself comes from one of two places:
+
+- **In CI.** Make a key on a trusted machine (`node scripts/sign-update-manifests.mjs keygen bulwark-update-key.json`), store the file's contents as the secret `BULWARK_UPDATE_SIGNING_KEY` in both the `beta` and the `release` environment (betas must be signed too, or beta installs stop updating once signatures are required), keep a copy in the vault, and delete the file. The job writes it to a temporary file for the one step and removes it. Whoever can run that job on `main` can get any manifest signed, so protect `main` and give `release` its reviewers.
+- **Offline.** Keep the key off GitHub and leave the secret unset: releases go out unsigned. After each release, `gh release download v<version> -p '*.yml'`, run `BULWARK_UPDATE_SIGNING_KEY_FILE=<key file> node scripts/sign-update-manifests.mjs .` and `gh release upload v<version> *.yml.sig`. Until the upload, installs that require signatures refuse that release and try again at their next check.
+
+Switching it on takes three releases at most:
+
+1. Publish signatures: set up one of the two above and check that the next release has a `.sig` next to every manifest. The app doesn't look yet.
+2. Pin the key: put the public key keygen printed into `UPDATE_KEYS` in `src/main/update-keys.ts`. From this release on, a bad signature is refused and a missing one is logged and accepted ("check when present").
+3. Require it: set `UPDATE_SIGNATURE_MODE` to `'require'`, in the same release as the pin or the one after. A manifest without a valid signature is refused. A copy many versions behind updates the old way to the first release that pins the key, and is held to the rule from there.
+
+**Rotating the key.** A new key reaches installs only through an update signed with the old one. Pin the new key next to the old one (`UPDATE_KEYS` takes two) in a release signed with the old key, let that release reach the installs, then sign with the new key, and drop the old one from the list in a later release.
+
+**Losing the key.** If the key is lost, or has to be treated as stolen, nothing can be done through the updater: installs that require signatures accept no release that isn't signed with a pinned key, and a stolen key signs whatever its holder likes until the installs have a release without it. Ship a release that pins a new key while the old one still works, if it does. Otherwise users have to download and install a new version by hand from the releases page, once; it updates itself from then on. Keep the backup in the vault.
+
 ### Linux: use the deb or rpm
 
 The deb and rpm are the recommended installs: they bring the SUID helper Chromium's sandbox needs.
