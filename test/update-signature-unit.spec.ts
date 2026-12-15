@@ -525,6 +525,24 @@ test.describe('what the guard lets through', () => {
     expect(full.asked.filter((asked) => /notes|evil|someone/.test(asked))).toEqual([]);
   });
 
+  test('the feed and the manifests count only on their own host', async () => {
+    const release = await signedRelease('1.2.0', ['latest.yml']);
+    const executor = fakeExecutor({ ...release, 'releases.atom': atom('v1.2.0') });
+    const lines: string[] = [];
+    guardUpdateRequests(executor, settings('require', { log: (level, line) => lines.push(`${level} ${line}`) }));
+    for (const host of ['evil.example', 'github.com.evil.example']) {
+      expect(manifestRefused(await failure(executor.request({ protocol: 'https:', hostname: host, path: `${RELEASES}/download/v1.2.0/latest.yml` }))), host).toBe(true);
+      expect(manifestRefused(await failure(executor.request({ protocol: 'https:', hostname: host, path: `${RELEASES}.atom` }))), host).toBe(true);
+      expect(manifestRefused(await requestError(executor.createRequest({ protocol: 'https:', hostname: host, path: `${RELEASES}.atom` }, () => {}))), host).toBe(true);
+    }
+    expect(executor.asked).toEqual([]);
+    // A test build's own feed is its origin instead.
+    const local = fakeExecutor({ ...release });
+    guardUpdateRequests(local, settings('require', { origin: 'http://localhost:4123' }));
+    expect(await local.request({ protocol: 'http:', hostname: 'localhost', port: 4123, path: `${RELEASES}/download/v1.2.0/latest.yml` })).toBe(release['latest.yml']);
+    expect(manifestRefused(await failure(local.request({ protocol: 'https:', hostname: 'github.com', path: `${RELEASES}/download/v1.2.0/latest.yml` })))).toBe(true);
+  });
+
   test('the next check forgets what the last one verified', async () => {
     const release = await signedRelease('1.2.0', ['latest.yml']);
     const executor = fakeExecutor({ ...release, 'Bulwark-Setup-1.2.0-x64.exe': 'x' });

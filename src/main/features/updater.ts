@@ -320,6 +320,7 @@ class Updater {
         platform: process.platform,
         arch: process.env.TEST_UPDATER_ARCH || process.arch,
         currentVersion: app.getVersion(),
+        origin: testOrigin,
       });
     }
     autoUpdater.logger = logger;

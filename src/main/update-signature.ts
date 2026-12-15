@@ -281,6 +281,8 @@ export interface UpdateGuardSettings {
   arch: string;
   /** The running version: the differential download fetches its blockmap too. */
   currentVersion: string;
+  /** Where the feed and the manifests are: GitHub, or a test build's own feed. */
+  origin?: string;
 }
 
 export interface UpdateGuard {
@@ -305,7 +307,8 @@ export interface UpdateGuard {
  *   downloads, blockmaps and range requests follow their redirects through here: the feed and
  *   the manifests are followed inside Electron, and what they return is checked.
  *
- * A refusal under `createRequest` happens inside electron-updater's
+ * The feed and the manifests are matched with their origin (`origin`, GitHub by default), the
+ * files with their host. A refusal under `createRequest` happens inside electron-updater's
  * redirect listener, where a throw would reach no one: it gives a request that fails with the
  * refusal instead, which electron-updater's error handler passes to the download's promise.
  *
@@ -318,6 +321,7 @@ export interface UpdateGuard {
 export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGuardSettings): UpdateGuard | null {
   const { mode, keys, log, owner, repo } = settings;
   if (keys.length === 0) return null;
+  const origin = new URL(settings.origin ?? 'https://github.com').origin;
   const base = `/${owner}/${repo}`;
   const feeds = new Set([`${base}/releases.atom`, `${base}/releases/latest`, `/api/v3/repos/${owner}/${repo}/releases/latest`]);
   const downloadPath = new RegExp(`^${escapeRegExp(base)}/releases/download/([^/]+)/([^/]+)$`);
@@ -340,7 +344,7 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
   const refuse = (reason: string): never => {
     throw refusalOf(reason);
   };
-  const isFeed = (url: URL) => feeds.has(url.pathname);
+  const isFeed = (url: URL) => url.origin === origin && feeds.has(url.pathname);
 
   const record = (manifestUrl: URL, text: string, version: string) => {
     for (const file of readManifest(text).files) {
@@ -364,7 +368,7 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
     const url = urlOf(options);
     if (!url) return refuse(`a request without an address (${JSON.stringify(options.path ?? null)})`);
     if (isFeed(url)) return request(options, cancellationToken, data);
-    const match = downloadPath.exec(url.pathname);
+    const match = url.origin === origin ? downloadPath.exec(url.pathname) : null;
     const tag = match ? decodedSegment(match[1]) : null;
     const name = match ? decodedSegment(match[2]) : null;
     if (!match || tag === null || name === null || !name.endsWith('.yml')) return refuse(`${url.href} is not a request the updater makes`);
