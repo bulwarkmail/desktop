@@ -189,6 +189,8 @@ export function parsePins(value: unknown, where: string): UpdatePins {
       throw new Error(`${where}: replaces must list 1 to ${MAX_PINNED_KEYS} different key names`);
     }
     replaces = pins.replaces as string[];
+    // Replacing keys with no key would switch signature checking off for every install that takes it.
+    if (keys.length === 0) throw new Error(`${where}: replaces needs a key in keys to replace them with`);
   }
   return { mode: pins.mode, keys, ...(pins.supportedFrom === undefined ? {} : { supportedFrom: pins.supportedFrom }), ...(replaces ? { replaces } : {}) };
 }

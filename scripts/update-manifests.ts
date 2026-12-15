@@ -91,6 +91,9 @@ export function checkPins(pins: Pins): PinnedUpdateKey[] {
     if (replaces.length) throw new Error(`replaces in ${pins.checkout.source} names ${replaces.join(', ')}, but no supported release pins anything`);
     return [];
   }
+  if (pins.checkout.keys.length === 0) {
+    throw new Error(`${pins.checkout.source} pins no key while ${supported.map(describe).join(', ')} pin one: every install that took a release made from it would check nothing from then on`);
+  }
   const shared = supported[0].keys.filter((key) => supported.every((set) => set.keys.some((other) => other.publicKey === key.publicKey)));
   if (shared.length === 0) {
     throw new Error(`No key is pinned by every supported release (${supported.map(describe).join(', ')}), so no release can be signed for all their installs. Leave the older ones behind on purpose with supportedFrom in ${PINS_PATH}`);

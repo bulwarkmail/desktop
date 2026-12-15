@@ -432,3 +432,26 @@ test('verify fails a release that lacks a platform\'s manifest (review 4, L2)', 
   expect(result.out).toContain('MISSING latest-mac.yml');
   expect(REQUIRED_MANIFESTS).toEqual(['latest-linux-arm64.yml', 'latest-linux.yml', 'latest-mac.yml', 'latest.yml']);
 });
+
+test.describe('a pins change can\'t switch checking off (review 5, M1 a)', () => {
+  test('keys emptied, with or without replaces, is refused by check-pins and sign', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0');
+    history.next({ keys: [], replaces: ['key-a'] });
+    for (const result of [cli(history.dir, ['check-pins']), sign(history.dir, 'v1.1.0', 'a')]) {
+      expect(result.status).toBe(1);
+      expect(result.out).toContain('replaces needs a key in keys');
+    }
+    history.next({ keys: [] });
+    for (const result of [cli(history.dir, ['check-pins']), sign(history.dir, 'v1.1.0', 'a')]) {
+      expect(result.status).toBe(1);
+      expect(result.out).toContain('this checkout pins no key while v1.0.0');
+    }
+  });
+
+  test('replaces with no supported release that pins anything is refused', () => {
+    const history = new History(null).release(null, 'v1.0.0').next({ keys: [B], replaces: ['key-a'] });
+    const result = cli(history.dir, ['check-pins']);
+    expect(result.status).toBe(1);
+    expect(result.out).toContain('names key-a, but no supported release pins anything');
+  });
+});
