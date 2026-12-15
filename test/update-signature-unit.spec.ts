@@ -859,6 +859,8 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
       [{ mode: 'require', keys: [{ ...SIGNER, alg: 'ML DSA' }] }, /alg/],
       [{ mode: 'require', keys: [{ ...SIGNER, publicKey: 'A'.repeat(5000) }] }, /publicKey/],
       [{ mode: 'require', keys: [SIGNER, SIGNER] }, /same name/],
+      // The same key under two names: one key, counted twice (review 6).
+      [{ mode: 'require', keys: [SIGNER, { ...SIGNER, name: 'other-name' }] }, /two keys have the same publicKey/],
       // Only the algorithm the app verifies, and exactly its key length (review 4, M3).
       [{ mode: 'require', keys: [{ ...SIGNER, alg: 'mldsa66-ed25519' }] }, /the app verifies only mldsa65-ed25519/],
       [{ mode: 'require', keys: [{ ...SIGNER, alg: 'ed25519' }] }, /the app verifies only/],

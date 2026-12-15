@@ -158,7 +158,7 @@ function exactly(value: unknown, required: string[], optional: string[], where: 
  * Pins as data, strictly: exactly `mode` and `keys` (and `supportedFrom` and `replaces`, if
  * given), each key exactly `name`, `alg` (only the algorithm the app verifies) and `publicKey`
  * (canonical base64 of exactly that algorithm's key length), at most two keys with different
- * names. Throws, saying where and why, for anything else.
+ * names and different public keys. Throws, saying where and why, for anything else.
  */
 export function parsePins(value: unknown, where: string): UpdatePins {
   const pins = exactly(value, ['mode', 'keys'], ['supportedFrom', 'replaces'], where);
@@ -183,6 +183,7 @@ export function parsePins(value: unknown, where: string): UpdatePins {
     return { name: key.name, alg: key.alg, publicKey: key.publicKey };
   });
   if (new Set(keys.map((key) => key.name)).size !== keys.length) throw new Error(`${where}: two keys have the same name`);
+  if (new Set(keys.map((key) => key.publicKey)).size !== keys.length) throw new Error(`${where}: two keys have the same publicKey`);
   let replaces: string[] | undefined;
   if (pins.replaces !== undefined) {
     if (!Array.isArray(pins.replaces) || pins.replaces.length === 0 || pins.replaces.length > MAX_PINNED_KEYS || pins.replaces.some((name) => typeof name !== 'string' || !KEY_NAME.test(name)) || new Set(pins.replaces).size !== pins.replaces.length) {
