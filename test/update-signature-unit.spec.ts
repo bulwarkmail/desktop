@@ -543,6 +543,40 @@ test.describe('what the guard lets through', () => {
     expect(manifestRefused(await failure(local.request({ protocol: 'https:', hostname: 'github.com', path: `${RELEASES}/download/v1.2.0/latest.yml` })))).toBe(true);
   });
 
+  test('a refusal does not outlive its check (review 2, E)', async () => {
+    const release = await signedRelease('1.2.0', ['latest.yml']);
+    const bad = { ...release, 'latest.yml.sig': flip(release['latest.yml.sig'], 3) };
+    const executor = fakeExecutor(bad);
+    const guard = guardUpdateRequests(executor, settings('require'))!;
+    expect(manifestRefused(await failure(generic(executor).getLatestVersion()))).toBe(true);
+    guard.startCheck();
+    Object.assign(bad, release);
+    expect((await generic(executor).getLatestVersion()).version).toBe('1.2.0');
+  });
+
+  test('the tag must be the version itself, not end with it (review 2, D)', async () => {
+    for (const tag of ['v11.2.0', 'vv1.2.0', '1.2.0', 'v1.2.0-x']) {
+      const release = await signedRelease('1.2.0', ['latest.yml']);
+      const executor = fakeExecutor(release);
+      guardUpdateRequests(executor, settings('require'));
+      expect(manifestRefused(await failure(generic(executor, tag).getLatestVersion())), tag).toBe(true);
+    }
+  });
+
+  test('a verified file counts only on its own host, and GitHub\'s download host only with its dot (review 2, C and F)', async () => {
+    const release = await signedRelease('1.2.0', ['latest.yml']);
+    const executor = fakeExecutor({ ...release, 'Bulwark-Setup-1.2.0-x64.exe': 'x' });
+    guardUpdateRequests(executor, settings('require'));
+    const updates = generic(executor);
+    const [file] = updates.resolveFiles(await updates.getLatestVersion());
+    const elsewhere = new URL(file.url.href.replace('https://github.com', 'https://evil.example'));
+    expect(manifestRefused(await failure(executor.download(elsewhere, 'x', { sha512: file.info.sha512 })))).toBe(true);
+    for (const host of ['evilgithubusercontent.com', 'githubusercontent.com.evil.example']) {
+      expect(manifestRefused(await requestError(executor.createRequest({ protocol: 'https:', hostname: host, path: '/asset/1' }, () => {}))), host).toBe(true);
+    }
+    expect(await requestError(executor.createRequest({ protocol: 'https:', hostname: 'release-assets.githubusercontent.com', path: '/asset/1' }, () => {}))).toBeNull();
+  });
+
   test('the next check forgets what the last one verified', async () => {
     const release = await signedRelease('1.2.0', ['latest.yml']);
     const executor = fakeExecutor({ ...release, 'Bulwark-Setup-1.2.0-x64.exe': 'x' });
