@@ -255,14 +255,25 @@ export function manifestRefusal(reason: string, recoverable = false): Error {
 
 /**
  * A request that was never sent and fails with `error` once its caller has had the chance to
- * listen, as a request that loses its connection does. Its methods do nothing.
+ * listen, as a request that loses its connection does, and only once. Aborted or destroyed
+ * before that, it stays quiet, as an aborted request does: whoever aborted it reports why. Its
+ * other methods do nothing.
  */
-function refusedRequest(error: Error): EventEmitter {
+export function refusedRequest(error: Error): EventEmitter {
   const request = new EventEmitter();
-  for (const name of ['end', 'abort', 'destroy', 'write', 'setHeader', 'removeHeader', 'followRedirect', 'setTimeout']) {
+  let ended = false;
+  for (const name of ['end', 'write', 'setHeader', 'removeHeader', 'followRedirect', 'setTimeout']) {
     (request as unknown as Record<string, () => EventEmitter>)[name] = () => request;
   }
+  for (const name of ['abort', 'destroy']) {
+    (request as unknown as Record<string, () => EventEmitter>)[name] = () => {
+      ended = true;
+      return request;
+    };
+  }
   setImmediate(() => {
+    if (ended) return;
+    ended = true;
     // With nobody listening, an `error` event would throw: the refusal is logged already.
     if (request.listenerCount('error') > 0) request.emit('error', error);
   });

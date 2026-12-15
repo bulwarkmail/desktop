@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { EventEmitter } from 'node:events';
 import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { expect, test } from '@playwright/test';
@@ -17,6 +18,7 @@ import {
   checkManifest,
   guardUpdateRequests,
   readManifest,
+  refusedRequest,
   isUsablePin,
   manifestMessage,
   manifestNameOf,
@@ -525,6 +527,24 @@ test.describe('what the guard lets through', () => {
     expect(manifestRefused(await failure(bare.downloadToBuffer!(at('evil.exe.blockmap'), {})))).toBe(true);
     expect(manifestRefused(await failure(bare.download!(at('evil.exe'), 'x', { sha512: 'AAAA' })))).toBe(true);
     expect(full.asked.filter((asked) => /notes|evil|someone/.test(asked))).toEqual([]);
+  });
+
+  test('a refused request fails once, and not at all once aborted (review 3, nit)', async () => {
+    const errors: unknown[] = [];
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    const refused = refusedRequest(new Error('refused'));
+    refused.on('error', (error) => errors.push(error));
+    for (let i = 0; i < 3; i += 1) await tick();
+    expect(errors).toHaveLength(1);
+    // Cancelled in the same tick, as abandonDownload does: no error after the abort.
+    const aborted = refusedRequest(new Error('refused')) as EventEmitter & { abort: () => void; destroy: () => void };
+    aborted.on('error', (error) => errors.push(error));
+    aborted.abort();
+    const destroyed = refusedRequest(new Error('refused')) as EventEmitter & { abort: () => void; destroy: () => void };
+    destroyed.on('error', (error) => errors.push(error));
+    destroyed.destroy();
+    for (let i = 0; i < 3; i += 1) await tick();
+    expect(errors).toHaveLength(1);
   });
 
   test('the feed and the manifests count only on their own host', async () => {
