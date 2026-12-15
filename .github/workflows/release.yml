@@ -3,8 +3,9 @@ name: Release
 # Every push to main publishes a beta: <version in package.json>-beta.<run number>, built from
 # a clean checkout, with the webmail built from its main at the one commit `prepare` read. A
 # tag v<version> is a release: the same, with the webmail built from the tag in package.json
-# (`config.webmailTag`), so no developer's data can get in. A hand-pushed v*-beta.* tag works
-# the same way, if package.json says that version. A manual run builds and publishes nothing.
+# (`config.webmailTag`), so no developer's data can get in. A hand-pushed v*-beta.* tag is
+# refused: betas come only from pushes to main, the one ref the `beta` environment (and its
+# signing key) admits. A manual run builds and publishes nothing.
 #
 # The build jobs hold no write token. The release job runs no checked-out code. It makes a
 # draft, uploads every file with a `.sha256` next to it, signs a build provenance attestation
@@ -86,6 +87,14 @@ jobs:
               echo "::error title=Version mismatch::Tag $REF_NAME but package.json says $version"
               exit 1
             fi
+            # Betas come only from pushes to main: a beta tag pushed by hand would otherwise run, on
+            # its own commit and workflow, in the beta environment that holds the signing key.
+            case "$version" in
+              *-*)
+                echo "::error title=Beta tag pushed by hand::$REF_NAME is a prerelease tag. Betas come from pushes to main only; delete the tag."
+                exit 1
+                ;;
+            esac
             kind=tag
             ref="$(node -p "require('./package.json').config.webmailTag")"
             if [ "$EVENT_NAME" = "push" ]; then publish=true; fi
@@ -565,7 +574,7 @@ jobs:
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: ${{ contains(needs.prepare.outputs.version, '-') && 'beta' || 'release' }}
+    environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'release' }}
     permissions:
       contents: read
     outputs:
@@ -703,7 +712,7 @@ jobs:
       cancel-in-progress: false
     # Betas wait for nobody, as asked. A stable release only waits if someone has created this
     # environment with reviewers: see the README.
-    environment: ${{ contains(needs.prepare.outputs.version, '-') && 'beta' || 'release' }}
+    environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'release' }}
     permissions:
       contents: write
       id-token: write

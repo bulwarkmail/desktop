@@ -67,7 +67,7 @@ test('a job of its own signs the update manifests, and the release waits for it'
   expect(sign).toContain('pattern: manifests-*');
   expect(sign).toMatch(/permissions:\n\s+contents: read\n/);
   expect(sign).not.toMatch(/contents: write|id-token|GITHUB_TOKEN/);
-  expect(sign).toContain("environment: ${{ contains(needs.prepare.outputs.version, '-') && 'beta' || 'release' }}");
+  expect(sign).toContain("environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'release' }}");
   expect(sign).toContain('npm ci --ignore-scripts');
   expect(sign).not.toContain('cache: npm');
   // The key only in the step that signs, and gone at its end.
@@ -373,6 +373,20 @@ test('the signing job compares the pins with the fingerprint the environment hol
   expect(sign.indexOf("- name: Compare the pins with the environment's fingerprint")).toBeGreaterThan(-1);
   expect(sign.indexOf("- name: Compare the pins with the environment's fingerprint")).toBeLessThan(sign.indexOf('- name: Sign the update manifests'));
   // The same job, in the beta and the release environment alike: there is no path around it.
-  expect(sign).toContain("environment: ${{ contains(needs.prepare.outputs.version, '-') && 'beta' || 'release' }}");
+  expect(sign).toContain("environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'release' }}");
   expect(gate).not.toMatch(/\bif:/);
+});
+
+// The beta environment, with the signing key, is reached only from a push to main; a stable tag
+// goes to release, which has reviewers; a beta tag pushed by hand is refused (review 6, H1).
+test('only a push to main reaches the beta environment; a hand-pushed beta tag is refused', () => {
+  for (const name of ['sign-manifests', 'release']) {
+    expect(job(name), name).toContain("    environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'release' }}\n");
+  }
+  expect(workflow.match(/environment: /g)).toHaveLength(2);
+  // The pushes that publish: branch main and v* tags only.
+  expect(workflow).toMatch(/on:\n  push:\n    branches:\n      - main\n    tags:\n      - "v\*"\n/);
+  const versions = step('Read versions');
+  const tagBranch = versions.slice(versions.indexOf('if [ "$REF_TYPE" = "tag" ]; then'), versions.indexOf('          else\n'));
+  expect(tagBranch).toMatch(/case "\$version" in\n\s+\*-\*\)\n\s+echo "::error title=Beta tag pushed by hand::[^\n]*"\n\s+exit 1/);
 });
