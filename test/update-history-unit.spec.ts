@@ -325,6 +325,9 @@ test.describe('a pins change is checked, not warned about (review 4, M3)', () =>
     expect(checkPins(history.dir).status).toBe(1);
     expect(checkPins(history.dir).out).toContain('pins none of the keys every supported release pins (key-a)');
     expect(sign(history.dir, 'v1.2.0', 'a').status).toBe(1);
+    // replaces is only for a release that pins none of the field's keys.
+    history.next({ keys: [A, B], replaces: ['key-a'] });
+    expect(checkPins(history.dir).out).toContain('but this checkout still pins key-a');
     // The stolen-key step: pin only the new key, name the stolen one in replaces, sign with the stolen one.
     history.next({ keys: [B], replaces: ['key-a'] });
     expect(checkPins(history.dir).status).toBe(0);
