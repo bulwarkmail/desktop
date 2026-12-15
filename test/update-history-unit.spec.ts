@@ -85,7 +85,7 @@ type Pins = { mode?: string; keys: PinnedUpdateKey[]; [member: string]: unknown 
 class History {
   readonly dir = path.join(work, `repo-${(count += 1)}`);
 
-  constructor(pins: Pins | null) {
+  constructor(pins: Pins | string | null) {
     mkdirSync(this.dir);
     this.git('init', '-q');
     // The link to node_modules stays out of the history, on every system: an exclude entry, not a
@@ -617,9 +617,33 @@ test.describe('what the script says (review 5, nits)', () => {
 });
 
 test.describe('the gate outside the repository (review 5, M1 b)', () => {
-  const gate = (root: string, expected?: string) =>
-    spawnSync(process.execPath, [path.join(root, 'scripts', 'sign-update-manifests.mjs'), 'gate'], { cwd: work, encoding: 'utf8', env: expected === undefined ? env : { ...env, BULWARK_UPDATE_PINS_SHA256: expected } });
+  const gate = (root: string, expected?: string, signing?: string) =>
+    spawnSync(process.execPath, [path.join(root, 'scripts', 'sign-update-manifests.mjs'), 'gate'], {
+      cwd: work,
+      encoding: 'utf8',
+      env: { ...env, ...(expected === undefined ? {} : { BULWARK_UPDATE_PINS_SHA256: expected }), ...(signing === undefined ? {} : { BULWARK_UPDATE_SIGNING: signing }) },
+    });
   const fingerprint = (root: string) => cli(root, ['pins-fingerprint']).out.trim();
+
+  /**
+   * The admin's line as the README has it (review 6, M2): the program between `<prefix>'` and
+   * `' pins.json`. Single-quoted in sh, so it reaches the interpreter exactly as written.
+   */
+  const readmeLine = (prefix: string) => {
+    const end = "' pins.json";
+    const lines = readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith(prefix) && line.endsWith(end));
+    expect(lines, `one line starting with ${prefix} in the README`).toHaveLength(1);
+    const program = lines[0].slice(prefix.length, -end.length);
+    expect(program).not.toContain("'");
+    return program;
+  };
+  const adminFiles = () => [
+    readFileSync(path.join(ROOT, PINS), 'utf8'),
+    readFileSync(path.join(ROOT, 'test', 'fixtures', 'update-signature', 'pins-two-keys-require.json'), 'utf8'),
+  ];
 
   test('nothing pinned and no value: passes, as today; a key or "require" without a value: fails', () => {
     const history = new History({ keys: [] }).release({ keys: [] }, 'v1.0.0');
@@ -641,10 +665,53 @@ test.describe('the gate outside the repository (review 5, M1 b)', () => {
       const result = gate(history.dir, agreed);
       expect(result.status, JSON.stringify(changed)).toBe(1);
       expect(`${result.stdout}${result.stderr}`).toContain('the pins changed without a repository admin\'s agreement, so nothing is signed');
+      // And it says how an old-line hotfix gets out, where the README says it.
+      expect(`${result.stdout}${result.stderr}`).toContain('A hotfix on a release line from before a key change is signed offline, with the value left alone: see "A hotfix on an older line" in the README');
     }
+    expect(readFileSync(path.join(ROOT, 'README.md'), 'utf8')).toContain('**A hotfix on an older line.**');
     // A value that isn't a fingerprint at all.
     history.next({ keys: [A] });
     expect(gate(history.dir, 'yes').status).toBe(1);
+  });
+
+  test('offline, the run signs nothing: a missing or different value is reported, not enforced; any other UPDATE_SIGNING enforces it', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0');
+    const agreed = fingerprint(history.dir);
+    history.next({ keys: [A, B] });
+    for (const expected of [agreed, undefined, 'yes']) {
+      const result = gate(history.dir, expected, 'offline');
+      expect(result.status, String(expected)).toBe(0);
+      expect(result.stdout).toContain('Signing is offline (UPDATE_SIGNING), so this run signs nothing and the gate only reports:');
+      expect(result.stdout).toContain(`checks that ${fingerprint(history.dir)} is the fingerprint agreed for this release line`);
+    }
+    for (const signing of ['', 'Offline', 'ci']) expect(gate(history.dir, agreed, signing).status, signing).toBe(1);
+  });
+
+  test('the admin\'s node line in the README prints the script\'s value, for the empty pins file and a two-key "require" file', () => {
+    const program = readmeLine("node -e '");
+    const seen = new Set<string>();
+    for (const text of adminFiles()) {
+      const file = path.join(work, `pins-${(count += 1)}.json`);
+      writeFileSync(file, text);
+      const admin = spawnSync(process.execPath, ['-e', program, file], { cwd: work, encoding: 'utf8' });
+      expect(admin.status, admin.stderr).toBe(0);
+      expect(admin.stdout).toBe(`${fingerprint(new History(text).dir)}\n`);
+      seen.add(admin.stdout);
+    }
+    expect(seen.size).toBe(2);
+  });
+
+  test('the admin\'s python line in the README prints the script\'s value too', () => {
+    const python = ['python3', 'python'].find((name) => /^Python 3\./.test(`${spawnSync(name, ['--version'], { encoding: 'utf8' }).stdout ?? ''}`));
+    test.skip(!python, 'no Python 3 on this machine');
+    const program = readmeLine("python3 -I -c '");
+    for (const text of adminFiles()) {
+      const file = path.join(work, `pins-${(count += 1)}.json`);
+      writeFileSync(file, text);
+      const admin = spawnSync(python as string, ['-I', '-c', program, file], { cwd: work, encoding: 'utf8' });
+      expect(admin.status, admin.stderr).toBe(0);
+      expect(admin.stdout.replace(/\r\n/g, '\n')).toBe(`${fingerprint(new History(text).dir)}\n`);
+    }
   });
 
   test('the fingerprint is the keys and the mode only: names, order, supportedFrom and replaces don\'t change it', () => {

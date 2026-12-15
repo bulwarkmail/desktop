@@ -628,17 +628,20 @@ jobs:
       # The gate outside the repository: this commit's pins (keys and mode) must have the
       # fingerprint a repository admin set as UPDATE_PINS_SHA256 in this environment. A merged
       # pins change therefore signs nothing, betas included, until the admin agrees. With nothing
-      # pinned and no value set it passes. See "Changing the keys" in the README.
+      # pinned and no value set it passes. See "Changing the keys" in the README. Offline
+      # (UPDATE_SIGNING), this run signs nothing, so a difference is reported and the maintainer who
+      # signs by hand checks the pins: the way an old-line hotfix gets out after a key change.
       - name: Compare the pins with the environment's fingerprint
         shell: bash
         env:
           BULWARK_UPDATE_PINS_SHA256: ${{ vars.UPDATE_PINS_SHA256 }}
+          BULWARK_UPDATE_SIGNING: ${{ vars.UPDATE_SIGNING }}
         run: |
           set -euo pipefail
           node scripts/sign-update-manifests.mjs gate
 
       # The key goes to a file only the script reads, and is gone before the step ends. With the
-      # repository variable UPDATE_SIGNING set to "offline", nothing is signed here: the release
+      # environment's variable UPDATE_SIGNING set to "offline", nothing is signed here: the release
       # job leaves the release a draft for the maintainer to sign. Any other value is a mistake.
       - name: Sign the update manifests
         shell: bash
@@ -655,7 +658,7 @@ jobs:
               ;;
             "") ;;
             *)
-              echo "::error title=Update signatures::The repository variable UPDATE_SIGNING is \"$SIGNING_MODE\". Leave it unset to sign here, or set it to offline."
+              echo "::error title=Update signatures::The variable UPDATE_SIGNING is \"$SIGNING_MODE\". Leave it unset to sign here, or set it to offline."
               exit 1
               ;;
           esac
@@ -717,6 +720,8 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
       # Each artifact in a folder of its own, put together below: no file silently replaces another.
       - name: Download installers
@@ -891,6 +896,7 @@ jobs:
       # A tag this job creates with GITHUB_TOKEN starts no workflow, so a beta can't set off
       # another run. A prerelease is never Latest, which is what stable installs ask for.
       - name: Publish
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -942,6 +948,7 @@ jobs:
             exit 0
           fi
           gh release edit "$tag" --draft=false "${flags[@]}"
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
   # Every manifest on the published release, as installs download it, checked against the keys
   # the app pins (scripts/sign-update-manifests.mjs verify). With a key pinned, a manifest
@@ -951,9 +958,10 @@ jobs:
   verify-signatures:
     name: Verify the published signatures
     needs: [prepare, release]
-    # Offline signing leaves a draft, which this read-only token can't see: the maintainer runs
-    # the same check by hand before publishing.
-    if: vars.UPDATE_SIGNING != 'offline'
+    # Only after the release job published. Offline signing leaves a draft, which this read-only
+    # token can't see: the maintainer runs the same check by hand before publishing. Not
+    # the UPDATE_SIGNING variable: it belongs to the environment, and this job runs in none.
+    if: needs.release.outputs.published == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

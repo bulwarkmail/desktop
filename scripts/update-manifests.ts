@@ -139,21 +139,34 @@ export function pinsFingerprint(pins: { mode?: UpdateSignatureMode; keys: readon
  * the admin agrees. With nothing pinned (no key, "check-when-present") and no value set, there is
  * nothing to compare. Throws, saying what to set, otherwise.
  */
-export function checkGate(checkout: PinSet, expected: string, say: Say): void {
+/**
+ * The gate. `offline`: the run signs nothing (UPDATE_SIGNING is "offline"), so a missing or
+ * different value is reported, not enforced; whoever signs by hand checks the pins. That is how
+ * a hotfix on a line from before a key change gets out (the README's "A hotfix on an older line").
+ */
+export function checkGate(checkout: PinSet, expected: string, say: Say, offline = false): void {
   const actual = pinsFingerprint(checkout);
   const unpinned = checkout.keys.length === 0 && (checkout.mode ?? 'check-when-present') === 'check-when-present';
+  let problem: string;
   if (!expected) {
     if (unpinned) {
       say('Nothing is pinned and UPDATE_PINS_SHA256 is not set: nothing to compare.');
       return;
     }
-    throw new Error(`${checkout.source} pins keys or requires signatures, but UPDATE_PINS_SHA256 is not set in this environment, so nothing is signed. A repository admin who has checked the pins sets it to ${actual}`);
+    problem = `${checkout.source} pins keys or requires signatures, but UPDATE_PINS_SHA256 is not set in this environment, so nothing is signed. A repository admin who has checked the pins sets it to ${actual}`;
+  } else if (!/^[0-9a-f]{64}$/.test(expected)) {
+    problem = 'UPDATE_PINS_SHA256 is not a SHA-256 in hex: nothing is signed';
+  } else if (expected !== actual) {
+    problem = `${checkout.source}'s pins have the fingerprint ${actual}, but UPDATE_PINS_SHA256 is ${expected}: the pins changed without a repository admin's agreement, so nothing is signed. If the change is right, the admin sets UPDATE_PINS_SHA256 to ${actual}. A hotfix on a release line from before a key change is signed offline, with the value left alone: see "A hotfix on an older line" in the README`;
+  } else {
+    say(`The pins have the fingerprint the environment expects (${actual}).`);
+    return;
   }
-  if (!/^[0-9a-f]{64}$/.test(expected)) throw new Error('UPDATE_PINS_SHA256 is not a SHA-256 in hex: nothing is signed');
-  if (expected !== actual) {
-    throw new Error(`${checkout.source}'s pins have the fingerprint ${actual}, but UPDATE_PINS_SHA256 is ${expected}: the pins changed without a repository admin's agreement, so nothing is signed. If the change is right, the admin sets UPDATE_PINS_SHA256 to ${actual}`);
+  if (offline) {
+    say(`Signing is offline (UPDATE_SIGNING), so this run signs nothing and the gate only reports: ${problem}. Whoever signs by hand checks that ${actual} is the fingerprint agreed for this release line before signing.`);
+    return;
   }
-  say(`The pins have the fingerprint the environment expects (${actual}).`);
+  throw new Error(problem);
 }
 
 /** What the field holds, said once: the releases that pin keys, and how many pin nothing. */

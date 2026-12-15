@@ -40,6 +40,8 @@
 //       Compares that fingerprint with BULWARK_UPDATE_PINS_SHA256 (the environment's
 //       UPDATE_PINS_SHA256, in CI) and fails unless they match. With nothing pinned and no value
 //       set, it passes. The release workflow runs it before signing, for betas and stable alike.
+//       With BULWARK_UPDATE_SIGNING=offline (the environment's UPDATE_SIGNING) the run signs
+//       nothing, so it only reports a difference: the one who signs by hand checks the pins.
 //
 //   node scripts/sign-update-manifests.mjs collect <artifacts folder> <manifests folder>
 //       Copies the build jobs' manifests into one folder for signing. Each job may supply only
@@ -140,7 +142,7 @@ try {
     say(lib.pinsFingerprint(ownPins(lib)));
   } else if (command === 'gate') {
     const lib = await load();
-    lib.checkGate(ownPins(lib), (process.env.BULWARK_UPDATE_PINS_SHA256 ?? '').trim(), say);
+    lib.checkGate(ownPins(lib), (process.env.BULWARK_UPDATE_PINS_SHA256 ?? '').trim(), say, (process.env.BULWARK_UPDATE_SIGNING ?? '').trim() === 'offline');
   } else if (command === 'check-pins') {
     const lib = await load();
     const pinsFile = option(args, '--pins');

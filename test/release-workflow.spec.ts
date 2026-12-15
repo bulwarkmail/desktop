@@ -122,7 +122,7 @@ test('offline signing leaves a draft and says what to do; only the variable choo
   const sign = step('Sign the update manifests');
   expect(sign).toContain('SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}');
   expect(sign).toMatch(/offline\)\n\s+echo "UPDATE_SIGNING is offline[^\n]*"\n\s+exit 0/);
-  expect(sign).toMatch(/\*\)\n\s+echo "::error title=Update signatures::The repository variable UPDATE_SIGNING/);
+  expect(sign).toMatch(/\*\)\n\s+echo "::error title=Update signatures::The variable UPDATE_SIGNING/);
   // Unset: the script decides, and it fails without a key once one is pinned.
   expect(sign).toMatch(/""\) ;;/);
   expect(sign).toContain('node scripts/sign-update-manifests.mjs sign manifests --tag "v$VERSION" || status=$?');
@@ -142,7 +142,17 @@ test('offline signing leaves a draft and says what to do; only the variable choo
   }
   // The create and upload come first, the publish only outside offline.
   expect(publish.indexOf('gh release upload "$tag" release/* --clobber')).toBeLessThan(publish.indexOf('if [ "$SIGNING_MODE" = offline ]'));
-  expect(job('verify-signatures')).toContain("if: vars.UPDATE_SIGNING != 'offline'");
+  // UPDATE_SIGNING is a variable of the environment, so offline for a hotfix in release leaves the
+  // betas alone: every job that reads it runs in an environment, and verify only follows a publish
+  // (review 6, M2).
+  for (const name of ['sign-manifests', 'release']) expect(job(name)).toContain("environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'release' }}");
+  expect(job('verify-signatures')).not.toContain('vars.UPDATE_SIGNING');
+  expect(job('verify-signatures')).toContain("if: needs.release.outputs.published == 'true'");
+  expect(job('release')).toContain('published: ${{ steps.publish.outputs.published }}');
+  expect(publish).toMatch(/gh release edit "\$tag" --draft=false "\$\{flags\[@\]\}"\n\s+echo "published=true" >> "\$GITHUB_OUTPUT"/);
+  expect(offline).not.toContain('published=true');
+  // The gate learns that the run signs nothing.
+  expect(step('Compare the pins with the environment\'s fingerprint')).toContain('BULWARK_UPDATE_SIGNING: ${{ vars.UPDATE_SIGNING }}');
 });
 
 /** bash: Git's on Windows (never WSL's), the system's elsewhere; null when there is none. */
