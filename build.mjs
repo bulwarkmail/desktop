@@ -41,6 +41,9 @@ await build({
 // electron-updater in a file of its own, loaded some time after the window is up. Bundled
 // so that a package has no node_modules for this, and the first paint doesn't pay for it.
 await build({ ...common, entryPoints: ['node_modules/electron-updater/out/main.js'], outfile: 'dist/updater-lib.cjs', format: 'cjs', external: ['electron'] });
+// The update manifests' signature check, loaded by the updater only when a key is pinned
+// (src/main/update-keys.ts), so the ML-DSA code costs a start nothing.
+await build({ ...common, entryPoints: ['src/main/update-signature.ts'], outfile: 'dist/update-check.cjs', format: 'cjs' });
 await build({ ...common, entryPoints: ['src/preload/index.ts'], outfile: 'dist/preload.cjs', format: 'cjs', external: ['electron'] });
 await build({ ...common, entryPoints: ['src/preload/welcome.ts'], outfile: 'dist/welcome-preload.cjs', format: 'cjs', external: ['electron'] });
 await build({ ...common, entryPoints: ['src/preload/dialog.ts'], outfile: 'dist/dialog-preload.cjs', format: 'cjs', external: ['electron'] });

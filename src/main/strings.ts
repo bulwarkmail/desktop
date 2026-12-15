@@ -320,6 +320,10 @@ const en = {
   updateNoneDetail: 'You have version {version}.',
   updateFailedTitle: "Bulwark couldn't check for updates",
   updateFailedDetail: 'Check your connection and try again later. Nothing has changed.',
+  menuUpdateRefused: 'Update refused…',
+  updateRefusedTitle: 'Bulwark refused an update',
+  updateRefusedDetail: "The update's signature is missing or doesn't match Bulwark's key, so nothing was downloaded. You can keep working with this version. If this keeps happening, install the latest version from the releases page.",
+  updateRefusedOpen: 'Open releases page',
   updateBetaTitle: 'Switch to beta versions?',
   updateBetaDetail: 'You get new versions earlier, and they can have more problems. To go back later, you install an older stable version or wait until stable catches up.',
   updateBetaConfirm: 'Switch to beta',
@@ -712,6 +716,10 @@ const de: typeof en = {
   updateNoneDetail: 'Sie haben Version {version}.',
   updateFailedTitle: 'Bulwark konnte nicht nach Updates suchen',
   updateFailedDetail: 'PrÃ¼fen Sie Ihre Verbindung und versuchen Sie es spÃ¤ter noch einmal. Es wurde nichts geÃ¤ndert.',
+  menuUpdateRefused: 'Update abgelehnt…',
+  updateRefusedTitle: 'Bulwark hat ein Update abgelehnt',
+  updateRefusedDetail: 'Die Signatur des Updates fehlt oder passt nicht zum Schlüssel von Bulwark, daher wurde nichts heruntergeladen. Sie können mit dieser Version weiterarbeiten. Wenn das immer wieder passiert, installieren Sie die neueste Version von der Release-Seite.',
+  updateRefusedOpen: 'Release-Seite öffnen',
   updateBetaTitle: 'Zu Beta-Versionen wechseln?',
   updateBetaDetail: 'Sie erhalten neue Versionen frÃ¼her, und sie kÃ¶nnen mehr Probleme haben. Um spÃ¤ter zurÃ¼ckzuwechseln, installieren Sie eine Ã¤ltere stabile Version oder warten, bis die stabile Version aufgeholt hat.',
   updateBetaConfirm: 'Zu Beta wechseln',
@@ -744,9 +752,10 @@ let labels: Partial<typeof en> = {};
 /**
  * The questions that ask the user to allow something: switching to the beta channel or back
  * to an older version, recent files, the Files drive. Their text is the shell's own, in English
- * or German, whatever labels the page sent: the page that asks never words the question.
+ * or German, whatever labels the page sent: the page that asks never words the question. The
+ * notice of a refused update too: a page must not reword what it says about the release.
  */
-const CONSENT_KEY = /^(updateBeta|updateOlder|recentAsk|driveAsk)/;
+const CONSENT_KEY = /^(updateBeta|updateOlder|updateRefused|menuUpdateRefused|recentAsk|driveAsk)/;
 
 /** Keeps what fits: a known key with text, of a sane length, no function replaced and no question that asks for consent. */
 export function cleanLabels(raw: unknown): Record<string, string> {

@@ -25,6 +25,10 @@
  * ShipIt installs at the exit whatever electron-updater is told, and drops the update when
  * the instance `app.relaunch()` started is already running.
  *
+ * With a key pinned (update-keys.ts), every manifest electron-updater reads has to pass its
+ * signature check first (update-signature.ts, loaded as update-check.cjs). A refused one fails
+ * the check: nothing downloads, the menu says "Update refused…", and that explains why.
+ *
  * What happens goes to <userData>/logs/updater.log, on every platform.
  */
 
@@ -45,6 +49,7 @@ import {
   installerSignatureCheck,
   isPrerelease,
   judgeFeedVersion,
+  manifestRefused,
   nothingPublished,
   newestReleaseInFeed,
   nextReadiness,
@@ -68,6 +73,7 @@ import type { Feature, FeatureContext } from './index';
 import { policies } from './policies';
 import { isInstalledBuild } from '../installed';
 import { showMessageBox } from '../message-box';
+import { UPDATE_KEYS, UPDATE_SIGNATURE_MODE } from '../update-keys';
 
 declare const __BULWARK_UPDATER_TEST__: boolean;
 
@@ -178,6 +184,7 @@ class Updater {
   private readonly testFeed: string | undefined = __BULWARK_UPDATER_TEST__ ? argValue('bulwark-test-update-feed') : undefined;
 
   private status: UpdateState['status'] = 'idle';
+  private problem: UpdateState['problem'];
   private target: string | undefined;
   private percent: number | undefined;
 
@@ -221,6 +228,7 @@ class Updater {
       ability: this.ability,
       perMachine: this.kind === 'windows-other',
       status: this.allowed ? this.status : 'off',
+      problem: this.allowed && this.status === 'error' ? this.problem : undefined,
       target: this.target,
       percent: this.percent,
     };
@@ -231,8 +239,9 @@ class Updater {
     this.refreshMenu();
   }
 
-  private setStatus(status: UpdateState['status'], target?: string, percent?: number): void {
+  private setStatus(status: UpdateState['status'], target?: string, percent?: number, problem?: UpdateState['problem']): void {
     this.status = status;
+    this.problem = problem;
     this.target = target;
     this.percent = percent;
     this.publish();
@@ -252,6 +261,9 @@ class Updater {
     const items: Electron.MenuItemConstructorOptions[] = [];
     if (this.status === 'ready' && this.target) {
       items.push({ id: 'update-restart', label: text.menuRestartToUpdate, click: () => this.restart() });
+    } else if (this.status === 'error' && this.problem === 'update-refused') {
+      // Says why only when asked: a refused update never interrupts work. Looks again first.
+      items.push({ id: 'update-refused', label: text.menuUpdateRefused, click: () => void this.checkFromMenu() });
     } else if (this.status === 'available' && this.target) {
       // On a per-machine install the person using it can't do anything about it.
       if (this.kind !== 'windows-other') {
@@ -314,6 +326,11 @@ class Updater {
       });
       return request;
     };
+    // The manifest's signature, before electron-updater reads it. Nothing at all without a pinned key.
+    if (UPDATE_KEYS.length > 0) {
+      const { guardManifestRequests } = require('./update-check.cjs') as typeof import('../update-signature');
+      guardManifestRequests(executor as unknown as import('../update-signature').ManifestRequestExecutor, { mode: UPDATE_SIGNATURE_MODE, keys: UPDATE_KEYS, log: (level, message) => updaterLog(level, message) });
+    }
     autoUpdater.on('error', (error: Error) => this.onError(error));
     if (process.platform === 'darwin') {
       // electron-updater passes Squirrel's errors on as its own `error`: onError has them.
@@ -369,6 +386,11 @@ class Updater {
       return;
     }
     console.warn('[updater]', error instanceof Error ? error.message : error);
+    // The guard has written why to updater.log. What's on disk stays ready: it was checked when it came.
+    if (manifestRefused(error)) {
+      if (this.status !== 'ready') this.setStatus('error', undefined, undefined, 'update-refused');
+      return;
+    }
     if (this.status !== 'ready') this.setStatus('error');
   }
 
@@ -517,8 +539,27 @@ class Updater {
     notification.show();
   }
 
+  /** Why an update was refused, on the user's click: the menu item or "Check for updates". */
+  private async explainRefusal(): Promise<void> {
+    const text = strings();
+    const options = {
+      type: 'warning' as const,
+      title: 'Bulwark',
+      message: text.updateRefusedTitle,
+      detail: text.updateRefusedDetail,
+      buttons: [text.ok, text.updateRefusedOpen],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    };
+    const parent = BrowserWindow.getFocusedWindow();
+    const { response } = parent ? await showMessageBox(parent, options) : await showMessageBox(options);
+    if (response === 1) openExternally(`${RELEASES_URL}/latest`);
+  }
+
   private async checkFromMenu(): Promise<void> {
     const after = await this.check();
+    if (after.problem === 'update-refused') return this.explainRefusal();
     if (after.status !== 'up-to-date' && after.status !== 'error') return;
     const text = strings();
     const options = {
