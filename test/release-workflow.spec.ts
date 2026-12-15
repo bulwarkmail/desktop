@@ -100,6 +100,30 @@ test('the release job checks the manifests against what was signed before it cre
   expect(release.indexOf('Check the manifests against what was signed')).toBeLessThan(release.indexOf('gh release create'));
   expect(release.indexOf('name: signed-manifests')).toBeLessThan(release.indexOf('Check the manifests against what was signed'));
   expect(release).not.toContain('actions/checkout');
+  // It only prints the offline steps for the maintainer; it runs none of them.
   expect(release).not.toMatch(/^\s+(node|npm|npx) /m);
   expect(job('verify-signatures')).toContain('verify "$RUNNER_TEMP/published" --tag "v$VERSION"');
+});
+
+// Offline custody is a choice, made with a repository variable: the release then stays a draft
+// for the maintainer to sign. A missing secret alone is never taken as that choice (review 2, M2).
+test('offline signing leaves a draft and says what to do; only the variable chooses it', () => {
+  const sign = step('Sign the update manifests');
+  expect(sign).toContain('SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}');
+  expect(sign).toMatch(/offline\)\n\s+echo "UPDATE_SIGNING is offline[^\n]*"\n\s+exit 0/);
+  expect(sign).toMatch(/\*\)\n\s+echo "::error title=Update signatures::The repository variable UPDATE_SIGNING/);
+  // Unset: the script decides, and it fails without a key once one is pinned.
+  expect(sign).toMatch(/""\) ;;/);
+  expect(sign).toContain('node scripts/sign-update-manifests.mjs manifests || status=$?');
+  const publish = step('Publish');
+  expect(publish).toContain('SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}');
+  const offline = publish.slice(publish.indexOf('if [ "$SIGNING_MODE" = offline ]'), publish.indexOf('gh release edit "$tag" --draft=false "${flags[@]}"'));
+  expect(offline).toContain('exit 0');
+  expect(offline).toContain('>> "$GITHUB_STEP_SUMMARY"');
+  for (const line of ["gh release download $tag -R $GH_REPO -p '*.yml' -D manifests", 'node scripts/sign-update-manifests.mjs manifests', 'gh release upload $tag -R $GH_REPO manifests/*.yml.sig', 'node scripts/sign-update-manifests.mjs verify check --tag $tag', 'gh release edit $tag -R $GH_REPO --draft=false']) {
+    expect(offline).toContain(line);
+  }
+  // The create and upload come first, the publish only outside offline.
+  expect(publish.indexOf('gh release upload "$tag" release/* --clobber')).toBeLessThan(publish.indexOf('if [ "$SIGNING_MODE" = offline ]'));
+  expect(job('verify-signatures')).toContain("if: vars.UPDATE_SIGNING != 'offline'");
 });

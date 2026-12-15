@@ -598,16 +598,31 @@ jobs:
         id: pins
         run: echo "pinned=$(node scripts/sign-update-manifests.mjs pinned)" >> "$GITHUB_OUTPUT"
 
-      # The hashes of the manifests as signed: the release job publishes only these bytes.
+      # The hashes of the manifests as signed (or, offline, as they will be signed): the release
+      # job publishes only these bytes.
       - name: Record the manifests
         working-directory: manifests
         run: sha256sum *.yml > "$RUNNER_TEMP/manifests.sha256" && cat "$RUNNER_TEMP/manifests.sha256"
 
-      # The key goes to a file only the script reads, and is gone before the step ends.
+      # The key goes to a file only the script reads, and is gone before the step ends. With the
+      # repository variable UPDATE_SIGNING set to "offline", nothing is signed here: the release
+      # job leaves the release a draft for the maintainer to sign. Any other value is a mistake.
       - name: Sign the update manifests
         env:
           SIGNING_KEY: ${{ secrets.BULWARK_UPDATE_SIGNING_KEY }}
+          SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}
         run: |
+          case "$SIGNING_MODE" in
+            offline)
+              echo "UPDATE_SIGNING is offline: nothing is signed here, and the release stays a draft until its signatures are uploaded."
+              exit 0
+              ;;
+            "") ;;
+            *)
+              echo "::error title=Update signatures::The repository variable UPDATE_SIGNING is \"$SIGNING_MODE\". Leave it unset to sign here, or set it to offline."
+              exit 1
+              ;;
+          esac
           if [ -n "$SIGNING_KEY" ]; then
             umask 077
             printf '%s' "$SIGNING_KEY" > "$RUNNER_TEMP/update-signing-key.json"
@@ -669,11 +684,12 @@ jobs:
           path: ${{ runner.temp }}/signed
 
       # Before anything is published, in plain shell: the manifests about to go out are exactly
-      # the ones the signing job saw, and with a key pinned each has its .sig.
+      # the ones the signing job saw, and with a key pinned (and signing in CI) each has its .sig.
       - name: Check the manifests against what was signed
         working-directory: release
         env:
           PINNED: ${{ needs.sign-manifests.outputs.pinned }}
+          SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}
         run: |
           ls *.yml | sort > "$RUNNER_TEMP/publishing.txt"
           sed 's/^[0-9a-f]*  //' "$RUNNER_TEMP/signed/manifests.sha256" | sort > "$RUNNER_TEMP/signed.txt"
@@ -682,7 +698,7 @@ jobs:
             exit 1
           fi
           sha256sum -c "$RUNNER_TEMP/signed/manifests.sha256"
-          if [ "${PINNED:-0}" -gt 0 ]; then
+          if [ "${PINNED:-0}" -gt 0 ] && [ "$SIGNING_MODE" != offline ]; then
             for manifest in *.yml; do
               if [ ! -f "$manifest.sig" ]; then
                 echo "::error title=Update signatures::$manifest has no signature, and the app pins a key."
@@ -792,6 +808,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.prepare.outputs.version }}
           SHA: ${{ github.sha }}
+          SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}
         run: |
           tag="v$VERSION"
           flags=()
@@ -800,6 +817,25 @@ jobs:
           esac
           gh release create "$tag" --draft --target "$SHA" --title "Bulwark $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
           gh release upload "$tag" release/* --clobber
+          if [ "$SIGNING_MODE" = offline ]; then
+            # Installs never see a draft: the feed and "latest release" leave drafts out.
+            {
+              echo "## $tag is a draft: sign it, then publish"
+              echo
+              echo "Signing is offline (UPDATE_SIGNING). From a checkout of the commit this release was built from, with your own gh login:"
+              echo
+              echo '```sh'
+              echo "gh release download $tag -R $GH_REPO -p '*.yml' -D manifests"
+              echo "BULWARK_UPDATE_SIGNING_KEY_FILE=<key file> node scripts/sign-update-manifests.mjs manifests"
+              echo "gh release upload $tag -R $GH_REPO manifests/*.yml.sig"
+              echo "gh release download $tag -R $GH_REPO -p '*.yml' -p '*.yml.sig' -D check"
+              echo "node scripts/sign-update-manifests.mjs verify check --tag $tag"
+              echo "gh release edit $tag -R $GH_REPO --draft=false ${flags[*]}"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Draft release::$tag waits as a draft for its offline signatures. The run's summary has the steps."
+            exit 0
+          fi
           gh release edit "$tag" --draft=false "${flags[@]}"
 
   # Every manifest on the published release, as installs download it, checked against the keys
@@ -810,6 +846,9 @@ jobs:
   verify-signatures:
     name: Verify the published signatures
     needs: [prepare, release]
+    # Offline signing leaves a draft, which this read-only token can't see: the maintainer runs
+    # the same check by hand before publishing.
+    if: vars.UPDATE_SIGNING != 'offline'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
