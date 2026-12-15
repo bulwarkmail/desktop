@@ -1,0 +1,4 @@
+# The whole tree, not a list: the update signing key is in memory while the signing script runs,
+# and that process also runs src/main/update-signature.ts, update-rules.ts, src/main/pqc, and
+# whatever package-lock.json and an .npmrc bring in. A narrower list invites a miss.
+* @rathlinus

@@ -3,8 +3,9 @@ name: Release
 # Every push to main publishes a beta: <version in package.json>-beta.<run number>, built from
 # a clean checkout, with the webmail built from its main at the one commit `prepare` read. A
 # tag v<version> is a release: the same, with the webmail built from the tag in package.json
-# (`config.webmailTag`), so no developer's data can get in. A hand-pushed v*-beta.* tag works
-# the same way, if package.json says that version. A manual run builds and publishes nothing.
+# (`config.webmailTag`), so no developer's data can get in. A hand-pushed v*-beta.* tag is
+# refused: betas come only from pushes to main, the one ref the `beta` environment (and its
+# signing key) admits. A manual run builds and publishes nothing.
 #
 # The build jobs hold no write token. The release job runs no checked-out code. It makes a
 # draft, uploads every file with a `.sha256` next to it, signs a build provenance attestation
@@ -18,6 +19,9 @@ name: Release
 # `release` environment a stable tag publishes through doesn't exist yet, and GitHub creates
 # it with no reviewers, so until someone sets it up a pushed tag publishes with nobody looking
 # too. Whoever can publish here can put code on every install.
+# The update manifests get a signature of our own (latest.yml.sig and so on) from the
+# sign-manifests job once the BULWARK_UPDATE_SIGNING_KEY secret exists: see "Update
+# signatures" in the README.
 # See "First stable release" in the README. Actions are pinned by commit.
 
 on:
@@ -83,6 +87,14 @@ jobs:
               echo "::error title=Version mismatch::Tag $REF_NAME but package.json says $version"
               exit 1
             fi
+            # Betas come only from pushes to main: a beta tag pushed by hand would otherwise run, on
+            # its own commit and workflow, in the beta environment that holds the signing key.
+            case "$version" in
+              *-*)
+                echo "::error title=Beta tag pushed by hand::$REF_NAME is a prerelease tag. Betas come from pushes to main only; delete the tag."
+                exit 1
+                ;;
+            esac
             kind=tag
             ref="$(node -p "require('./package.json').config.webmailTag")"
             if [ "$EVENT_NAME" = "push" ]; then publish=true; fi
@@ -242,6 +254,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # The same manifests again, small, for the job that signs them.
+      - name: Upload manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: manifests-windows
+          path: |
+            release/*.yml
+            !release/builder-debug.yml
+          if-no-files-found: error
+          retention-days: 7
+
   macos:
     name: macOS (universal)
     needs: prepare
@@ -387,6 +410,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: manifests-macos
+          path: |
+            release/*.yml
+            !release/builder-debug.yml
+          if-no-files-found: error
+          retention-days: 7
+
   linux:
     name: Linux (${{ matrix.arch }})
     needs: prepare
@@ -493,6 +526,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: manifests-linux-${{ matrix.arch }}
+          path: |
+            release/*.yml
+            !release/builder-debug.yml
+          if-no-files-found: error
+          retention-days: 7
+
   # A known hole in a crate the helper links in holds the release back. Whether it matters is
   # for a person to decide, in native/Cargo.lock or with an ignore in `audit.toml`.
   audit-native:
@@ -518,9 +561,151 @@ jobs:
         working-directory: native
         run: cargo audit
 
+  # The update manifests' signatures, which the app checks once a key is pinned
+  # (src/main/update-pins.json; "Update signatures" in the README). A job of its own: it holds
+  # the signing key and no write token, and the release job, which holds the token, runs no
+  # checked-out code. It runs in the same environment as the release job, so a stable
+  # release's key waits for the same reviewer. Without the BULWARK_UPDATE_SIGNING_KEY secret
+  # it signs nothing and says so, and the release goes out as before. With it, a manifest it
+  # can't sign stops the release.
+  sign-manifests:
+    name: Sign the update manifests
+    needs: [prepare, windows, macos, linux]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'release' }}
+    permissions:
+      contents: read
+    outputs:
+      pinned: ${{ steps.pins.outputs.pinned }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # The earlier releases' tags: their pins (src/main/update-pins.json, read as data) decide.
+          fetch-depth: 0
+
+      # No npm cache in the job that holds the key: what it runs comes from the lockfile, fresh.
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+
+      # Only esbuild and the noble packages are used here: no install scripts, no Electron.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # Each build job's manifests in a folder of its own: nothing is merged over anything.
+      - name: Download manifests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: manifests-*
+          path: manifests-in
+
+      # How many keys this commit's app pins, for the release job, which runs no checked-out code.
+      # A count that fails or isn't a number fails the job: it never reaches the release job empty.
+      - name: Read the pinned keys
+        id: pins
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          pinned="$(node scripts/sign-update-manifests.mjs pinned --tag "v$VERSION")"
+          if ! [[ "$pinned" =~ ^[0-9]+$ ]]; then
+            echo "::error title=Update signatures::The count of pinned keys is \"$pinned\", not a number."
+            exit 1
+          fi
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+
+      # Each job may supply only the manifests of its own platform and architecture (the table in
+      # scripts/update-manifests.ts), and a name only once.
+      - name: Collect the manifests
+        run: node scripts/sign-update-manifests.mjs collect manifests-in manifests
+
+      # The gate outside the repository: this commit's pins (keys and mode) must have the
+      # fingerprint a repository admin set as UPDATE_PINS_SHA256 in this environment. A merged
+      # pins change therefore signs nothing, betas included, until the admin agrees. With nothing
+      # pinned and no value set it passes. See "Changing the keys" in the README. Offline
+      # (UPDATE_SIGNING), this run signs nothing, so a difference is reported and the maintainer who
+      # signs by hand checks the pins: the way an old-line hotfix gets out after a key change.
+      - name: Compare the pins with the environment's fingerprint
+        shell: bash
+        env:
+          BULWARK_UPDATE_PINS_SHA256: ${{ vars.UPDATE_PINS_SHA256 }}
+          BULWARK_UPDATE_SIGNING: ${{ vars.UPDATE_SIGNING }}
+        run: |
+          set -euo pipefail
+          node scripts/sign-update-manifests.mjs gate
+
+      # The key goes to a file only the script reads, and is gone before the step ends. With the
+      # environment's variable UPDATE_SIGNING set to "offline", nothing is signed here: the release
+      # job leaves the release a draft for the maintainer to sign. Any other value is a mistake.
+      - name: Sign the update manifests
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.BULWARK_UPDATE_SIGNING_KEY }}
+          SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          case "$SIGNING_MODE" in
+            offline)
+              echo "UPDATE_SIGNING is offline: nothing is signed here, and the release stays a draft until its signatures are uploaded."
+              exit 0
+              ;;
+            "") ;;
+            *)
+              echo "::error title=Update signatures::The variable UPDATE_SIGNING is \"$SIGNING_MODE\". Leave it unset to sign here, or set it to offline."
+              exit 1
+              ;;
+          esac
+          if [ -n "$SIGNING_KEY" ]; then
+            umask 077
+            printf '%s' "$SIGNING_KEY" > "$RUNNER_TEMP/update-signing-key.json"
+            export BULWARK_UPDATE_SIGNING_KEY_FILE="$RUNNER_TEMP/update-signing-key.json"
+          fi
+          unset SIGNING_KEY
+          status=0
+          node scripts/sign-update-manifests.mjs sign manifests --tag "v$VERSION" || status=$?
+          rm -f "$RUNNER_TEMP/update-signing-key.json"
+          exit "$status"
+
+      # After signing: the hashes of the manifests and their .sig files, everything of them the
+      # release job may publish (offline: the manifests alone, signed later by hand).
+      - name: Record what was signed
+        working-directory: manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(*.yml *.yml.sig)
+          sha256sum --text -- "${files[@]}" > "$RUNNER_TEMP/manifests.sha256"
+          cat "$RUNNER_TEMP/manifests.sha256"
+
+      # Named like the build artifacts, so the release job takes the .sig files along.
+      - name: Upload signatures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-signatures
+          path: manifests/*.yml.sig
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Not named release-*: this list is checked against, never published.
+      - name: Upload the manifest hashes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-manifests
+          path: ${{ runner.temp }}/manifests.sha256
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Publish the release
-    needs: [prepare, windows, macos, linux, audit-native]
+    needs: [prepare, windows, macos, linux, audit-native, sign-manifests]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -530,18 +715,90 @@ jobs:
       cancel-in-progress: false
     # Betas wait for nobody, as asked. A stable release only waits if someone has created this
     # environment with reviewers: see the README.
-    environment: ${{ contains(needs.prepare.outputs.version, '-') && 'beta' || 'release' }}
+    environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'release' }}
     permissions:
       contents: write
       id-token: write
       attestations: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
+      # Each artifact in a folder of its own, put together below: no file silently replaces another.
       - name: Download installers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: release-*
-          path: release
-          merge-multiple: true
+          path: artifacts
+
+      # Only plain names; a name that differs from another only in case, or looks like a manifest
+      # or a signature without being named exactly like one (latest.YML), stops it: nothing is
+      # published that the check below doesn't see.
+      - name: Put the release together
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          mkdir release
+          declare -A seen=()
+          for artifact in artifacts/*/; do
+            for file in "$artifact"*; do
+              name="${file##*/}"
+              lower="${name,,}"
+              if [ ! -f "$file" ] || ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+                echo "::error title=Release files::$file is not a file with a plain name."
+                exit 1
+              fi
+              if [[ "$lower" =~ \.(yml|yaml)(\.sig)?$ ]] && ! [[ "$name" =~ \.yml(\.sig)?$ ]]; then
+                echo "::error title=Release files::$name looks like an update manifest or its signature, but isn't named as one."
+                exit 1
+              fi
+              if [ -n "${seen[$lower]:-}" ]; then
+                echo "::error title=Release files::$name comes from more than one build artifact (names compared without case)."
+                exit 1
+              fi
+              seen[$lower]=1
+              cp -- "$file" "release/$name"
+            done
+          done
+
+      - name: Download the manifest hashes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-manifests
+          path: ${{ runner.temp }}/signed
+
+      # Before anything is published, in plain shell: the manifests and .sig files about to go
+      # out are exactly the ones the signing job recorded after signing, byte for byte, and with
+      # a key pinned (and signing in CI) each manifest has its .sig.
+      - name: Check the manifests against what was signed
+        working-directory: release
+        shell: bash
+        env:
+          PINNED: ${{ needs.sign-manifests.outputs.pinned }}
+          SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          list="$RUNNER_TEMP/signed/manifests.sha256"
+          printf '%s\n' *.yml *.yml.sig | sort > "$RUNNER_TEMP/publishing.txt"
+          sed 's/^[0-9a-f]\{64\} [ *]//' "$list" | sort > "$RUNNER_TEMP/signed.txt"
+          if ! diff -u "$RUNNER_TEMP/signed.txt" "$RUNNER_TEMP/publishing.txt"; then
+            echo "::error title=Update signatures::The manifests or signatures about to be published are not the ones the signing job recorded."
+            exit 1
+          fi
+          sha256sum -c --strict -- "$list"
+          if ! [[ "$PINNED" =~ ^[0-9]+$ ]]; then
+            echo "::error title=Update signatures::The signing job gave no count of pinned keys (\"$PINNED\")."
+            exit 1
+          fi
+          if [ "$PINNED" -gt 0 ] && [ "$SIGNING_MODE" != offline ]; then
+            for manifest in *.yml; do
+              if [ ! -f "$manifest.sig" ]; then
+                echo "::error title=Update signatures::$manifest has no signature, and the app pins a key."
+                exit 1
+              fi
+            done
+          fi
 
       # The installers. latest.yml only says what an installer holds, so it gets no checksum of
       # its own, but it is attested: it says which file to trust.
@@ -639,17 +896,105 @@ jobs:
       # A tag this job creates with GITHUB_TOKEN starts no workflow, so a beta can't set off
       # another run. A prerelease is never Latest, which is what stable installs ask for.
       - name: Publish
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.prepare.outputs.version }}
           SHA: ${{ github.sha }}
+          SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}
+        shell: bash
         run: |
+          set -euo pipefail
           tag="v$VERSION"
           flags=()
           case "$VERSION" in
             *-*) flags+=(--prerelease --latest=false) ;;
+            *)
+              # A hotfix on an older line must not become Latest: installs above it would fetch its
+              # manifest and, after a rotation, refuse it. A failed lookup fails the step; only "no
+              # higher stable tag" is quiet.
+              names="$(gh api "repos/$GH_REPO/tags" --paginate --jq '.[].name')"
+              newest="$({ printf '%s\n' "$names" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' || true; echo "$VERSION"; } | sort -V | tail -n 1)"
+              if [ "$newest" != "$VERSION" ]; then flags+=(--latest=false); fi
+              ;;
           esac
           gh release create "$tag" --draft --target "$SHA" --title "Bulwark $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
           gh release upload "$tag" release/* --clobber
+          if [ "$SIGNING_MODE" = offline ]; then
+            # Installs never see a draft: the feed and "latest release" leave drafts out.
+            {
+              echo "## $tag is a draft: sign it, then publish"
+              echo
+              echo "Signing is offline (UPDATE_SIGNING). The manifests this run built and checked:"
+              echo
+              echo '```'
+              cat "$RUNNER_TEMP/signed/manifests.sha256"
+              echo '```'
+              echo
+              echo "From a checkout of the commit this release was built from ($SHA), with its tags and your own gh login:"
+              echo
+              echo '```sh'
+              echo "git fetch --unshallow --tags || git fetch --tags"
+              echo "git fetch --tags --force"
+              echo '# No output: the tags are complete.'
+              echo 'diff <(git ls-remote --tags --refs origin "v*" | sed "s#.*refs/tags/##" | sort) <(git tag -l "v*" | sort)'
+              echo "npm ci --ignore-scripts"
+              echo "gh run download $GITHUB_RUN_ID -R $GH_REPO -n signed-manifests -D expected"
+              echo "gh release download $tag -R $GH_REPO -p '*.yml' -D manifests"
+              echo "BULWARK_UPDATE_SIGNING_KEY_FILE=<key file> node scripts/sign-update-manifests.mjs sign manifests --tag $tag --expect expected/manifests.sha256"
+              echo "gh release upload $tag -R $GH_REPO manifests/*.yml.sig"
+              echo "gh release download $tag -R $GH_REPO -p '*.yml' -p '*.yml.sig' -D check"
+              echo "node scripts/sign-update-manifests.mjs verify check --tag $tag"
+              echo "gh release edit $tag -R $GH_REPO --draft=false ${flags[*]}"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Draft release::$tag waits as a draft for its offline signatures. The run's summary has the steps."
+            exit 0
+          fi
           gh release edit "$tag" --draft=false "${flags[@]}"
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+  # Every manifest on the published release, as installs download it, checked against the keys
+  # the app pins (scripts/sign-update-manifests.mjs verify). With a key pinned, a manifest
+  # without a valid signature fails this job, and so the run; with none pinned it says so and
+  # passes. A job of its own, read-only, so the release job still runs no checked-out code. The
+  # release is public by then: a failure here means sign it now (see "Update signatures").
+  verify-signatures:
+    name: Verify the published signatures
+    needs: [prepare, release]
+    # Only after the release job published. Offline signing leaves a draft, which this read-only
+    # token can't see: the maintainer runs the same check by hand before publishing. Not
+    # the UPDATE_SIGNING variable: it belongs to the environment, and this job runs in none.
+    if: needs.release.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # The earlier releases' tags: their pins (src/main/update-pins.json, read as data) decide.
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Verify the published signatures
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release download "v$VERSION" -p '*.yml' -p '*.yml.sig' -D "$RUNNER_TEMP/published"
+          node scripts/sign-update-manifests.mjs verify "$RUNNER_TEMP/published" --tag "v$VERSION"

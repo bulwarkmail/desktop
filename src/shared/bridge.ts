@@ -108,6 +108,11 @@ export interface UpdateState {
    * a beta running, and the newest stable is older than it. `off`: the policy.
    */
   status: 'idle' | 'checking' | 'up-to-date' | 'downloading' | 'ready' | 'available' | 'older-available' | 'error' | 'off';
+  /**
+   * With `error`: why, when it isn't the connection. `update-refused`: the release's update
+   * information had no valid signature (src/main/update-signature.ts), and nothing downloaded.
+   */
+  problem?: 'update-refused';
   /** The version the status is about. */
   target?: string;
   percent?: number;

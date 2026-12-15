@@ -25,6 +25,10 @@
  * ShipIt installs at the exit whatever electron-updater is told, and drops the update when
  * the instance `app.relaunch()` started is already running.
  *
+ * With a key pinned (update-keys.ts), every manifest electron-updater reads has to pass its
+ * signature check first (update-signature.ts, loaded as update-check.cjs). A refused one fails
+ * the check: nothing downloads, the menu says "Update refused…", and that explains why.
+ *
  * What happens goes to <userData>/logs/updater.log, on every platform.
  */
 
@@ -45,6 +49,7 @@ import {
   installerSignatureCheck,
   isPrerelease,
   judgeFeedVersion,
+  manifestRefused,
   nothingPublished,
   newestReleaseInFeed,
   nextReadiness,
@@ -68,6 +73,7 @@ import type { Feature, FeatureContext } from './index';
 import { policies } from './policies';
 import { isInstalledBuild } from '../installed';
 import { showMessageBox } from '../message-box';
+import { UPDATE_KEYS, UPDATE_PINS_PROBLEM, UPDATE_SIGNATURE_MODE } from '../update-keys';
 
 declare const __BULWARK_UPDATER_TEST__: boolean;
 
@@ -178,6 +184,12 @@ class Updater {
   private readonly testFeed: string | undefined = __BULWARK_UPDATER_TEST__ ? argValue('bulwark-test-update-feed') : undefined;
 
   private status: UpdateState['status'] = 'idle';
+  private guard: import('../update-signature').UpdateGuard | null = null;
+  /** Why update-check.cjs didn't load, with a key pinned. */
+  private verifierProblem: string | null = null;
+  /** Why wiring electron-updater failed. It isn't wired a second time: every check says this instead. */
+  private setupProblem: string | null = null;
+  private problem: UpdateState['problem'];
   private target: string | undefined;
   private percent: number | undefined;
 
@@ -221,6 +233,7 @@ class Updater {
       ability: this.ability,
       perMachine: this.kind === 'windows-other',
       status: this.allowed ? this.status : 'off',
+      problem: this.allowed && this.status === 'error' ? this.problem : undefined,
       target: this.target,
       percent: this.percent,
     };
@@ -231,8 +244,9 @@ class Updater {
     this.refreshMenu();
   }
 
-  private setStatus(status: UpdateState['status'], target?: string, percent?: number): void {
+  private setStatus(status: UpdateState['status'], target?: string, percent?: number, problem?: UpdateState['problem']): void {
     this.status = status;
+    this.problem = problem;
     this.target = target;
     this.percent = percent;
     this.publish();
@@ -252,6 +266,9 @@ class Updater {
     const items: Electron.MenuItemConstructorOptions[] = [];
     if (this.status === 'ready' && this.target) {
       items.push({ id: 'update-restart', label: text.menuRestartToUpdate, click: () => this.restart() });
+    } else if (this.status === 'error' && this.problem === 'update-refused') {
+      // Says why only when asked: a refused update never interrupts work. Looks again first.
+      items.push({ id: 'update-refused', label: text.menuUpdateRefused, click: () => void this.checkFromMenu() });
     } else if (this.status === 'available' && this.target) {
       // On a per-machine install the person using it can't do anything about it.
       if (this.kind !== 'windows-other') {
@@ -268,11 +285,64 @@ class Updater {
     return items;
   }
 
-  /** electron-updater only when it's first needed, so it costs a start nothing. */
+  /**
+   * The signature check (update-check.cjs), first and only with a key pinned. A bundle that
+   * doesn't load leaves `verifierProblem` set: every check is then refused, and says so.
+   */
+  private loadVerifier(): typeof import('../update-signature') | null {
+    if (UPDATE_KEYS.length === 0) return null;
+    try {
+      const verifier = createRequire(import.meta.url)('./update-check.cjs') as typeof import('../update-signature');
+      this.verifierProblem = null;
+      return verifier;
+    } catch (error) {
+      this.verifierProblem = error instanceof Error ? error.message : String(error);
+      return null;
+    }
+  }
+
+  /** The guard on electron-updater's executor (update-signature.ts guardUpdateRequests). */
+  private installGuard(autoUpdater: AppUpdater, verifier: typeof import('../update-signature')): void {
+    const executor = (autoUpdater as unknown as { httpExecutor: unknown }).httpExecutor;
+    this.guard = verifier.guardUpdateRequests(executor as import('../update-signature').UpdateExecutor, {
+      mode: UPDATE_SIGNATURE_MODE,
+      keys: UPDATE_KEYS,
+      log: (level, message) => updaterLog(level, message),
+      owner: OWNER,
+      repo: REPO,
+      platform: process.platform,
+      arch: process.env.TEST_UPDATER_ARCH || process.arch,
+      currentVersion: app.getVersion(),
+      origin: __BULWARK_UPDATER_TEST__ && this.testFeed ? new URL(this.testFeed).origin : undefined,
+    });
+  }
+
+  /** electron-updater only when it's first needed, so it costs a start nothing. Wired once. */
   private load(): AppUpdater {
     if (this.updater) return this.updater;
+    if (this.setupProblem) throw new Error(this.setupProblem);
+    const verifier = this.loadVerifier();
     const require = createRequire(import.meta.url);
     const { autoUpdater } = require('./updater-lib.cjs') as { autoUpdater: AppUpdater };
+    try {
+      this.wire(autoUpdater, verifier);
+    } catch (error) {
+      // Half wired: never used, and never wired again on the same singleton.
+      this.setupProblem = error instanceof Error ? error.message : String(error);
+      throw error;
+    }
+    // Only now: a check never runs on an updater whose wiring stopped half way.
+    this.updater = autoUpdater;
+    return autoUpdater;
+  }
+
+  private wire(autoUpdater: AppUpdater, verifier: typeof import('../update-signature') | null): void {
+    const testOrigin = __BULWARK_UPDATER_TEST__ && this.testFeed ? new URL(this.testFeed).origin : undefined;
+    const executor = (autoUpdater as unknown as { httpExecutor: { createRequest: (...args: unknown[]) => Electron.ClientRequest } }).httpExecutor;
+    // First: only what the signature check can name gets through, before electron-updater reads
+    // anything. If anything after this line throws, the guard is in place; if this does, check()
+    // refuses (a key is pinned and there is no guard). Nothing at all without a pinned key.
+    if (verifier) this.installGuard(autoUpdater, verifier);
     autoUpdater.logger = logger;
     autoUpdater.autoDownload = false;
     // Only true once a right version is on disk: see `onDownloaded`.
@@ -289,7 +359,6 @@ class Updater {
     }
     // Every hop of every request, redirects included: only GitHub. TLS doesn't help against a
     // release asset that points somewhere else.
-    const testOrigin = __BULWARK_UPDATER_TEST__ && this.testFeed ? new URL(this.testFeed).origin : undefined;
     autoUpdater.netSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
       callback({ cancel: !updateUrlAllowed(details.url, testOrigin) });
     });
@@ -299,7 +368,6 @@ class Updater {
     autoUpdater.on('update-downloaded', (info: UpdateInfo) => this.onDownloaded(info));
     // electron-updater's cancel only settles its promise: nothing aborts the request, which
     // runs on and keeps writing. So the requests it makes are kept here, to abort.
-    const executor = (autoUpdater as unknown as { httpExecutor: { createRequest: (...args: unknown[]) => Electron.ClientRequest } }).httpExecutor;
     const createRequest = executor.createRequest.bind(executor);
     executor.createRequest = (...args) => {
       const request = createRequest(...args);
@@ -325,8 +393,6 @@ class Updater {
       nativeUpdater.on('update-downloaded', () => this.onSquirrelDownloaded());
       nativeUpdater.on('before-quit-for-update', () => updaterLog('info', 'Squirrel: before-quit-for-update'));
     }
-    this.updater = autoUpdater;
-    return autoUpdater;
   }
 
   private get feedBase(): { host?: string; protocol?: 'http'; base: string } {
@@ -342,7 +408,7 @@ class Updater {
    * version: electron-updater takes the newest entry, so a stable hotfix published after a
    * beta would hide that beta until the next one.
    */
-  private async pointFeed(updater: AppUpdater, channel: UpdateChannel): Promise<void> {
+  private async pointFeed(updater: AppUpdater, channel: UpdateChannel): Promise<'none' | void> {
     const { host, protocol, base } = this.feedBase;
     if (channel === 'beta') {
       try {
@@ -354,6 +420,9 @@ class Updater {
           updater.setFeedURL({ provider: 'generic', url: `${base}/${OWNER}/${REPO}/releases/download/v${newest}/`, useMultipleRangeRequest: false });
           return;
         }
+        // With a key pinned, a feed with no tag the app follows is nothing to get: GitHub's own
+        // pick would take whatever came first.
+        if (response.ok && this.guard) return 'none';
       } catch (error) {
         console.warn('[updater]', error instanceof Error ? error.message : error);
       }
@@ -369,6 +438,11 @@ class Updater {
       return;
     }
     console.warn('[updater]', error instanceof Error ? error.message : error);
+    // The guard has written why to updater.log. What's on disk stays ready: it was checked when it came.
+    if (manifestRefused(error)) {
+      if (this.status !== 'ready') this.setStatus('error', undefined, undefined, 'update-refused');
+      return;
+    }
     if (this.status !== 'ready') this.setStatus('error');
   }
 
@@ -470,7 +544,38 @@ class Updater {
     // One's waiting on disk, and looking again would take "Restart to Update" away for a moment.
     if (this.status === 'ready') return this.state();
     this.lastCheckAt = Date.now();
-    const updater = this.load();
+    // Pins this build can't read: never "nothing pinned", and the app still runs.
+    if (UPDATE_PINS_PROBLEM) {
+      updaterLog('error', `Update refused: this build's update keys can't be read (${UPDATE_PINS_PROBLEM}). Nothing was downloaded; this version keeps running.`);
+      this.setStatus('error', undefined, undefined, 'update-refused');
+      return this.state();
+    }
+    let updater: AppUpdater;
+    try {
+      updater = this.load();
+    } catch (error) {
+      // Said, not thrown: every caller but the bridge drops the promise.
+      updaterLog('error', `The updater could not be set up: ${error instanceof Error ? error.message : String(error)}`);
+      this.setStatus('error', undefined, undefined, UPDATE_KEYS.length > 0 ? 'update-refused' : undefined);
+      return this.state();
+    }
+    // A check that failed to load is tried again at each check; this one stays refused if it fails.
+    if (UPDATE_KEYS.length > 0 && !this.guard) {
+      const verifier = this.loadVerifier();
+      if (verifier) this.installGuard(updater, verifier);
+    }
+    if (this.verifierProblem) {
+      updaterLog('error', `Update refused: the signature check could not be loaded (${this.verifierProblem}). Nothing was downloaded; this version keeps running.`);
+      this.setStatus('error', undefined, undefined, 'update-refused');
+      return this.state();
+    }
+    // A key is pinned and the wiring stopped before the guard: never check without it.
+    if (UPDATE_KEYS.length > 0 && !this.guard) {
+      updaterLog('error', 'Update refused: the signature check is not in place. Nothing was downloaded; this version keeps running.');
+      this.setStatus('error', undefined, undefined, 'update-refused');
+      return this.state();
+    }
+    this.guard?.startCheck();
     // `update-downloaded` puts this back. A download from another channel doesn't count.
     updater.autoInstallOnAppQuit = false;
     const channel = this.channel;
@@ -480,7 +585,10 @@ class Updater {
     updater.allowDowngrade = true;
     this.setStatus('checking');
     try {
-      await this.pointFeed(updater, channel);
+      if ((await this.pointFeed(updater, channel)) === 'none') {
+        this.setStatus('up-to-date');
+        return this.state();
+      }
       const result = await updater.checkForUpdates();
       const version = result?.updateInfo.version;
       if (!version) {
@@ -517,8 +625,27 @@ class Updater {
     notification.show();
   }
 
+  /** Why an update was refused, on the user's click: the menu item or "Check for updates". */
+  private async explainRefusal(): Promise<void> {
+    const text = strings();
+    const options = {
+      type: 'warning' as const,
+      title: 'Bulwark',
+      message: text.updateRefusedTitle,
+      detail: text.updateRefusedDetail,
+      buttons: [text.ok, text.updateRefusedOpen],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    };
+    const parent = BrowserWindow.getFocusedWindow();
+    const { response } = parent ? await showMessageBox(parent, options) : await showMessageBox(options);
+    if (response === 1) openExternally(`${RELEASES_URL}/latest`);
+  }
+
   private async checkFromMenu(): Promise<void> {
     const after = await this.check();
+    if (after.problem === 'update-refused') return this.explainRefusal();
     if (after.status !== 'up-to-date' && after.status !== 'error') return;
     const text = strings();
     const options = {
