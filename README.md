@@ -140,7 +140,7 @@ The value is an environment variable, not a repository variable: both can be cha
 
 - `beta` deploys from the branch `main` only, with no tag rule (Settings > Environments > beta > Deployment branches and tags > Selected branches and tags > add the branch `main`). Betas come only from pushes to `main`: the workflow puts a run in `beta` only when its ref is `refs/heads/main`, and refuses a beta tag pushed by hand. Without this, a collaborator with write access could push a `v*-beta` tag on a commit of their own, with a workflow of their own, and get the key;
 - `release` deploys from tags `v*` only (add a rule of type Tag with the pattern `v*`, not a branch named `v*`), with required reviewers. A reviewer approves a run only if the tagged commit is on `main` (`git fetch origin && git merge-base --is-ancestor <commit> origin/main` succeeds) or on an agreed release branch; a tag can be pushed on any commit;
-- a tag ruleset (Settings > Rules > Rulesets > New tag ruleset, target `refs/tags/v*`) that restricts deletions and blocks updates (non-fast-forward), with only admins allowed to bypass. A moved or deleted tag would change the releases the signing script reads. Creating tags stays open: the release job creates each beta's tag itself;
+- a tag ruleset (Settings > Rules > Rulesets > New tag ruleset, target `v*`) with "Restrict updates" and "Restrict deletions", with only admins allowed to bypass. A moved or deleted tag would change the releases the signing script reads. Creating tags stays open: the release job creates each beta's tag itself;
 - a branch ruleset on `main` (Settings > Rules > Rulesets > New branch ruleset, target the default branch): require a pull request before merging, with at least 1 approval, "Require review from Code Owners", "Dismiss stale pull request approvals when new commits are pushed" and "Require approval of the most recent reviewable push"; only admins may bypass. `.github/CODEOWNERS` names the owner for the whole tree, because the signing step runs far more than the signing script with the key in memory: `src/main/update-signature.ts`, `update-rules.ts`, `src/main/pqc`, and whatever `package-lock.json` or an `.npmrc` brings in. Without the last two settings, someone gets an approval and then pushes another change onto the approved pull request;
 - required reviewers on `release` (above).
 
@@ -233,6 +233,38 @@ A stolen key matters only in "require": in "check when present" a thief can just
 - After a refused check, quit: nothing installs. Fix the `.sig`, check again from the menu: the update comes.
 - The beta channel with a key pinned: a beta is found through the releases feed; a feed with only alpha tags gives "up to date".
 - The offline path once: a draft is left, the steps in the run's summary work, and installs see the release only after it is published.
+
+### Before pinning the first key
+
+The owner's steps, in this order. Nothing here is needed while `keys` is empty; from step 9 on, a missed step stops releases (loudly) rather than letting anything through. "Changing the keys" and "Where the key lives" above say why each step is there.
+
+1. **The `beta` environment.** Settings > Environments > New environment, name `beta`. Under "Deployment branches and tags" choose "Selected branches and tags", then "Add deployment branch or tag rule": ref type Branch, name `main`. No tag rule. No required reviewers, unless you chose reviewers on `beta` (see "Where the key lives").
+2. **The `release` environment.** New environment, name `release`. Tick "Required reviewers" and add yourself; leave "Prevent self-review" off if you are the only reviewer. Under "Deployment branches and tags", "Selected branches and tags", add a rule of ref type Tag with the pattern `v*` (not a branch named `v*`), and no branch rule. When you approve a run, check first that the tagged commit is on `main`: `git fetch origin --tags && git merge-base --is-ancestor v<version> origin/main && echo on main`.
+3. **The tag ruleset.** Settings > Rules > Rulesets > New ruleset > New tag ruleset. Name it `release tags`, enforcement Active, target "Include by pattern" `v*`. Rules: "Restrict updates" and "Restrict deletions"; leave "Restrict creations" off, since the release job creates each beta's tag. Bypass list: Repository admin.
+4. **Code owners.** `.github/CODEOWNERS` is in the tree and names the owner for `*`. Check that GitHub reads it: `gh api repos/bulwarkmail/desktop/codeowners/errors` prints `{"errors":[]}`.
+5. **The branch ruleset on `main`.** Settings > Rules > Rulesets > New ruleset > New branch ruleset. Name it `main`, enforcement Active, target "Include default branch". Rules: "Restrict deletions", "Block force pushes", and "Require a pull request before merging" with "Required approvals" 1, "Dismiss stale pull request approvals when new commits are pushed", "Require review from Code Owners" and "Require approval of the most recent reviewable push". Bypass list: Repository admin. Working alone, decide here between a second reviewer and the offline key (the two choices under the environments' set-up above).
+6. **The key.** On a trusted machine, in a checkout of `main` after `npm ci --ignore-scripts`: `node scripts/sign-update-manifests.mjs keygen bulwark-update-key.json`. It prints the entry to pin; keep that line. Put the file into the vault. In CI: Settings > Environments > `beta` > Environment secrets > Add environment secret, name `BULWARK_UPDATE_SIGNING_KEY`, value the file's one line; the same in `release`. Never as a repository secret. Then delete the file. Offline: leave the secret out and set the variable `UPDATE_SIGNING` to `offline` in both environments (Environment variables > Add environment variable).
+7. **Nothing else set yet.** In CI, `UPDATE_SIGNING` stays unset. `UPDATE_PINS_SHA256` stays unset while nothing is pinned: the gate passes then.
+8. **Signatures first, pins later.** Let one beta and one stable release go out signed with nothing pinned, and check each: `gh release download v<version> -R bulwarkmail/desktop -p '*.yml' -p '*.yml.sig' -D check`, then `node scripts/sign-update-manifests.mjs verify check --tag v<version>`. Every manifest needs its `.sig`.
+9. **Pin the key.** A pull request adds the entry from step 6 to `keys` in `src/main/update-pins.json`. Its Check run prints the new fingerprint. Review it and merge it. From this merge on, every release run stops at "Compare the pins with the environment's fingerprint" until step 10; the first failed beta shows the gate works.
+10. **The admin's value.** From the merged commit, not from the pull request's output, with a line that runs no repository code:
+
+    ```sh
+    git fetch origin
+    git show <merged commit>:src/main/update-pins.json > pins.json
+    node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(require("crypto").createHash("sha256").update("bulwark-update-pins-v1\nmode "+p.mode+"\n"+p.keys.map(k=>k.alg+" "+k.publicKey+"\n").sort().join("")).digest("hex")+"\n")' pins.json
+    ```
+
+    Set the printed value as `UPDATE_PINS_SHA256` in `beta` and in `release` (Settings > Environments > the environment > Environment variables > Add environment variable). Then rerun the beta run that stopped ("Re-run all jobs"). Never delete the variable once a key is pinned.
+11. **"require", later.** The same way: a pull request sets `mode` to "require", you merge it, then compute the new value as in step 10 and set it in both environments.
+
+Watch the first signed beta after step 10:
+
+- The `sign-manifests` log says "The pins have the fingerprint the environment expects (…)". If you set the value only after the first run failed, that failure ("UPDATE_PINS_SHA256 is not set in this environment, so nothing is signed") is the gate at work.
+- The release has every platform's manifest and its `.sig`, and they are byte for byte the ones the signing job recorded (the release job checks this; its log lists them).
+- `verify-signatures` passes.
+- An install that pins the key finds the beta through the feed and takes it on Windows (NSIS, differential), macOS (Squirrel) and the AppImage, and a broken `.sig` gives "Update refused…" with a line in `logs/updater.log` and installs nothing: the list under "First signed release" above.
+- The first stable release after it is marked Latest. The `--latest=false` path shows only once a hotfix below the newest stable release exists.
 
 ### Linux: use the deb or rpm
 

@@ -678,7 +678,9 @@ test.describe('the gate outside the repository (review 5, M1 b)', () => {
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => line.startsWith(prefix) && line.endsWith(end));
-    expect(lines, `one line starting with ${prefix} in the README`).toHaveLength(1);
+    // The checklist repeats the node line: every copy must be the same.
+    expect(lines.length, `a line starting with ${prefix} in the README`).toBeGreaterThan(0);
+    expect(new Set(lines).size, `every copy of the line starting with ${prefix} is the same`).toBe(1);
     const program = lines[0].slice(prefix.length, -end.length);
     expect(program).not.toContain("'");
     return program;
