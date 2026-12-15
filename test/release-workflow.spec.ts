@@ -239,6 +239,31 @@ test.describe('the steps that guard publishing, run with bash (review 3, L2)', (
     expect(check({ PINNED: '1', SIGNING_MODE: 'offline' }).status).toBe(0);
   });
 
+  test('a pin count that is missing or not a number stops the release (review 3, L5)', () => {
+    const unsigned = { 'latest.yml': signed['latest.yml'] };
+    artifacts({ 'release-windows': unsigned });
+    signedList(unsigned);
+    expect(assembled().status).toBe(0);
+    for (const pinned of ['', 'abc', '-1', '1 ']) {
+      const result = check({ PINNED: pinned, SIGNING_MODE: 'offline' });
+      expect(result.status, JSON.stringify(pinned)).not.toBe(0);
+      expect(result.out).toContain('The signing job gave no count of pinned keys');
+    }
+  });
+
+  test('the signing job fails when it can\'t count the pinned keys, and never writes an empty count', () => {
+    const bin = path.join(work, 'bin');
+    mkdirSync(bin);
+    const output = path.join(work, 'output');
+    for (const [fake, ok] of [['echo 2', true], ['exit 1', false], ['echo two', false], ['echo', false]] as const) {
+      writeFileSync(path.join(bin, 'node'), `#!/bin/sh\n${fake}\n`, { mode: 0o755 });
+      writeFileSync(output, '');
+      const result = runStep('Read the pinned keys', work, work, { VERSION: '1.2.0', GITHUB_OUTPUT: output, PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+      expect(result.status === 0, `${fake}: ${result.out}`).toBe(ok);
+      expect(readFileSync(output, 'utf8')).toBe(ok ? 'pinned=2\n' : '');
+    }
+  });
+
   test('the signing job records the manifests and their .sig files after signing', () => {
     mkdirSync(path.join(work, 'manifests'));
     for (const [name, text] of Object.entries(signed)) writeFileSync(path.join(work, 'manifests', name), text);

@@ -596,11 +596,20 @@ jobs:
           path: manifests-in
 
       # How many keys this commit's app pins, for the release job, which runs no checked-out code.
+      # A count that fails or isn't a number fails the job: it never reaches the release job empty.
       - name: Read the pinned keys
         id: pins
+        shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: echo "pinned=$(node scripts/sign-update-manifests.mjs pinned --tag "v$VERSION")" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          pinned="$(node scripts/sign-update-manifests.mjs pinned --tag "v$VERSION")"
+          if ! [[ "$pinned" =~ ^[0-9]+$ ]]; then
+            echo "::error title=Update signatures::The count of pinned keys is \"$pinned\", not a number."
+            exit 1
+          fi
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
 
       # Each job may supply only the manifests of its own platform and architecture (the table in
       # scripts/update-manifests.ts), and a name only once.
@@ -740,7 +749,11 @@ jobs:
             exit 1
           fi
           sha256sum -c --strict -- "$list"
-          if [ "${PINNED:-0}" -gt 0 ] && [ "$SIGNING_MODE" != offline ]; then
+          if ! [[ "$PINNED" =~ ^[0-9]+$ ]]; then
+            echo "::error title=Update signatures::The signing job gave no count of pinned keys (\"$PINNED\")."
+            exit 1
+          fi
+          if [ "$PINNED" -gt 0 ] && [ "$SIGNING_MODE" != offline ]; then
             for manifest in *.yml; do
               if [ ! -f "$manifest.sig" ]; then
                 echo "::error title=Update signatures::$manifest has no signature, and the app pins a key."
