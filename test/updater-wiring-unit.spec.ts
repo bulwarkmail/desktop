@@ -377,9 +377,27 @@ test.describe('the guard is in place before any request, or nothing is checked (
     expect(run.log()).toContain('The updater could not be set up: wiring broke here');
     state = (await run.handlers[CHANNEL.updatesCheck]()) as UpdateState;
     expect(state).toMatchObject({ status: 'error', problem: 'update-refused' });
-    expect(run.log()).toContain('Update refused: the signature check is not in place');
+    // The wiring isn't tried again: the same problem, every check.
+    expect(run.log().match(/The updater could not be set up: wiring broke here/g)).toHaveLength(2);
     expect(run.lib.checks).toBe(0);
     expect(run.lib.made).toEqual([]);
+  });
+});
+
+test.describe('a setup that breaks, with no key pinned (review 3, L1)', () => {
+  test('no check ever runs on the half-wired updater', async () => {
+    const run = await start({ sig: 'good', pinned: false, throwOnExecutor: 1 });
+    for (let i = 0; i < 3; i += 1) {
+      const state = (await run.handlers[CHANNEL.updatesCheck]()) as UpdateState;
+      expect(state.status).toBe('error');
+      expect(state.problem).toBeUndefined();
+    }
+    expect(run.lib.checks).toBe(0);
+    expect(run.lib.made).toEqual([]);
+    expect(run.log().match(/The updater could not be set up: wiring broke here/g)).toHaveLength(3);
+    // And electron-updater was wired at most once: its listeners aren't stacked.
+    const lib = nodeRequire(path.join(withCheck, 'updater-lib.cjs')) as { autoUpdater: { listenerCount: (event: string) => number } };
+    expect(lib.autoUpdater.listenerCount('update-downloaded')).toBeLessThanOrEqual(1);
   });
 });
 

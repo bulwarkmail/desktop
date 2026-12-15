@@ -187,6 +187,8 @@ class Updater {
   private guard: import('../update-signature').UpdateGuard | null = null;
   /** Why update-check.cjs didn't load, with a key pinned. */
   private verifierProblem: string | null = null;
+  /** Why wiring electron-updater failed. It isn't wired a second time: every check says this instead. */
+  private setupProblem: string | null = null;
   private problem: UpdateState['problem'];
   private target: string | undefined;
   private percent: number | undefined;
@@ -300,11 +302,23 @@ class Updater {
   /** electron-updater only when it's first needed, so it costs a start nothing. Wired once. */
   private load(): AppUpdater {
     if (this.updater) return this.updater;
+    if (this.setupProblem) throw new Error(this.setupProblem);
     const verifier = this.loadVerifier();
     const require = createRequire(import.meta.url);
     const { autoUpdater } = require('./updater-lib.cjs') as { autoUpdater: AppUpdater };
-    // Set before the wiring below, so a later call never wires the same singleton twice.
+    try {
+      this.wire(autoUpdater, verifier);
+    } catch (error) {
+      // Half wired: never used, and never wired again on the same singleton.
+      this.setupProblem = error instanceof Error ? error.message : String(error);
+      throw error;
+    }
+    // Only now: a check never runs on an updater whose wiring stopped half way.
     this.updater = autoUpdater;
+    return autoUpdater;
+  }
+
+  private wire(autoUpdater: AppUpdater, verifier: typeof import('../update-signature') | null): void {
     const testOrigin = __BULWARK_UPDATER_TEST__ && this.testFeed ? new URL(this.testFeed).origin : undefined;
     const executor = (autoUpdater as unknown as { httpExecutor: { createRequest: (...args: unknown[]) => Electron.ClientRequest } }).httpExecutor;
     // First: only what the signature check can name gets through, before electron-updater reads
@@ -373,7 +387,6 @@ class Updater {
       nativeUpdater.on('update-downloaded', () => this.onSquirrelDownloaded());
       nativeUpdater.on('before-quit-for-update', () => updaterLog('info', 'Squirrel: before-quit-for-update'));
     }
-    return autoUpdater;
   }
 
   private get feedBase(): { host?: string; protocol?: 'http'; base: string } {
