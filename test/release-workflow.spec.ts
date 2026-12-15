@@ -390,3 +390,10 @@ test('only a push to main reaches the beta environment; a hand-pushed beta tag i
   const tagBranch = versions.slice(versions.indexOf('if [ "$REF_TYPE" = "tag" ]; then'), versions.indexOf('          else\n'));
   expect(tagBranch).toMatch(/case "\$version" in\n\s+\*-\*\)\n\s+echo "::error title=Beta tag pushed by hand::[^\n]*"\n\s+exit 1/);
 });
+
+// Everything the signing step runs is code-owned, not a list that can miss a file (review 6, M1).
+test('CODEOWNERS names the owner for the whole tree', () => {
+  const owners = readFileSync(path.join(ROOT, '.github', 'CODEOWNERS'), 'utf8').replace(/\r\n/g, '\n');
+  const rules = owners.split('\n').filter((line) => line.trim() && !line.startsWith('#'));
+  expect(rules).toEqual(['* @rathlinus']);
+});
