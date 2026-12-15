@@ -13,6 +13,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { MAX_PINS_FILE_BYTES, parsePins, type PinnedUpdateKey } from '../src/main/update-keys';
@@ -152,12 +153,37 @@ function manifestsIn(folder: string): string[] {
 }
 
 /**
+ * Checks that the manifests in `folder` are exactly the ones a release run recorded (the
+ * signed-manifests artifact's manifests.sha256, `sha256sum` lines): the same names, byte for
+ * byte. Lines for `.sig` files are left aside; any line that isn't a sha256sum line stops it.
+ */
+export function checkExpected(folder: string, listText: string): void {
+  const expected = new Map<string, string>();
+  for (const line of listText.split(/\r?\n/).filter((text) => text.trim())) {
+    const match = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
+    if (!match) throw new Error(`The hash list has a line that isn't a sha256sum line: ${JSON.stringify(line.slice(0, 80))}`);
+    if (match[2].endsWith('.yml')) expected.set(match[2], match[1]);
+  }
+  const present = readdirSync(folder).filter((name) => name.endsWith('.yml')).sort();
+  const names = [...expected.keys()].sort();
+  if (JSON.stringify(present) !== JSON.stringify(names)) throw new Error(`The manifests here (${present.join(', ') || 'none'}) are not the ones the release run recorded (${names.join(', ') || 'none'})`);
+  for (const name of names) {
+    const hash = createHash('sha256').update(readFileSync(path.join(folder, name))).digest('hex');
+    if (hash !== expected.get(name)) throw new Error(`${name} is not the file the release run recorded: it changed after the run`);
+  }
+}
+
+/**
  * Signs every update manifest in `folder` into `<manifest>.sig`. `keyText` is the key file's
  * text, or null when none is configured: then nothing is signed while nothing is pinned
  * anywhere, and it is an error once something is. The key must be pinned by every deciding
  * set; a key this checkout doesn't pin only gets a warning, since that is the stolen-key step.
  */
-export async function signFolder(folder: string, keyText: string | null, pins: Pins, say: Say): Promise<number> {
+export async function signFolder(folder: string, keyText: string | null, pins: Pins, say: Say, options: { expect?: string } = {}): Promise<number> {
+  if (options.expect !== undefined) {
+    checkExpected(folder, options.expect);
+    say('The manifests are the ones the release run recorded.');
+  }
   for (const set of [...pins.field, pins.checkout]) say(`pins: ${describe(set)}`);
   if (keyText === null) {
     if (pinnedCount(pins) > 0) throw new Error('No update signing key is configured, but keys are pinned: a release must be signed. Set BULWARK_UPDATE_SIGNING_KEY_FILE');

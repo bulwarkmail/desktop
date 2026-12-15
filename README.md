@@ -145,15 +145,17 @@ A stable release waits for a reviewer twice: `sign-manifests` and `release` both
 - **Offline.** Keep the key off GitHub, leave the secret unset, and set the repository variable `UPDATE_SIGNING` to `offline` (Settings > Secrets and variables > Actions > Variables). The secret's absence alone never means offline: with a key pinned and the variable unset, a missing secret fails the release. Offline, the workflow builds the release and leaves it a **draft**, which installs never see, and its summary lists the steps. Run them from a checkout of the commit the release was built from, with your own `gh` login (a draft is visible only to people with write access to the repository, which your login has; the workflow's read-only token doesn't, and no workflow step needs it):
 
   ```sh
+  git fetch --tags && npm ci --ignore-scripts
+  gh run download <run id> -n signed-manifests -D expected     # the run's hash list, also in its summary
   gh release download v<version> -p '*.yml' -D manifests
-  BULWARK_UPDATE_SIGNING_KEY_FILE=<key file> node scripts/sign-update-manifests.mjs sign manifests --tag v<version>
+  BULWARK_UPDATE_SIGNING_KEY_FILE=<key file> node scripts/sign-update-manifests.mjs sign manifests --tag v<version> --expect expected/manifests.sha256
   gh release upload v<version> manifests/*.yml.sig
   gh release download v<version> -p '*.yml' -p '*.yml.sig' -D check
   node scripts/sign-update-manifests.mjs verify check --tag v<version>
   gh release edit v<version> --draft=false            # a beta: add --prerelease --latest=false
   ```
 
-  Not yet tried against a real draft: on the first one, check that `gh release download` finds the draft by its tag.
+  `--expect` makes the script sign only if the draft's manifests are byte for byte the ones the run built and checked, since anyone with write access could have replaced a draft's files since. The run keeps that list as its `signed-manifests` artifact for seven days and prints it in its summary; sign within the week, or compare by hand with the summary. Not yet tried against a real draft: on the first one, check that `gh release download` finds the draft by its tag.
 
 **Switching it on** takes two or three releases:
 

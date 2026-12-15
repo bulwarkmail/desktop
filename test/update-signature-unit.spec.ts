@@ -12,7 +12,7 @@ import { SIGNATURE_CONTEXTS, type SignatureContext } from '../src/main/pqc/ids';
 import { compositePublicKey, isAcceptableCompositePublicKey, signComposite, verifyComposite } from '../src/main/pqc/signature';
 import { parsePins, UPDATE_KEYS, UPDATE_SIGNATURE_MODE, type PinnedUpdateKey } from '../src/main/update-keys';
 import { acceptDownload, judgeFeedVersion, manifestRefused } from '../src/main/update-rules';
-import { collectManifests, fieldPins, PINS_PATH, pinsFromText, previousTags, signFolder, verifyFolder, type Git } from '../scripts/update-manifests';
+import { checkExpected, collectManifests, fieldPins, PINS_PATH, pinsFromText, previousTags, signFolder, verifyFolder, type Git } from '../scripts/update-manifests';
 import {
   checkManifest,
   guardUpdateRequests,
@@ -911,6 +911,40 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
       expect(() => collectManifests(twice, out(), () => {})).not.toThrow();
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('offline, only the manifests the release run recorded are signed (review 3, L4)', async () => {
+    const dir = release(['latest.yml', 'latest-mac.yml']);
+    try {
+      const hash = (name: string) => createHash('sha256').update(readFileSync(path.join(dir, name))).digest('hex');
+      const list = `${hash('latest.yml')}  latest.yml\n${hash('latest-mac.yml')}  latest-mac.yml\n${'0'.repeat(64)}  latest.yml.sig\n`;
+      expect(() => checkExpected(dir, list)).not.toThrow();
+      // Git Bash's own sha256sum lines (binary marker) read the same.
+      expect(() => checkExpected(dir, list.replace(/  /g, ' *'))).not.toThrow();
+      // The draft's manifest changed after the run.
+      writeFileSync(path.join(dir, 'latest-mac.yml'), 'version: 9.9.9\n');
+      await expect(signFolder(dir, JSON.stringify(signer), pins([], [SIGNER]), quiet, { expect: list })).rejects.toThrow(/latest-mac.yml is not the file the release run recorded/);
+      expect(readdirSync(dir).filter((name) => name.endsWith('.sig'))).toEqual([]);
+      // One added, one missing, a line that isn't one.
+      expect(() => checkExpected(dir, `${hash('latest.yml')}  latest.yml\n`)).toThrow(/not the ones the release run recorded/);
+      expect(() => checkExpected(dir, `${list}rm -rf /\n`)).toThrow(/isn't a sha256sum line/);
+      // From the command line: refused, nothing signed; with the right list, signed.
+      const keyFile = path.join(dir, 'key.json');
+      writeFileSync(keyFile, JSON.stringify(signer));
+      writeFileSync(path.join(dir, 'list'), list);
+      const script = path.join(ROOT, 'scripts', 'sign-update-manifests.mjs');
+      const sign = () => spawnSync(process.execPath, [script, 'sign', dir, '--tag', 'v1.2.0', '--expect', path.join(dir, 'list')], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, BULWARK_UPDATE_SIGNING_KEY_FILE: keyFile } });
+      let result = sign();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('is not the file the release run recorded');
+      copyFileSync(path.join(FIXTURE, 'latest.yml'), path.join(dir, 'latest-mac.yml'));
+      result = sign();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('The manifests are the ones the release run recorded.');
+      expect(readdirSync(dir).filter((name) => name.endsWith('.sig')).sort()).toEqual(['latest-mac.yml.sig', 'latest.yml.sig']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

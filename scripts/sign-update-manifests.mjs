@@ -5,13 +5,15 @@
 // Nothing a caller names is ever run. Which pins decide: scripts/update-manifests.ts, and
 // "Update signatures" in the README.
 //
-//   node scripts/sign-update-manifests.mjs sign <folder> --tag v<version> [--pins <file>]
+//   node scripts/sign-update-manifests.mjs sign <folder> --tag v<version> [--pins <file>] [--expect <hash list>]
 //       Signs every update manifest in the folder (latest*.yml, beta*.yml, rc*.yml, alpha*.yml;
 //       any other *.yml there, electron-builder.yml included, is refused) into <manifest>.sig,
 //       and checks each signature before it says done. The key comes from the file that
 //       BULWARK_UPDATE_SIGNING_KEY_FILE names. Without that variable it signs nothing and
 //       succeeds while nothing is pinned anywhere; once something is, that is an error, and so
-//       is a key the installs in the field don't pin.
+//       is a key the installs in the field don't pin. With --expect, the manifests must first be
+//       exactly the ones in that hash list (the release run's signed-manifests artifact), or it
+//       signs nothing: for offline signing, where the draft could have changed since the run.
 //
 //   node scripts/sign-update-manifests.mjs verify <folder> --tag v<version> [--pins <file>]
 //       Checks each update manifest in the folder against its .sig, as an install in "require"
@@ -132,7 +134,9 @@ try {
     const folder = folderArgument(argument);
     const keyFile = process.env[KEY_VARIABLE];
     if (keyFile && !existsSync(keyFile)) throw new Error(`${KEY_VARIABLE} names a file that doesn't exist`);
-    await lib.signFolder(folder, keyFile ? readFileSync(keyFile, 'utf8') : null, pinsFor(lib, args).pins, say);
+    const expectFile = option(args, '--expect');
+    const expected = expectFile === undefined ? undefined : readFileSync(expectFile, 'utf8');
+    await lib.signFolder(folder, keyFile ? readFileSync(keyFile, 'utf8') : null, pinsFor(lib, args).pins, say, { expect: expected });
   }
 } catch (error) {
   console.error(`::error title=Update signatures::${error instanceof Error ? error.message : error}`);

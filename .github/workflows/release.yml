@@ -877,11 +877,19 @@ jobs:
             {
               echo "## $tag is a draft: sign it, then publish"
               echo
-              echo "Signing is offline (UPDATE_SIGNING). From a checkout of the commit this release was built from, with your own gh login:"
+              echo "Signing is offline (UPDATE_SIGNING). The manifests this run built and checked:"
+              echo
+              echo '```'
+              cat "$RUNNER_TEMP/signed/manifests.sha256"
+              echo '```'
+              echo
+              echo "From a checkout of the commit this release was built from ($SHA), with its tags and your own gh login:"
               echo
               echo '```sh'
+              echo "git fetch --tags && npm ci --ignore-scripts"
+              echo "gh run download $GITHUB_RUN_ID -R $GH_REPO -n signed-manifests -D expected"
               echo "gh release download $tag -R $GH_REPO -p '*.yml' -D manifests"
-              echo "BULWARK_UPDATE_SIGNING_KEY_FILE=<key file> node scripts/sign-update-manifests.mjs sign manifests --tag $tag"
+              echo "BULWARK_UPDATE_SIGNING_KEY_FILE=<key file> node scripts/sign-update-manifests.mjs sign manifests --tag $tag --expect expected/manifests.sha256"
               echo "gh release upload $tag -R $GH_REPO manifests/*.yml.sig"
               echo "gh release download $tag -R $GH_REPO -p '*.yml' -p '*.yml.sig' -D check"
               echo "node scripts/sign-update-manifests.mjs verify check --tag $tag"
