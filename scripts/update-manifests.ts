@@ -7,7 +7,7 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { PinnedUpdateKey } from '../src/main/update-keys';
-import { checkManifest, readSigningKey, RELEASE_MANIFEST_NAME, signManifest } from '../src/main/update-signature';
+import { checkManifest, readManifest, readSigningKey, RELEASE_MANIFEST_NAME, signManifest } from '../src/main/update-signature';
 
 export type Say = (line: string) => void;
 
@@ -53,15 +53,18 @@ export async function signFolder(folder: string, keyText: string | null, pins: r
 
 /**
  * Checks every update manifest in `folder` against its `.sig` and the pins, as an install in
- * "require" would. With nothing pinned there is nothing to hold them to: it says so and passes.
- * Gives the names that failed.
+ * "require" would, and, given the release's tag, each manifest's version against it, as the app
+ * does. With nothing pinned there is nothing to hold them to: it says so and passes. Gives the
+ * names that failed.
  */
-export async function verifyFolder(folder: string, pins: readonly PinnedUpdateKey[], say: Say): Promise<string[]> {
+export async function verifyFolder(folder: string, pins: readonly PinnedUpdateKey[], say: Say, options: { tag?: string; pinsFrom?: string } = {}): Promise<string[]> {
   const manifests = manifestsIn(folder);
+  const from = options.pinsFrom ?? 'this checkout';
   if (pins.length === 0) {
-    say(`No update key is pinned in the app: ${manifests.length} manifest(s) not checked.`);
+    say(`No update key is pinned (pins from ${from}): ${manifests.length} manifest(s) not checked.`);
     return [];
   }
+  say(`Checking against ${pins.length} pinned key(s) from ${from}: ${pins.map((pin) => pin.name).join(', ')}`);
   const failed: string[] = [];
   for (const name of manifests) {
     let signature: string | null = null;
@@ -70,12 +73,16 @@ export async function verifyFolder(folder: string, pins: readonly PinnedUpdateKe
     } catch {
       signature = null;
     }
-    const verdict = await checkManifest({ mode: 'require', keys: pins, fileName: name, manifest: readFileSync(path.join(folder, name)), signature });
-    if (verdict.ok) say(`ok ${name}: ${verdict.note}`);
-    else {
+    const manifest = readFileSync(path.join(folder, name));
+    const verdict = await checkManifest({ mode: 'require', keys: pins, fileName: name, manifest, signature });
+    const { version } = readManifest(manifest.toString('utf8'));
+    if (!verdict.ok) {
       say(`REFUSED ${name}: ${verdict.reason}`);
       failed.push(name);
-    }
+    } else if (options.tag !== undefined && options.tag !== `v${version}`) {
+      say(`REFUSED ${name}: it says version ${JSON.stringify(version)}, but the release's tag is ${options.tag}`);
+      failed.push(name);
+    } else say(`ok ${name}: ${verdict.note}`);
   }
   return failed;
 }

@@ -9,10 +9,15 @@
 //       succeeds while the app pins no key; once the app pins one, that is an error, and so is
 //       a key the app doesn't pin.
 //
-//   node scripts/sign-update-manifests.mjs verify <folder>
+//   node scripts/sign-update-manifests.mjs verify <folder> [--tag v<version>] [--pins <file>]
 //       Checks each update manifest in the folder against its .sig and the keys the app pins,
-//       as an install in "require" would. Fails when one has no valid signature while a key is
-//       pinned; with none pinned it says so and passes.
+//       as an install in "require" would, and with --tag its version against the release's tag.
+//       Fails when one has no valid signature while a key is pinned; with none pinned it says so
+//       and passes. The pins are this checkout's src/main/update-keys.ts, or the copy of it that
+//       --pins names (`git show v<version>:src/main/update-keys.ts > pins.ts`); it says which.
+//
+//   node scripts/sign-update-manifests.mjs pinned
+//       Prints how many keys the app pins, for the release workflow.
 //
 //   node scripts/sign-update-manifests.mjs keygen <new key file>
 //       Makes a new key pair, writes the key file (one line of JSON, readable by its owner
@@ -32,13 +37,14 @@ import { build } from 'esbuild';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const KEY_VARIABLE = 'BULWARK_UPDATE_SIGNING_KEY_FILE';
 
-async function load() {
+async function load(pinsFile) {
   const dir = mkdtempSync(path.join(tmpdir(), 'bulwark-sign-'));
   try {
     const outfile = path.join(dir, 'update-manifests.mjs');
+    const pins = pinsFile ? JSON.stringify(path.resolve(pinsFile).replace(/\\/g, '/')) : "'../src/main/update-keys'";
     await build({
       stdin: {
-        contents: "export * from './update-manifests';\nexport { newSigningKey } from '../src/main/update-signature';\nexport { UPDATE_KEYS } from '../src/main/update-keys';\n",
+        contents: `export * from './update-manifests';\nexport { newSigningKey } from '../src/main/update-signature';\nexport { UPDATE_KEYS } from ${pins};\n`,
         resolveDir: path.join(ROOT, 'scripts'),
         loader: 'ts',
       },
@@ -71,14 +77,28 @@ async function keygen(file) {
   console.log(`  { name: '<a name, such as 2027-1>', alg: '${key.alg}', publicKey: '${key.publicKey}' },`);
 }
 
+/** The value after `--name`, if given. */
+function option(args, name) {
+  const at = args.indexOf(name);
+  if (at === -1) return undefined;
+  if (!args[at + 1] || args[at + 1].startsWith('--')) throw new Error(`${name} needs a value`);
+  return args[at + 1];
+}
+
 try {
-  const [command, argument] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const [command, argument] = args;
   if (command === 'keygen') {
     await keygen(argument);
+  } else if (command === 'pinned') {
+    const { UPDATE_KEYS } = await load();
+    console.log(String(UPDATE_KEYS.length));
   } else if (command === 'verify') {
-    const { verifyFolder, UPDATE_KEYS } = await load();
-    const failed = await verifyFolder(folderArgument(argument), UPDATE_KEYS, (line) => console.log(line));
-    if (failed.length) throw new Error(`${failed.length} manifest(s) without a valid signature while a key is pinned: ${failed.join(', ')}`);
+    const pinsFile = option(args, '--pins');
+    if (pinsFile && !existsSync(pinsFile)) throw new Error(`--pins names a file that doesn't exist`);
+    const { verifyFolder, UPDATE_KEYS } = await load(pinsFile);
+    const failed = await verifyFolder(folderArgument(argument), UPDATE_KEYS, (line) => console.log(line), { tag: option(args, '--tag'), pinsFrom: pinsFile });
+    if (failed.length) throw new Error(`${failed.length} manifest(s) without a valid signature or with the wrong version while a key is pinned: ${failed.join(', ')}`);
   } else {
     const folder = folderArgument(command);
     const keyFile = process.env[KEY_VARIABLE];

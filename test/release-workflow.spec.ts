@@ -82,3 +82,24 @@ test('the published release is verified against the pinned keys', () => {
   // The release job itself still runs no checked-out code.
   expect(job('release')).not.toContain('actions/checkout');
 });
+
+// Before anything is public, in plain shell: the manifests about to go out are the ones the
+// signing job recorded, and with a key pinned each has its .sig (review 2, L2).
+test('the release job checks the manifests against what was signed before it creates the release', () => {
+  const sign = job('sign-manifests');
+  expect(sign).toContain('echo "pinned=$(node scripts/sign-update-manifests.mjs pinned)" >> "$GITHUB_OUTPUT"');
+  expect(sign).toContain('sha256sum *.yml > "$RUNNER_TEMP/manifests.sha256"');
+  expect(step('Upload the manifest hashes')).toContain('name: signed-manifests');
+  const release = job('release');
+  const check = step('Check the manifests against what was signed');
+  expect(check).toContain('sha256sum -c "$RUNNER_TEMP/signed/manifests.sha256"');
+  expect(check).toContain('diff -u "$RUNNER_TEMP/signed.txt" "$RUNNER_TEMP/publishing.txt"');
+  expect(check).toContain('PINNED: ${{ needs.sign-manifests.outputs.pinned }}');
+  expect(check).toMatch(/if \[ ! -f "\$manifest\.sig" \]/);
+  // In that order, and with nothing checked out.
+  expect(release.indexOf('Check the manifests against what was signed')).toBeLessThan(release.indexOf('gh release create'));
+  expect(release.indexOf('name: signed-manifests')).toBeLessThan(release.indexOf('Check the manifests against what was signed'));
+  expect(release).not.toContain('actions/checkout');
+  expect(release).not.toMatch(/^\s+(node|npm|npx) /m);
+  expect(job('verify-signatures')).toContain('verify "$RUNNER_TEMP/published" --tag "v$VERSION"');
+});

@@ -667,7 +667,7 @@ test.describe('the signing script', () => {
     try {
       const result = run(['verify', dir]);
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain('No update key is pinned in the app: 3 manifest(s) not checked.');
+      expect(result.stdout).toContain('No update key is pinned (pins from this checkout): 3 manifest(s) not checked.');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -755,7 +755,7 @@ test.describe('signing and verifying a release once a key is pinned (M5)', () =>
       expect(await signFolder(dir, JSON.stringify(signer), [PIN, SIGNER], quiet)).toBe(2);
       const lines: string[] = [];
       expect(await verifyFolder(dir, [SIGNER], (line) => lines.push(line))).toEqual([]);
-      expect(lines).toEqual(['ok latest-linux.yml: latest-linux.yml is signed with the key run', 'ok latest.yml: latest.yml is signed with the key run']);
+      expect(lines).toEqual(['Checking against 1 pinned key(s) from this checkout: run', 'ok latest-linux.yml: latest-linux.yml is signed with the key run', 'ok latest.yml: latest.yml is signed with the key run']);
       // A signature lost on the way, and one for another manifest.
       rmSync(path.join(dir, 'latest-linux.yml.sig'));
       expect(await verifyFolder(dir, [SIGNER], quiet)).toEqual(['latest-linux.yml']);
@@ -763,6 +763,37 @@ test.describe('signing and verifying a release once a key is pinned (M5)', () =>
       expect(await verifyFolder(dir, [SIGNER], quiet)).toEqual(['latest-linux.yml']);
       // Signed by a key that isn't pinned.
       expect(await verifyFolder(dir, [PIN], quiet)).toEqual(['latest-linux.yml', 'latest.yml']);
+      // The version must be the release's tag, as the app requires (review 2, L2).
+      rmSync(path.join(dir, 'latest-linux.yml'));
+      rmSync(path.join(dir, 'latest-linux.yml.sig'));
+      expect(await verifyFolder(dir, [SIGNER], quiet, { tag: 'v1.2.0' })).toEqual([]);
+      const said: string[] = [];
+      expect(await verifyFolder(dir, [SIGNER], (line) => said.push(line), { tag: 'v1.3.0', pinsFrom: 'pins.ts' })).toEqual(['latest.yml']);
+      expect(said).toEqual(['Checking against 1 pinned key(s) from pins.ts: run', 'REFUSED latest.yml: it says version "1.2.0", but the release\'s tag is v1.3.0']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('verify from the command line takes the release tag\'s pins with --pins, and says so', async () => {
+    const dir = release();
+    try {
+      rmSync(path.join(dir, 'latest-linux.yml'));
+      expect(await signFolder(dir, JSON.stringify(signer), [], quiet)).toBe(1);
+      const pins = path.join(dir, 'pins.ts');
+      writeFileSync(pins, `export const UPDATE_KEYS = [${JSON.stringify(SIGNER)}];\n`);
+      const script = path.join(ROOT, 'scripts', 'sign-update-manifests.mjs');
+      const run = (...args: string[]) => spawnSync(process.execPath, [script, ...args], { cwd: ROOT, encoding: 'utf8' });
+      let result = run('verify', dir, '--tag', 'v1.2.0', '--pins', pins);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain(`Checking against 1 pinned key(s) from ${pins}: run`);
+      result = run('verify', dir, '--tag', 'v1.2.1', '--pins', pins);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain("but the release's tag is v1.2.1");
+      // Without --pins: this checkout's, which pins nothing yet.
+      result = run('verify', dir, '--tag', 'v1.2.0');
+      expect(result.stdout).toContain('pins from this checkout');
+      expect(run('pinned').stdout.trim()).toBe(String(UPDATE_KEYS.length));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
