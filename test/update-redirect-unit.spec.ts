@@ -33,6 +33,9 @@ const INSTALLER = 'Bulwark-Setup-1.2.0-x64.exe';
 const ASSETS = 'release-assets.githubusercontent.com';
 const bytes = Buffer.from('the installer the manifest names');
 const sha512 = createHash('sha512').update(bytes).digest('base64');
+/** The differential download: the running version's installer, and the new one, which differs in its second block. */
+const oldBytes = Buffer.from('AAAABBBB');
+const newBytes = Buffer.from('AAAACCCC');
 const manifest = `version: 1.2.0\nfiles:\n  - url: ${INSTALLER}\n    sha512: ${sha512}\n    size: ${bytes.length}\npath: ${INSTALLER}\nsha512: ${sha512}\n`;
 
 let server: Server;
@@ -58,6 +61,11 @@ test.beforeAll(async () => {
     else if (place === `github.com${RELEASE}/latest.yml.sig`) res.end(sig);
     else if (place === `github.com${RELEASE}/${INSTALLER}` || place === `github.com${RELEASE}/${INSTALLER}.blockmap`) redirect(firstHop);
     else if (place === `${ASSETS}/asset/1`) res.end(bytes);
+    else if (place === `${ASSETS}/asset/new` && req.headers.range) {
+      const [start, end] = /bytes=(\d+)-(\d+)/.exec(String(req.headers.range))!.slice(1).map(Number);
+      res.writeHead(206, { 'content-range': `bytes ${start}-${end}/${newBytes.length}` });
+      res.end(newBytes.subarray(start, end + 1));
+    }
     else if (place === `${ASSETS}/asset/hop`) redirect(`https://${ASSETS}/asset/1`);
     else if (place === `${ASSETS}/asset/away`) redirect(`https://github.com/neworg/desktop/releases/download/v1.2.0/${INSTALLER}`);
     else if (place === 'evilgithubusercontent.com/asset/1') res.end(bytes);
@@ -80,16 +88,31 @@ test.afterAll(async () => {
 function executor(): UpdateExecutor & Record<string, unknown> {
   const instance = new ElectronHttpExecutor(() => {});
   instance.createRequest = (options: Record<string, unknown>, callback: (response: IncomingMessage) => void) => {
-    const request = httpRequest({ host: '127.0.0.1', port, method: String(options.method ?? 'GET'), path: String(options.path), headers: { ...(options.headers as object), host: String(options.hostname) } });
-    request.on('response', (response) => {
+    const send = (host: string, requestPath: string) => httpRequest({ host: '127.0.0.1', port, method: String(options.method ?? 'GET'), path: requestPath, headers: { ...(options.headers as object), host } });
+    const request = send(String(options.hostname), String(options.path));
+    // Electron's net: `followRedirect()`, one method on the request, goes on to the place the last
+    // `redirect` event named.
+    let pending: URL | null = null;
+    const answered = (response: IncomingMessage, from: string) => {
       const location = response.headers.location;
       if (options.redirect === 'manual' && response.statusCode! >= 300 && response.statusCode! < 400 && location) {
         response.resume();
-        request.emit('redirect', response.statusCode, 'GET', new URL(location, `https://${options.hostname}`).href);
+        pending = new URL(location, `https://${from}`);
+        request.emit('redirect', response.statusCode, 'GET', pending.href);
         return;
       }
       callback(response);
-    });
+    };
+    (request as unknown as { followRedirect: () => void }).followRedirect = () => {
+      const to = pending;
+      if (!to) throw new Error('followRedirect before a redirect');
+      pending = null;
+      const next = send(to.host, `${to.pathname}${to.search}`);
+      next.on('response', (again) => answered(again, to.host));
+      next.on('error', (error) => request.emit('error', error));
+      next.end();
+    };
+    request.on('response', (response) => answered(response, String(options.hostname)));
     // ElectronHttpExecutor aborts the request it was redirected from: close it quietly.
     (request as unknown as { abort: () => void }).abort = () => request.destroy();
     return request;
@@ -176,6 +199,57 @@ test.describe("redirects through electron-updater's executor, with the guard on 
     const { ex, file } = await checked();
     const result = await settle(ex.downloadToBuffer!(new URL(`${file.url.href}.blockmap`), { cancellationToken: new CancellationToken() }));
     expect(manifestRefused(result.error), String(result.error ?? result.pending)).toBe(true);
+    expect(uncaught).toEqual([]);
+  });
+});
+
+test.describe("electron-updater's differential download, with the guard on", () => {
+  const { GenericDifferentialDownloader } = require('electron-updater/out/differentialDownloader/GenericDifferentialDownloader.js') as {
+    GenericDifferentialDownloader: new (info: unknown, executor: unknown, options: unknown) => { download(oldMap: unknown, newMap: unknown): Promise<void> };
+  };
+  const blockmap = (checksums: string[]) => ({ version: '2', files: [{ name: 'file', offset: 0, checksums, sizes: [4, 4] }] });
+  const uncaught: unknown[] = [];
+  const record = (error: unknown) => uncaught.push(error);
+  test.beforeEach(() => {
+    uncaught.length = 0;
+    hits.length = 0;
+    process.on('uncaughtException', record);
+  });
+  test.afterEach(() => {
+    process.off('uncaughtException', record);
+  });
+
+  /** The second block comes down by a range request to the verified installer's address, which redirects. */
+  async function differential(name: string) {
+    const { ex, file } = await checked();
+    writeFileSync(path.join(work, `${name}.old`), oldBytes);
+    const downloader = new GenericDifferentialDownloader({ sha512: createHash('sha512').update(newBytes).digest('base64'), size: newBytes.length }, ex, {
+      newUrl: file.url,
+      oldFile: path.join(work, `${name}.old`),
+      newFile: path.join(work, `${name}.new`),
+      logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+      isUseMultipleRangeRequest: false,
+      requestHeaders: {},
+      cancellationToken: new CancellationToken(),
+    });
+    return settle(downloader.download(blockmap(['a', 'b']), blockmap(['a', 'c'])));
+  }
+
+  test('a range request redirected to GitHub\'s download host ends with the verified file', async () => {
+    firstHop = `https://${ASSETS}/asset/new`;
+    const result = await differential('allowed');
+    expect(result.error, String(result.error)).toBeUndefined();
+    expect(result.pending).toBeUndefined();
+    expect(readFileSync(path.join(work, 'allowed.new'))).toEqual(newBytes);
+    expect(hits).toContain(`${ASSETS}/asset/new`);
+  });
+
+  test('a range request redirected anywhere else ends with the refusal, and nothing is fetched there', async () => {
+    firstHop = `https://github.com/neworg/desktop/releases/download/v1.2.0/${INSTALLER}`;
+    const result = await differential('away');
+    expect(result.pending).toBeUndefined();
+    expect(manifestRefused(result.error), String(result.error)).toBe(true);
+    expect(hits.some((hit) => hit.startsWith('github.com/neworg/'))).toBe(false);
     expect(uncaught).toEqual([]);
   });
 });

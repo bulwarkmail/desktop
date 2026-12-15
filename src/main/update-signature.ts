@@ -303,9 +303,13 @@ export interface UpdateGuard {
  * - the new and the running version's blockmap of such a file (`downloadToBuffer`);
  * - underneath all of them (`createRequest`): the places above, the differential download's range
  *   requests to a verified file, and the hops GitHub redirects downloads to on
- *   `*.githubusercontent.com` (updater.ts lets no other host through, on any hop). Only
- *   downloads, blockmaps and range requests follow their redirects through here: the feed and
- *   the manifests are followed inside Electron, and what they return is checked.
+ *   `*.githubusercontent.com` (updater.ts lets no other host through, on any hop). Downloads and
+ *   blockmaps follow a redirect with a new request, which comes through here. The differential
+ *   download's single-range requests follow theirs on the same request (`followRedirect`), which
+ *   is checked here as well. Requests that let Electron follow by itself (the feed, the
+ *   manifests, and a multi-range request, which neither provider the app uses ever sends) are
+ *   seen only by the session's host filter; what they return is checked, the manifests by their
+ *   signature and every byte of a download by the verified sha512.
  *
  * The feed and the manifests are matched with their origin (`origin`, GitHub by default), the
  * files with their host. A refusal under `createRequest` happens inside electron-updater's
@@ -345,6 +349,38 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
     throw refusalOf(reason);
   };
   const isFeed = (url: URL) => url.origin === origin && feeds.has(url.pathname);
+  /** A place this check may reach, on any hop. */
+  const known = (url: URL) => {
+    const place = placeOf(url);
+    return isFeed(url) || manifests.has(place) || files.has(place) || blockmaps.has(place) || url.hostname.toLowerCase().endsWith('.githubusercontent.com');
+  };
+
+  /**
+   * A request that follows a redirect itself (`followRedirect`, after its `redirect` event) goes
+   * only where this check may: anywhere else, it is aborted and fails with the refusal.
+   */
+  const guardFollowRedirect = (request: unknown): unknown => {
+    const target = request as { prependListener?: EventEmitter['prependListener']; followRedirect?: () => void; abort?: () => void; emit?: EventEmitter['emit'] };
+    if (typeof target?.followRedirect !== 'function' || typeof target.prependListener !== 'function') return request;
+    let next: string | null = null;
+    target.prependListener('redirect', (...args: unknown[]) => {
+      next = typeof args[2] === 'string' ? args[2] : null;
+    });
+    const follow = target.followRedirect.bind(target);
+    target.followRedirect = () => {
+      let url: URL | null = null;
+      try {
+        url = next === null ? null : new URL(next);
+      } catch {
+        url = null;
+      }
+      if (url && known(url)) return follow();
+      const error = refusalOf(`a redirect to ${next ?? 'nowhere'} is not one the updater follows`);
+      target.abort?.();
+      setImmediate(() => target.emit?.('error', error));
+    };
+    return request;
+  };
 
   const record = (manifestUrl: URL, text: string, version: string) => {
     for (const file of readManifest(text).files) {
@@ -431,10 +467,8 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
     const createRequest = executor.createRequest.bind(executor);
     executor.createRequest = (options, callback) => {
       const url = urlOf(options);
-      const place = url ? placeOf(url) : '';
-      const known = !!url && (isFeed(url) || manifests.has(place) || files.has(place) || blockmaps.has(place) || url.hostname.toLowerCase().endsWith('.githubusercontent.com'));
-      if (!known) return refusedRequest(refusalOf(`${url?.href ?? 'a request without an address'} is not a request the updater makes`));
-      return createRequest(options, callback);
+      if (!url || !known(url)) return refusedRequest(refusalOf(`${url?.href ?? 'a request without an address'} is not a request the updater makes`));
+      return guardFollowRedirect(createRequest(options, callback));
     };
   }
 
