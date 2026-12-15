@@ -12,7 +12,7 @@ import { SIGNATURE_CONTEXTS, type SignatureContext } from '../src/main/pqc/ids';
 import { compositePublicKey, isAcceptableCompositePublicKey, signComposite, verifyComposite } from '../src/main/pqc/signature';
 import { parsePins, UPDATE_KEYS, UPDATE_SIGNATURE_MODE, type PinnedUpdateKey } from '../src/main/update-keys';
 import { acceptDownload, judgeFeedVersion, manifestRefused } from '../src/main/update-rules';
-import { fieldPins, PINS_PATH, pinsFromText, previousTags, signFolder, verifyFolder, type Git } from '../scripts/update-manifests';
+import { collectManifests, fieldPins, PINS_PATH, pinsFromText, previousTags, signFolder, verifyFolder, type Git } from '../scripts/update-manifests';
 import {
   checkManifest,
   guardUpdateRequests,
@@ -876,6 +876,41 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
       expect(() => fieldPins('v1.2.0', inRepo)).toThrow(/members it may not have: extra/);
     } finally {
       rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test('each build job may supply only its own manifests, and each name once (review 3, L2)', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'bulwark-collect-'));
+    const layout = (files: Record<string, readonly string[]>) => {
+      const input = mkdtempSync(path.join(root, 'in-'));
+      for (const [artifact, names] of Object.entries(files)) {
+        mkdirSync(path.join(input, artifact));
+        for (const name of names) writeFileSync(path.join(input, artifact, name), `${artifact} ${name}`);
+      }
+      return input;
+    };
+    const out = () => path.join(mkdtempSync(path.join(root, 'out-')), 'manifests');
+    try {
+      const good = layout({ 'manifests-windows': ['latest.yml'], 'manifests-macos': ['latest-mac.yml'], 'manifests-linux-x64': ['latest-linux.yml', 'beta-linux.yml'], 'manifests-linux-arm64': ['latest-linux-arm64.yml'] });
+      const target = out();
+      expect(collectManifests(good, target, () => {})).toEqual(['beta-linux.yml', 'latest-linux-arm64.yml', 'latest-linux.yml', 'latest-mac.yml', 'latest.yml']);
+      expect(readFileSync(path.join(target, 'latest.yml'), 'utf8')).toBe('manifests-windows latest.yml');
+      for (const [files, why] of [
+        [{ 'manifests-windows': ['latest.yml'], 'manifests-linux-arm64': ['latest.yml'] }, /manifests-linux-arm64 may supply only/],
+        [{ 'manifests-linux-x64': ['latest-linux-arm64.yml'] }, /may supply only latest-linux.yml/],
+        [{ 'manifests-windows': ['latest.yml', 'latest.yml.sig'] }, /not latest.yml.sig/],
+        [{ 'manifests-windows': ['electron-builder.yml'] }, /not electron-builder.yml/],
+        [{ 'manifests-other': ['latest.yml'] }, /not the manifests of a build job this knows/],
+        [{}, /holds no manifests/],
+      ] as const) {
+        expect(() => collectManifests(layout(files), out(), () => {}), JSON.stringify(files)).toThrow(why);
+      }
+      // A name from two jobs: none can, by the table, but a table that let it would still stop here.
+      const twice = layout({ 'manifests-windows': ['latest.yml'] });
+      mkdirSync(path.join(twice, 'manifests-macos'));
+      expect(() => collectManifests(twice, out(), () => {})).not.toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

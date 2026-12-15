@@ -1,8 +1,16 @@
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
+import { MANIFEST_SOURCES } from '../scripts/update-manifests';
 
-/** What a run of the release workflow can do, read from its text: running it takes GitHub. */
+/**
+ * What a run of the release workflow can do, read from its text: running it takes GitHub. The
+ * shell steps that guard publishing are also run here, with bash, on files laid out as the
+ * artifacts would be.
+ */
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const workflow = readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8').replace(/\r\n/g, '\n');
@@ -91,11 +99,11 @@ test('the published release is verified against the pinned keys', () => {
 test('the release job checks the manifests against what was signed before it creates the release', () => {
   const sign = job('sign-manifests');
   expect(sign).toContain('node scripts/sign-update-manifests.mjs pinned --tag "v$VERSION"');
-  expect(sign).toContain('sha256sum *.yml > "$RUNNER_TEMP/manifests.sha256"');
+  expect(step('Record what was signed')).toContain('sha256sum --text -- "${files[@]}" > "$RUNNER_TEMP/manifests.sha256"');
   expect(step('Upload the manifest hashes')).toContain('name: signed-manifests');
   const release = job('release');
   const check = step('Check the manifests against what was signed');
-  expect(check).toContain('sha256sum -c "$RUNNER_TEMP/signed/manifests.sha256"');
+  expect(check).toContain('sha256sum -c --strict -- "$list"');
   expect(check).toContain('diff -u "$RUNNER_TEMP/signed.txt" "$RUNNER_TEMP/publishing.txt"');
   expect(check).toContain('PINNED: ${{ needs.sign-manifests.outputs.pinned }}');
   expect(check).toMatch(/if \[ ! -f "\$manifest\.sig" \]/);
@@ -129,4 +137,129 @@ test('offline signing leaves a draft and says what to do; only the variable choo
   // The create and upload come first, the publish only outside offline.
   expect(publish.indexOf('gh release upload "$tag" release/* --clobber')).toBeLessThan(publish.indexOf('if [ "$SIGNING_MODE" = offline ]'));
   expect(job('verify-signatures')).toContain("if: vars.UPDATE_SIGNING != 'offline'");
+});
+
+/** bash: Git's on Windows (never WSL's), the system's elsewhere; null when there is none. */
+function bash(): string | null {
+  if (process.platform !== 'win32') return 'bash';
+  try {
+    const exec = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
+    const candidate = path.resolve(exec, '..', '..', '..', 'bin', 'bash.exe');
+    return existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The step's `run:` script, as GitHub hands it to bash. */
+function script(name: string): string {
+  const text = step(name);
+  const lines = text.slice(text.indexOf('        run: |\n') + '        run: |\n'.length).split('\n');
+  return lines.filter((line) => line.startsWith('          ') || line === '').map((line) => line.slice(10)).join('\n');
+}
+
+/** Runs a step's script in `cwd` with RUNNER_TEMP and the given environment; its exit code and output. */
+function runStep(name: string, cwd: string, runnerTemp: string, env: Record<string, string> = {}) {
+  const result = spawnSync(bash()!, ['-e', '-o', 'pipefail', '-c', script(name)], { cwd, encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: runnerTemp, ...env } });
+  return { status: result.status, out: `${result.stdout}${result.stderr}` };
+}
+
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+
+test.describe('the steps that guard publishing, run with bash (review 3, L2)', () => {
+  test.skip(!bash(), 'needs bash');
+  let work: string;
+  test.beforeEach(() => {
+    work = mkdtempSync(path.join(tmpdir(), 'bulwark-release-steps-'));
+  });
+  test.afterEach(() => {
+    rmSync(work, { recursive: true, force: true });
+  });
+
+  /** artifacts/<name>/<file> as download-artifact leaves them unmerged. */
+  function artifacts(files: Record<string, Record<string, string>>): void {
+    for (const [artifact, content] of Object.entries(files)) {
+      mkdirSync(path.join(work, 'artifacts', artifact), { recursive: true });
+      for (const [name, text] of Object.entries(content)) writeFileSync(path.join(work, 'artifacts', artifact, name), text);
+    }
+  }
+
+  /** The signing job's list, for these files. */
+  function signedList(files: Record<string, string>): void {
+    mkdirSync(path.join(work, 'signed'), { recursive: true });
+    writeFileSync(path.join(work, 'signed', 'manifests.sha256'), Object.entries(files).map(([name, text]) => `${sha(text)}  ${name}\n`).join(''));
+  }
+
+  const signed = { 'latest.yml': 'version: 1.2.0\n', 'latest.yml.sig': '{"v":1}\n', 'latest-mac.yml': 'version: 1.2.0\nmac\n', 'latest-mac.yml.sig': '{"v":1,"m":1}\n' };
+  const assembled = () => runStep('Put the release together', work, work);
+  const check = (env: Record<string, string>) => runStep('Check the manifests against what was signed', path.join(work, 'release'), work, env);
+
+  test('the artifacts are put together, and a name that comes twice stops it', () => {
+    artifacts({ 'release-windows': { 'latest.yml': signed['latest.yml'], 'a.exe': 'x' }, 'release-macos': { 'latest-mac.yml': signed['latest-mac.yml'] }, 'release-signatures': { 'latest.yml.sig': signed['latest.yml.sig'], 'latest-mac.yml.sig': signed['latest-mac.yml.sig'] } });
+    expect(assembled().status).toBe(0);
+    expect(readFileSync(path.join(work, 'release', 'latest.yml.sig'), 'utf8')).toBe(signed['latest.yml.sig']);
+    rmSync(path.join(work, 'release'), { recursive: true });
+    // A build job that brings its own latest.yml.sig.
+    artifacts({ 'release-linux-arm64': { 'latest.yml.sig': 'garbage' } });
+    const result = assembled();
+    expect(result.status).not.toBe(0);
+    expect(result.out).toContain('latest.yml.sig comes from more than one build artifact');
+  });
+
+  test('what goes out must be what was recorded after signing, .sig files included', () => {
+    artifacts({ 'release-windows': { 'latest.yml': signed['latest.yml'], 'latest-mac.yml': signed['latest-mac.yml'] }, 'release-signatures': { 'latest.yml.sig': signed['latest.yml.sig'], 'latest-mac.yml.sig': signed['latest-mac.yml.sig'] } });
+    signedList(signed);
+    expect(assembled().status).toBe(0);
+    expect(check({ PINNED: '1', SIGNING_MODE: '' }).status).toBe(0);
+    // A .sig with other bytes than were recorded.
+    writeFileSync(path.join(work, 'release', 'latest.yml.sig'), 'garbage');
+    let result = check({ PINNED: '1', SIGNING_MODE: '' });
+    expect(result.status).not.toBe(0);
+    writeFileSync(path.join(work, 'release', 'latest.yml.sig'), signed['latest.yml.sig']);
+    // A .sig that wasn't recorded at all.
+    writeFileSync(path.join(work, 'release', 'beta.yml.sig'), 'x');
+    result = check({ PINNED: '1', SIGNING_MODE: '' });
+    expect(result.status).not.toBe(0);
+    expect(result.out).toContain('are not the ones the signing job recorded');
+    rmSync(path.join(work, 'release', 'beta.yml.sig'));
+    // A manifest changed after signing.
+    writeFileSync(path.join(work, 'release', 'latest-mac.yml'), 'version: 9.9.9\n');
+    expect(check({ PINNED: '1', SIGNING_MODE: '' }).status).not.toBe(0);
+  });
+
+  test('with one key pinned, a manifest without a .sig stops it; offline, it may', () => {
+    const unsigned = { 'latest.yml': signed['latest.yml'] };
+    artifacts({ 'release-windows': unsigned });
+    signedList(unsigned);
+    expect(assembled().status).toBe(0);
+    const result = check({ PINNED: '1', SIGNING_MODE: '' });
+    expect(result.status).not.toBe(0);
+    expect(result.out).toContain('latest.yml has no signature');
+    expect(check({ PINNED: '0', SIGNING_MODE: '' }).status).toBe(0);
+    expect(check({ PINNED: '1', SIGNING_MODE: 'offline' }).status).toBe(0);
+  });
+
+  test('the signing job records the manifests and their .sig files after signing', () => {
+    mkdirSync(path.join(work, 'manifests'));
+    for (const [name, text] of Object.entries(signed)) writeFileSync(path.join(work, 'manifests', name), text);
+    expect(runStep('Record what was signed', path.join(work, 'manifests'), work).status).toBe(0);
+    const recorded = readFileSync(path.join(work, 'manifests.sha256'), 'utf8').trim().split('\n').sort();
+    expect(recorded).toEqual(Object.entries(signed).map(([name, text]) => `${sha(text)}  ${name}`).sort());
+  });
+});
+
+test('the table of who may supply which manifest names every build job, and only those', () => {
+  const jobs = ['manifests-windows', 'manifests-macos', ...['x64', 'arm64'].map((arch) => `manifests-linux-${arch}`)];
+  expect(Object.keys(MANIFEST_SOURCES).sort()).toEqual(jobs.sort());
+  expect(workflow).toContain('name: manifests-windows\n');
+  expect(workflow).toContain('name: manifests-macos\n');
+  expect(workflow).toContain('name: manifests-linux-${{ matrix.arch }}\n');
+  expect(workflow).toMatch(/arch: x64\n[\s\S]*arch: arm64\n/);
+  const sign = job('sign-manifests');
+  expect(sign).toContain('node scripts/sign-update-manifests.mjs collect manifests-in manifests');
+  // Nothing merged: each artifact in its own folder, in both jobs.
+  expect(sign).not.toContain('merge-multiple');
+  expect(job('release')).not.toContain('merge-multiple');
+  // The list is written after signing.
+  expect(sign.indexOf('- name: Record what was signed')).toBeGreaterThan(sign.indexOf('- name: Sign the update manifests'));
 });

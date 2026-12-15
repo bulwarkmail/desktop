@@ -22,6 +22,11 @@
 //       Prints how many keys the field's and this checkout's pins hold together, for the release
 //       workflow. Fails rather than print anything else.
 //
+//   node scripts/sign-update-manifests.mjs collect <artifacts folder> <manifests folder>
+//       Copies the build jobs' manifests into one folder for signing. Each job may supply only
+//       the manifests of its own platform and architecture (MANIFEST_SOURCES in
+//       scripts/update-manifests.ts), and a name only once; anything else stops it.
+//
 //   node scripts/sign-update-manifests.mjs keygen <new key file>
 //       Makes a new key pair, writes the key file (one line of JSON, readable by its owner only)
 //       and prints the entry to pin in src/main/update-pins.json. Refuses to overwrite a file.
@@ -103,9 +108,13 @@ async function keygen(file) {
 try {
   const args = process.argv.slice(2);
   // `<folder>` alone is `sign <folder>`.
-  const [command, argument] = ['sign', 'verify', 'pinned', 'keygen'].includes(args[0]) ? args : ['sign', ...args];
+  const [command, argument] = ['sign', 'verify', 'pinned', 'keygen', 'collect'].includes(args[0]) ? args : ['sign', ...args];
   const say = (line) => console.log(line);
-  if (command === 'keygen') {
+  if (command === 'collect') {
+    const lib = await load();
+    if (!args[2]) throw new Error('Usage: node scripts/sign-update-manifests.mjs collect <artifacts folder> <manifests folder>');
+    lib.collectManifests(folderArgument(argument), args[2], say);
+  } else if (command === 'keygen') {
     await keygen(argument);
   } else if (command === 'pinned') {
     const lib = await load();

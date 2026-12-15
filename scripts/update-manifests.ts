@@ -13,7 +13,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { MAX_PINS_FILE_BYTES, parsePins, type PinnedUpdateKey } from '../src/main/update-keys';
 import { compareVersions, isPrerelease } from '../src/main/update-rules';
@@ -100,6 +100,46 @@ export function fieldPins(tag: string, run: Git = git): PinSet[] {
 
 function describe(set: PinSet): string {
   return `${set.source}${set.keys.length ? ` (${set.keys.map((key) => key.name).join(', ')})` : ' (nothing)'}`;
+}
+
+/**
+ * Which build job may supply which manifests: the name of its manifests artifact in release.yml,
+ * and its platform's suffix (electron-updater's Provider.getChannelFilePrefix). A job supplies
+ * `<channel><suffix>.yml` for its own platform and architecture only.
+ */
+export const MANIFEST_SOURCES: Readonly<Record<string, string>> = {
+  'manifests-windows': '',
+  'manifests-macos': '-mac',
+  'manifests-linux-x64': '-linux',
+  'manifests-linux-arm64': '-linux-arm64',
+};
+const CHANNELS = ['latest', 'beta', 'rc', 'alpha'];
+
+/**
+ * Copies the manifests from the build jobs' artifact folders in `input` (one folder per
+ * artifact, as download-artifact leaves them unmerged) into `output`, refusing an artifact this
+ * table doesn't know, a file a job may not supply, anything that isn't a file, and a name that
+ * comes twice. Gives the names.
+ */
+export function collectManifests(input: string, output: string, say: Say): string[] {
+  if (existsSync(output) && readdirSync(output).length) throw new Error(`${output} isn't empty`);
+  mkdirSync(output, { recursive: true });
+  const from = new Map<string, string>();
+  for (const artifact of readdirSync(input, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const suffix = MANIFEST_SOURCES[artifact.name];
+    if (!artifact.isDirectory() || suffix === undefined) throw new Error(`${artifact.name} is not the manifests of a build job this knows (${Object.keys(MANIFEST_SOURCES).join(', ')})`);
+    const allowed = CHANNELS.map((channel) => `${channel}${suffix}.yml`);
+    for (const file of readdirSync(path.join(input, artifact.name), { withFileTypes: true })) {
+      if (!file.isFile() || !allowed.includes(file.name)) throw new Error(`${artifact.name} may supply only ${allowed.join(', ')}, not ${file.name}`);
+      const earlier = from.get(file.name);
+      if (earlier) throw new Error(`${file.name} comes from both ${earlier} and ${artifact.name}`);
+      from.set(file.name, artifact.name);
+      copyFileSync(path.join(input, artifact.name, file.name), path.join(output, file.name));
+      say(`${file.name} from ${artifact.name}`);
+    }
+  }
+  if (from.size === 0) throw new Error(`${input} holds no manifests`);
+  return [...from.keys()].sort();
 }
 
 /** The update manifests in a folder. Any other `*.yml` there is refused: it is not ours to sign. */

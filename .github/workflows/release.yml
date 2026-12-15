@@ -588,12 +588,12 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      # Each build job's manifests in a folder of its own: nothing is merged over anything.
       - name: Download manifests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: manifests-*
-          path: manifests
-          merge-multiple: true
+          path: manifests-in
 
       # How many keys this commit's app pins, for the release job, which runs no checked-out code.
       - name: Read the pinned keys
@@ -602,11 +602,10 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: echo "pinned=$(node scripts/sign-update-manifests.mjs pinned --tag "v$VERSION")" >> "$GITHUB_OUTPUT"
 
-      # The hashes of the manifests as signed (or, offline, as they will be signed): the release
-      # job publishes only these bytes.
-      - name: Record the manifests
-        working-directory: manifests
-        run: sha256sum *.yml > "$RUNNER_TEMP/manifests.sha256" && cat "$RUNNER_TEMP/manifests.sha256"
+      # Each job may supply only the manifests of its own platform and architecture (the table in
+      # scripts/update-manifests.ts), and a name only once.
+      - name: Collect the manifests
+        run: node scripts/sign-update-manifests.mjs collect manifests-in manifests
 
       # The key goes to a file only the script reads, and is gone before the step ends. With the
       # repository variable UPDATE_SIGNING set to "offline", nothing is signed here: the release
@@ -638,6 +637,18 @@ jobs:
           node scripts/sign-update-manifests.mjs sign manifests --tag "v$VERSION" || status=$?
           rm -f "$RUNNER_TEMP/update-signing-key.json"
           exit "$status"
+
+      # After signing: the hashes of the manifests and their .sig files, everything of them the
+      # release job may publish (offline: the manifests alone, signed later by hand).
+      - name: Record what was signed
+        working-directory: manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(*.yml *.yml.sig)
+          sha256sum --text -- "${files[@]}" > "$RUNNER_TEMP/manifests.sha256"
+          cat "$RUNNER_TEMP/manifests.sha256"
 
       # Named like the build artifacts, so the release job takes the .sig files along.
       - name: Upload signatures
@@ -675,12 +686,33 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      # Each artifact in a folder of its own, put together below: no file silently replaces another.
       - name: Download installers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: release-*
-          path: release
-          merge-multiple: true
+          path: artifacts
+
+      - name: Put the release together
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          mkdir release
+          for artifact in artifacts/*/; do
+            for file in "$artifact"*; do
+              name="${file##*/}"
+              if [ ! -f "$file" ]; then
+                echo "::error title=Release files::$file is not a file."
+                exit 1
+              fi
+              if [ -e "release/$name" ]; then
+                echo "::error title=Release files::$name comes from more than one build artifact."
+                exit 1
+              fi
+              cp -- "$file" "release/$name"
+            done
+          done
 
       - name: Download the manifest hashes
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -688,21 +720,26 @@ jobs:
           name: signed-manifests
           path: ${{ runner.temp }}/signed
 
-      # Before anything is published, in plain shell: the manifests about to go out are exactly
-      # the ones the signing job saw, and with a key pinned (and signing in CI) each has its .sig.
+      # Before anything is published, in plain shell: the manifests and .sig files about to go
+      # out are exactly the ones the signing job recorded after signing, byte for byte, and with
+      # a key pinned (and signing in CI) each manifest has its .sig.
       - name: Check the manifests against what was signed
         working-directory: release
+        shell: bash
         env:
           PINNED: ${{ needs.sign-manifests.outputs.pinned }}
           SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}
         run: |
-          ls *.yml | sort > "$RUNNER_TEMP/publishing.txt"
-          sed 's/^[0-9a-f]*  //' "$RUNNER_TEMP/signed/manifests.sha256" | sort > "$RUNNER_TEMP/signed.txt"
+          set -euo pipefail
+          shopt -s nullglob
+          list="$RUNNER_TEMP/signed/manifests.sha256"
+          printf '%s\n' *.yml *.yml.sig | sort > "$RUNNER_TEMP/publishing.txt"
+          sed 's/^[0-9a-f]\{64\} [ *]//' "$list" | sort > "$RUNNER_TEMP/signed.txt"
           if ! diff -u "$RUNNER_TEMP/signed.txt" "$RUNNER_TEMP/publishing.txt"; then
-            echo "::error title=Update signatures::The manifests about to be published are not the ones the signing job saw."
+            echo "::error title=Update signatures::The manifests or signatures about to be published are not the ones the signing job recorded."
             exit 1
           fi
-          sha256sum -c "$RUNNER_TEMP/signed/manifests.sha256"
+          sha256sum -c --strict -- "$list"
           if [ "${PINNED:-0}" -gt 0 ] && [ "$SIGNING_MODE" != offline ]; then
             for manifest in *.yml; do
               if [ ! -f "$manifest.sig" ]; then
