@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { gitEnvironment, releaseTags, REQUIRED_MANIFESTS, type Git } from '../scripts/update-manifests';
+import { gitEnvironment, gitIn, pinsAtTags, releaseTags, REQUIRED_MANIFESTS, type Git } from '../scripts/update-manifests';
 import type { PinnedUpdateKey } from '../src/main/update-pins';
 import { checkManifest, newSigningKey, type SigningKeyFile } from '../src/main/update-signature';
 
@@ -283,6 +283,16 @@ test.describe('the field is read from the checkout\'s own history, and only from
     expect(() => releaseTags(answers('true\n', { ok: true, out: 'v1.0.0\n' }))).toThrow(/shallow/);
     expect(() => releaseTags(answers('', { ok: true, out: 'v1.0.0\n' }))).toThrow(/shallow/);
     expect(releaseTags(answers('false\n', { ok: true, out: 'v1.0.0\nnightly\nv1.1.0-beta.1\n' }))).toEqual(['v1.0.0', 'v1.1.0-beta.1']);
+  });
+
+  test('the pins files are matched to their tags by object id, never by the order git answers in (review 6)', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release({ keys: [B] }, 'v1.1.0');
+    const real = gitIn(history.dir);
+    expect(pinsAtTags(real, ['v1.0.0', 'v1.1.0']).map((set) => set.keys[0].publicKey)).toEqual([A.publicKey, B.publicKey]);
+    // The same git, asked for the two blobs the other way round: each answer is the other tag's file.
+    const swapped: Git = (args, input) =>
+      args[1] === '--batch' && input ? real(args, `${input.trim().split('\n').reverse().join('\n')}\n`) : real(args, input);
+    expect(() => pinsAtTags(swapped, ['v1.0.0', 'v1.1.0'])).toThrow('git could not read the pins files: an unexpected answer');
   });
 });
 
@@ -712,6 +722,15 @@ test.describe('the gate outside the repository (review 5, M1 b)', () => {
       expect(admin.status, admin.stderr).toBe(0);
       expect(admin.stdout.replace(/\r\n/g, '\n')).toBe(`${fingerprint(new History(text).dir)}\n`);
     }
+  });
+
+  // The admin's line in the README hashes the same text, so the form is fixed: these values are
+  // literals, not computed by the code under test (review 6, mutation 12).
+  test('the fingerprint\'s form is fixed: the empty pins file and the two-key test file give known values', () => {
+    const [empty, twoKeys] = adminFiles();
+    expect(JSON.parse(empty)).toEqual({ mode: 'check-when-present', keys: [] });
+    expect(fingerprint(new History(empty).dir)).toBe('716edf01e16c2a28755d190cad3aa544069ceb76072f811ee088cf7e24b28d10');
+    expect(fingerprint(new History(twoKeys).dir)).toBe('a15cd7af6ee5a9142b9be35e5ad0e69308d35cd539e053635d393e1dccbe109a');
   });
 
   test('the fingerprint is the keys and the mode only: names, order, supportedFrom and replaces don\'t change it', () => {
