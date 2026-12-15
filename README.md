@@ -178,7 +178,7 @@ A stable release waits for a reviewer twice: `sign-manifests` and `release` both
   ```sh
   git fetch --unshallow --tags || git fetch --tags      # the script needs the full history and every release tag
   git fetch --tags --force                              # tags moved on GitHub replace stale local ones
-  diff <(git ls-remote --tags origin 'v*' | grep -v '\^{}$' | awk '{print $2}' | sed 's#refs/tags/##' | sort) <(git tag -l 'v*' | sort)   # no output: the tags are complete
+  diff <(git ls-remote --tags --refs origin "v*" | sed "s#.*refs/tags/##" | sort) <(git tag -l "v*" | sort)   # no output: the tags are complete
   npm ci --ignore-scripts
   gh run download <run id> -n signed-manifests -D expected     # the run's hash list, also in its summary
   gh release download v<version> -p '*.yml' -D manifests

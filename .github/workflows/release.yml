@@ -936,6 +936,9 @@ jobs:
               echo
               echo '```sh'
               echo "git fetch --unshallow --tags || git fetch --tags"
+              echo "git fetch --tags --force"
+              echo '# No output: the tags are complete.'
+              echo 'diff <(git ls-remote --tags --refs origin "v*" | sed "s#.*refs/tags/##" | sort) <(git tag -l "v*" | sort)'
               echo "npm ci --ignore-scripts"
               echo "gh run download $GITHUB_RUN_ID -R $GH_REPO -n signed-manifests -D expected"
               echo "gh release download $tag -R $GH_REPO -p '*.yml' -D manifests"

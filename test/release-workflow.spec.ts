@@ -136,6 +136,13 @@ test('offline signing leaves a draft and says what to do; only the variable choo
     expect(offline).toContain(line);
   }
   expect(offline.indexOf('-n signed-manifests')).toBeLessThan(offline.indexOf('sign manifests'));
+  // The tag completeness check, the same lines as the README's, before signing (review 6).
+  const readme = readFileSync(path.join(import.meta.dirname, '..', 'README.md'), 'utf8').replace(/\r\n/g, '\n');
+  const completeness = readme.split('\n').map((line) => line.trim().replace(/\s+#.*$/, '')).filter((line) => line === 'git fetch --tags --force' || line.startsWith('diff <(git ls-remote'));
+  expect(completeness).toHaveLength(2);
+  expect(offline).toContain('echo "git fetch --tags --force"');
+  expect(offline).toContain(`echo '${completeness[1]}'`);
+  expect(offline.indexOf(completeness[1])).toBeLessThan(offline.indexOf('sign manifests'));
   expect(offline).toContain('>> "$GITHUB_STEP_SUMMARY"');
   for (const line of ["gh release download $tag -R $GH_REPO -p '*.yml' -D manifests", 'node scripts/sign-update-manifests.mjs sign manifests --tag $tag', 'gh release upload $tag -R $GH_REPO manifests/*.yml.sig', 'node scripts/sign-update-manifests.mjs verify check --tag $tag', 'gh release edit $tag -R $GH_REPO --draft=false']) {
     expect(offline).toContain(line);
