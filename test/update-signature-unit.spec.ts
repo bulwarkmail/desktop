@@ -502,6 +502,21 @@ test.describe('what the guard lets through', () => {
     expect(lines.join('\n')).toContain(`https://github.com${RELEASES}/download/v1.2.0/evil.exe is not a file a verified manifest names`);
   });
 
+  test('each entry point refuses on its own, without the check under it', async () => {
+    const release = await signedRelease('1.2.0', ['latest.yml']);
+    const full = fakeExecutor({ ...release, 'notes.txt': 'x', 'evil.exe.blockmap': 'x' });
+    // The same methods with no createRequest to wrap: nothing underneath refuses for them.
+    const bare: UpdateExecutor = { request: full.request, download: full.download, downloadToBuffer: full.downloadToBuffer };
+    guardUpdateRequests(bare, settings('require'));
+    expect((await generic(bare).getLatestVersion()).version).toBe('1.2.0');
+    const at = (name: string) => new URL(`https://github.com${RELEASES}/download/v1.2.0/${name}`);
+    expect(manifestRefused(await failure(bare.request({ protocol: 'https:', hostname: 'github.com', path: `${RELEASES}/download/v1.2.0/notes.txt` })))).toBe(true);
+    expect(manifestRefused(await failure(bare.request({ protocol: 'https:', hostname: 'github.com', path: '/someone/else/file' })))).toBe(true);
+    expect(manifestRefused(await failure(bare.downloadToBuffer!(at('evil.exe.blockmap'), {})))).toBe(true);
+    expect(manifestRefused(await failure(bare.download!(at('evil.exe'), 'x', { sha512: 'AAAA' })))).toBe(true);
+    expect(full.asked.filter((asked) => /notes|evil|someone/.test(asked))).toEqual([]);
+  });
+
   test('the next check forgets what the last one verified', async () => {
     const release = await signedRelease('1.2.0', ['latest.yml']);
     const executor = fakeExecutor({ ...release, 'Bulwark-Setup-1.2.0-x64.exe': 'x' });
