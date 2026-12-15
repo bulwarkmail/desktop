@@ -20,14 +20,18 @@
  * 2. Pin the key: put the public key that keygen printed into UPDATE_KEYS below and release.
  *    From then on a bad signature is refused, and a missing one is logged and accepted.
  * 3. Require it: set UPDATE_SIGNATURE_MODE to 'require', in the same release as step 2 or the
- *    one after. A manifest without a valid signature is refused, and nothing downloads.
- *    Only switch once at least one release with the key pinned is out and every release
- *    since has carried signatures, or copies that update through the old path stop there.
+ *    one after; both are safe. A manifest without a valid signature is refused, and nothing
+ *    downloads. An install many versions behind updates to the newest release, which carries
+ *    the pin and its signature. From step 2 on, the release workflow fails a release whose
+ *    published manifests aren't signed with a pinned key.
  *
  * Rotation: a new key reaches users only through an update signed with the old one. So pin
  * the new key next to the current one (two entries) in a release still signed with the old
  * key, wait until that release has gone out, then sign with the new key and drop the old one
- * from the list in a later release. Losing the key: see "Update signatures" in the README.
+ * from the list in a later release. A stolen key: sign one release with it that pins only the
+ * new key. Losing the key, and what signatures don't stop: "Update signatures" in the README.
+ *
+ * Never pin a test key: test/update-signature-unit.spec.ts fails on the fixtures' keys.
  */
 
 /** 'check-when-present': a missing `.sig` is logged and accepted, a bad one refused. 'require': both refused. */
