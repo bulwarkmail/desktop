@@ -1,0 +1,11 @@
+version: 1.2.0
+files:
+  - url: Bulwark-Setup-1.2.0-x64.exe
+    sha512: 4Hhkh2N5jvl3ZsEFjkSwBg8zr1q7Kf2JRwhCqzOO6tsnRIXHCcU0Dm8uEZ7Mmhhs6wfI9wJFaBwF4Q0fBdUlXQ==
+    size: 144123456
+  - url: Bulwark-Setup-1.2.0-arm64.exe
+    sha512: qbQ0x7Jz8f8tIQYrVYwR8hVv1dHmnFqC9sV3bW4hGkq8P1bJ2Y0wP3sM8nU1fC4tY3hGq1bS5rV0wN2mK9pL7A==
+    size: 139876543
+path: Bulwark-Setup-1.2.0-x64.exe
+sha512: 4Hhkh2N5jvl3ZsEFjkSwBg8zr1q7Kf2JRwhCqzOO6tsnRIXHCcU0Dm8uEZ7Mmhhs6wfI9wJFaBwF4Q0fBdUlXQ==
+releaseDate: '2026-12-15T10:00:00.000Z'

@@ -72,6 +72,14 @@ export function effectiveChannel(policy: UpdatePolicy, userChoice: UpdateChannel
   return policy.channel ?? userChoice ?? policy.recommendedChannel ?? (isPrerelease(currentVersion) ? 'beta' : initial ?? 'stable');
 }
 
+/** The code of the error a manifest without a valid signature fails a check with (update-signature.ts). */
+export const MANIFEST_REFUSED = 'ERR_BULWARK_UPDATE_SIGNATURE';
+
+/** An update refused for its signature: not a connection problem, and the user is told so. */
+export function manifestRefused(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === MANIFEST_REFUSED;
+}
+
 /** A repo with nothing for this channel yet answers with these: not a failure, nothing to get. */
 export function nothingPublished(error: unknown): boolean {
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
