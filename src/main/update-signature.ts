@@ -18,6 +18,7 @@
  * so a later format can add some under the same `v`. A `.sig` over 16 KB is refused unread.
  */
 
+import { EventEmitter } from 'node:events';
 import { fromBase64, toBase64, concatBytes, utf8 } from './pqc/bytes';
 import { ALG_MLDSA65_ED25519, SIGNATURE_CONTEXTS } from './pqc/ids';
 import { compositePublicKey, isAcceptableCompositePublicKey, signComposite, verifyComposite } from './pqc/signature';
@@ -252,6 +253,22 @@ export function manifestRefusal(reason: string): Error {
   return Object.assign(new Error(`Update refused: ${reason}. Nothing was downloaded.`), { code: MANIFEST_REFUSED });
 }
 
+/**
+ * A request that was never sent and fails with `error` once its caller has had the chance to
+ * listen, as a request that loses its connection does. Its methods do nothing.
+ */
+function refusedRequest(error: Error): EventEmitter {
+  const request = new EventEmitter();
+  for (const name of ['end', 'abort', 'destroy', 'write', 'setHeader', 'removeHeader', 'followRedirect', 'setTimeout']) {
+    (request as unknown as Record<string, () => EventEmitter>)[name] = () => request;
+  }
+  setImmediate(() => {
+    // With nobody listening, an `error` event would throw: the refusal is logged already.
+    if (request.listenerCount('error') > 0) request.emit('error', error);
+  });
+  return request;
+}
+
 export interface UpdateGuardSettings {
   mode: UpdateSignatureMode;
   keys: readonly PinnedUpdateKey[];
@@ -284,7 +301,13 @@ export interface UpdateGuard {
  * - the new and the running version's blockmap of such a file (`downloadToBuffer`);
  * - underneath all of them (`createRequest`): the places above, the differential download's range
  *   requests to a verified file, and the hops GitHub redirects downloads to on
- *   `*.githubusercontent.com` (updater.ts lets no other host through, on any hop).
+ *   `*.githubusercontent.com` (updater.ts lets no other host through, on any hop). Only
+ *   downloads, blockmaps and range requests follow their redirects through here: the feed and
+ *   the manifests are followed inside Electron, and what they return is checked.
+ *
+ * A refusal under `createRequest` happens inside electron-updater's
+ * redirect listener, where a throw would reach no one: it gives a request that fails with the
+ * refusal instead, which electron-updater's error handler passes to the download's promise.
  *
  * A refusal fails electron-updater's check or download, so nothing installs. GitHubProvider
  * reads a prerelease's own manifest first and falls back to `latest.yml` on any error: a
@@ -307,12 +330,17 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
   let blockmaps = new Set<string>();
   let refusal: Error | null = null;
 
-  const refuse = (reason: string): never => {
+  /** Logs the refusal and remembers it for the rest of this check. */
+  const refusalOf = (reason: string): Error => {
     const error = manifestRefusal(reason);
     log('error', `Update refused: ${reason}. Nothing was downloaded; this version keeps running.`);
     refusal ??= error;
-    throw error;
+    return error;
   };
+  const refuse = (reason: string): never => {
+    throw refusalOf(reason);
+  };
+  const isFeed = (url: URL) => feeds.has(url.pathname);
 
   const record = (manifestUrl: URL, text: string, version: string) => {
     for (const file of readManifest(text).files) {
@@ -335,7 +363,7 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
   executor.request = async (options, cancellationToken, data) => {
     const url = urlOf(options);
     if (!url) return refuse(`a request without an address (${JSON.stringify(options.path ?? null)})`);
-    if (feeds.has(url.pathname)) return request(options, cancellationToken, data);
+    if (isFeed(url)) return request(options, cancellationToken, data);
     const match = downloadPath.exec(url.pathname);
     const tag = match ? decodedSegment(match[1]) : null;
     const name = match ? decodedSegment(match[2]) : null;
@@ -400,8 +428,8 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
     executor.createRequest = (options, callback) => {
       const url = urlOf(options);
       const place = url ? placeOf(url) : '';
-      const known = !!url && (feeds.has(url.pathname) || manifests.has(place) || files.has(place) || blockmaps.has(place) || url.hostname.toLowerCase().endsWith('.githubusercontent.com'));
-      if (!known) refuse(`${url?.href ?? 'a request without an address'} is not a request the updater makes`);
+      const known = !!url && (isFeed(url) || manifests.has(place) || files.has(place) || blockmaps.has(place) || url.hostname.toLowerCase().endsWith('.githubusercontent.com'));
+      if (!known) return refusedRequest(refusalOf(`${url?.href ?? 'a request without an address'} is not a request the updater makes`));
       return createRequest(options, callback);
     };
   }

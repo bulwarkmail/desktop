@@ -258,6 +258,14 @@ function fakeExecutor(files: Record<string, string | Buffer>): UpdateExecutor & 
   return executor;
 }
 
+/** The error a request emits, as electron-updater's handlers get it; null when it emits none in time. */
+function requestError(request: unknown): Promise<unknown> {
+  return new Promise((resolve) => {
+    (request as { once?: (event: string, listener: (error: unknown) => void) => void }).once?.('error', resolve);
+    setTimeout(() => resolve(null), 1000);
+  });
+}
+
 /** Runs a promise to its end and hands back what it failed with, or null. */
 function failure(run: Promise<unknown>): Promise<unknown> {
   return run.then(() => null, (error: unknown) => error);
@@ -495,7 +503,7 @@ test.describe('what the guard lets through', () => {
       failure(executor.request({ protocol: 'https:', hostname: 'github.com', path: `${RELEASES}/download/v1.2.0/electron-builder.yml` })),
       failure(executor.download(at('evil.exe'), 'x', { sha512: 'AAAA' })),
       failure(executor.downloadToBuffer(at('evil.exe.blockmap'), {})),
-      failure(Promise.resolve().then(() => executor.createRequest({ protocol: 'https:', hostname: 'github.com', path: `${RELEASES}/download/v1.2.0/evil.exe` }, () => {}))),
+      requestError(executor.createRequest({ protocol: 'https:', hostname: 'github.com', path: `${RELEASES}/download/v1.2.0/evil.exe` }, () => {})),
     ];
     for (const error of await Promise.all(refused)) expect(manifestRefused(error), String(error)).toBe(true);
     expect(lines.filter((line) => line.startsWith('error Update refused')).length).toBe(6);
