@@ -27,6 +27,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # The full history and every release tag: check-pins compares the pins with them.
+          fetch-depth: 0
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -42,6 +44,11 @@ jobs:
 
       - name: Typecheck
         run: npm run typecheck
+
+      # A pins change that would leave the installs in the field without a key the next release
+      # can be signed with fails here, before it is merged (src/main/update-pins.json).
+      - name: Check the update keys
+        run: node scripts/sign-update-manifests.mjs check-pins
 
       # The page specs (welcome, sign-in) run in headless Chromium.
       - name: Install Chromium

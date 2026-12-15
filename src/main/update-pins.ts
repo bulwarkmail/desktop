@@ -7,6 +7,9 @@
  * keep the last one, a reviewer reads the first), standard JSON otherwise.
  */
 
+import { fromBase64 } from './pqc/bytes';
+import { ALG_MLDSA65_ED25519 } from './pqc/ids';
+
 /** 'check-when-present': a missing `.sig` is logged and accepted, a bad one refused. 'require': both refused. */
 export type UpdateSignatureMode = 'check-when-present' | 'require';
 
@@ -30,6 +33,12 @@ export interface UpdatePins {
    * release since the first that pinned a key. Read by the signing script only; the app ignores it.
    */
   supportedFrom?: string;
+  /**
+   * The names of keys the earlier releases pin that this file deliberately pins no more: only for
+   * the release that replaces a stolen key (it is still signed with that key, so every install
+   * takes it, and pins only the new one). Read by the signing script only.
+   */
+  replaces?: readonly string[];
 }
 
 /** A release tag. */
@@ -39,8 +48,9 @@ export const MAX_PINNED_KEYS = 2;
 /** A pins file is never larger than this: two keys of 2648 base64 characters and their ids. */
 export const MAX_PINS_FILE_BYTES = 16 * 1024;
 const KEY_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const ALG_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+/** The only algorithm a pin may name: the one the app verifies, and its public key's length (ML-DSA-65 1952 + Ed25519 32). */
+const PINNABLE_ALG = ALG_MLDSA65_ED25519;
+const PUBLIC_KEY_BYTES = 1952 + 32;
 const MAX_PUBLIC_KEY_CHARS = 4096;
 
 /** JSON with no byte order mark and no member twice in an object. Throws, saying where. */
@@ -145,12 +155,13 @@ function exactly(value: unknown, required: string[], optional: string[], where: 
 }
 
 /**
- * Pins as data, strictly: exactly `mode` and `keys` (and `supportedFrom`, if given), each key exactly `name`, `alg` and
- * `publicKey`, at most two keys with different names, every value of a bounded size. Throws,
- * saying where and why, for anything else.
+ * Pins as data, strictly: exactly `mode` and `keys` (and `supportedFrom` and `replaces`, if
+ * given), each key exactly `name`, `alg` (only the algorithm the app verifies) and `publicKey`
+ * (canonical base64 of exactly that algorithm's key length), at most two keys with different
+ * names. Throws, saying where and why, for anything else.
  */
 export function parsePins(value: unknown, where: string): UpdatePins {
-  const pins = exactly(value, ['mode', 'keys'], ['supportedFrom'], where);
+  const pins = exactly(value, ['mode', 'keys'], ['supportedFrom', 'replaces'], where);
   if (pins.supportedFrom !== undefined && (typeof pins.supportedFrom !== 'string' || !VERSION_TAG.test(pins.supportedFrom))) {
     throw new Error(`${where}: supportedFrom must be a release tag (v<version>)`);
   }
@@ -160,12 +171,26 @@ export function parsePins(value: unknown, where: string): UpdatePins {
   const keys = pins.keys.map((entry, index) => {
     const key = exactly(entry, ['name', 'alg', 'publicKey'], [], `${where}: keys[${index}]`);
     if (typeof key.name !== 'string' || !KEY_NAME.test(key.name)) throw new Error(`${where}: keys[${index}].name must be 1 to 64 letters, digits, dots, dashes or underscores`);
-    if (typeof key.alg !== 'string' || !ALG_ID.test(key.alg)) throw new Error(`${where}: keys[${index}].alg is not an algorithm id`);
-    if (typeof key.publicKey !== 'string' || key.publicKey.length > MAX_PUBLIC_KEY_CHARS || !BASE64.test(key.publicKey)) throw new Error(`${where}: keys[${index}].publicKey is not base64 of a bounded size`);
+    if (key.alg !== PINNABLE_ALG) throw new Error(`${where}: keys[${index}].alg is ${JSON.stringify(key.alg)}; the app verifies only ${PINNABLE_ALG}`);
+    if (typeof key.publicKey !== 'string' || key.publicKey.length > MAX_PUBLIC_KEY_CHARS) throw new Error(`${where}: keys[${index}].publicKey is not base64 of a bounded size`);
+    let length = -1;
+    try {
+      length = fromBase64(key.publicKey).length;
+    } catch {
+      throw new Error(`${where}: keys[${index}].publicKey is not canonical base64`);
+    }
+    if (length !== PUBLIC_KEY_BYTES) throw new Error(`${where}: keys[${index}].publicKey is ${length} bytes; a ${PINNABLE_ALG} public key is ${PUBLIC_KEY_BYTES}`);
     return { name: key.name, alg: key.alg, publicKey: key.publicKey };
   });
   if (new Set(keys.map((key) => key.name)).size !== keys.length) throw new Error(`${where}: two keys have the same name`);
-  return pins.supportedFrom === undefined ? { mode: pins.mode, keys } : { mode: pins.mode, keys, supportedFrom: pins.supportedFrom };
+  let replaces: string[] | undefined;
+  if (pins.replaces !== undefined) {
+    if (!Array.isArray(pins.replaces) || pins.replaces.length === 0 || pins.replaces.length > MAX_PINNED_KEYS || pins.replaces.some((name) => typeof name !== 'string' || !KEY_NAME.test(name)) || new Set(pins.replaces).size !== pins.replaces.length) {
+      throw new Error(`${where}: replaces must list 1 to ${MAX_PINNED_KEYS} different key names`);
+    }
+    replaces = pins.replaces as string[];
+  }
+  return { mode: pins.mode, keys, ...(pins.supportedFrom === undefined ? {} : { supportedFrom: pins.supportedFrom }), ...(replaces ? { replaces } : {}) };
 }
 
 /** A pins file's text, read strictly and checked: what the build, the app and the script all use. */

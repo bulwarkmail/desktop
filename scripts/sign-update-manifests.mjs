@@ -24,6 +24,12 @@
 //       Prints how many keys the field's and this checkout's pins hold together, for the release
 //       workflow. Fails rather than print anything else.
 //
+//   node scripts/sign-update-manifests.mjs check-pins [--pins <file>]
+//       Checks this checkout's src/main/update-pins.json against every release tag, as the next
+//       release would be: a key every supported release pins must exist, and this checkout must
+//       keep one of them (or name it in `replaces`, the stolen-key step). The Check workflow runs
+//       it on every pull request; it needs the full history and the tags, like sign and verify.
+//
 //   node scripts/sign-update-manifests.mjs collect <artifacts folder> <manifests folder>
 //       Copies the build jobs' manifests into one folder for signing. Each job may supply only
 //       the manifests of its own platform and architecture (MANIFEST_SOURCES in
@@ -111,9 +117,18 @@ async function keygen(file) {
 try {
   const args = process.argv.slice(2);
   // `<folder>` alone is `sign <folder>`.
-  const [command, argument] = ['sign', 'verify', 'pinned', 'keygen', 'collect'].includes(args[0]) ? args : ['sign', ...args];
+  const [command, argument] = ['sign', 'verify', 'pinned', 'keygen', 'collect', 'check-pins'].includes(args[0]) ? args : ['sign', ...args];
   const say = (line) => console.log(line);
-  if (command === 'collect') {
+  if (command === 'check-pins') {
+    const lib = await load();
+    const pinsFile = option(args, '--pins');
+    const field = pinsFile ? [lib.readPinsFile(pinsFile)] : lib.fieldPins(null, lib.gitIn(ROOT));
+    const checkout = { ...lib.readPinsFile(path.join(ROOT, lib.PINS_PATH)), source: 'this checkout' };
+    const shared = lib.checkPins({ field, checkout });
+    say(shared.length
+      ? `The next release can be signed for the installs in the field with ${shared.map((key) => key.name).join(' or ')}.`
+      : 'No earlier release pins a key: the next release is the first signed one, and this checkout decides.');
+  } else if (command === 'collect') {
     const lib = await load();
     if (!args[2]) throw new Error('Usage: node scripts/sign-update-manifests.mjs collect <artifacts folder> <manifests folder>');
     lib.collectManifests(folderArgument(argument), args[2], say);

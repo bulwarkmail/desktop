@@ -36,6 +36,8 @@ export interface PinSet {
   tag?: string;
   /** This checkout's pins file's `supportedFrom`. */
   supportedFrom?: string;
+  /** This checkout's pins file's `replaces`. */
+  replaces?: readonly string[];
 }
 
 export interface Pins {
@@ -73,6 +75,39 @@ export function pinnedCount(pins: Pins): number {
   return new Set([...supportedSets(pins).supported, pins.checkout].flatMap((set) => set.keys.map((key) => key.publicKey))).size;
 }
 
+/**
+ * Whether the pins can go on: the keys every supported release pins (a release made now must be
+ * signed with one of them), and whether this checkout keeps one of them, so that the release
+ * after this one can be signed for the same installs. A checkout that pins none of them stops it,
+ * unless it names each of them in `replaces`: the stolen-key step, where this release is still
+ * signed with the stolen key and pins only the new one, and the release after it moves
+ * `supportedFrom` to this release. Gives the shared keys. While no supported release pins
+ * anything (the first signed release), there is nothing to go on from.
+ */
+export function checkPins(pins: Pins): PinnedUpdateKey[] {
+  const { supported } = supportedSets(pins);
+  const replaces = pins.checkout.replaces ?? [];
+  if (supported.length === 0) {
+    if (replaces.length) throw new Error(`replaces in ${pins.checkout.source} names ${replaces.join(', ')}, but no supported release pins anything`);
+    return [];
+  }
+  const shared = supported[0].keys.filter((key) => supported.every((set) => set.keys.some((other) => other.publicKey === key.publicKey)));
+  if (shared.length === 0) {
+    throw new Error(`No key is pinned by every supported release (${supported.map(describe).join(', ')}), so no release can be signed for all their installs. Leave the older ones behind on purpose with supportedFrom in ${PINS_PATH}`);
+  }
+  const stray = replaces.filter((name) => !shared.some((key) => key.name === name));
+  if (stray.length) throw new Error(`replaces in ${pins.checkout.source} names ${stray.join(', ')}, which not every supported release pins: remove it`);
+  const kept = shared.filter((key) => pins.checkout.keys.some((own) => own.publicKey === key.publicKey));
+  if (kept.length && replaces.length) throw new Error(`replaces in ${pins.checkout.source} names ${replaces.join(', ')}, but this checkout still pins ${kept.map((key) => key.name).join(', ')}: replaces is only for a release that pins none of them`);
+  if (kept.length === 0) {
+    const unreplaced = shared.filter((key) => !replaces.includes(key.name));
+    if (unreplaced.length) {
+      throw new Error(`${pins.checkout.source} pins none of the keys every supported release pins (${shared.map((key) => key.name).join(', ')}). After a release made from it, no key could sign for its installs and the older ones together, and its own installs would trust only ${pins.checkout.keys.map((key) => key.name).join(', ') || 'nothing'}. Pin ${unreplaced.map((key) => key.name).join(', ')} again, or, if it is stolen, name it in replaces (see "Losing the key" in the README)`);
+    }
+  }
+  return shared;
+}
+
 /** What the field holds, said once: the releases that pin keys, and how many pin nothing. */
 function sayField(pins: Pins, say: Say): void {
   const { supported, stranded } = supportedSets(pins);
@@ -86,7 +121,7 @@ function sayField(pins: Pins, say: Say): void {
 /** Pins from text, with the reader the build and the app use (src/main/update-pins.ts). */
 export function pinsFromText(text: string, source: string): PinSet {
   const pins = parsePinsText(text, source);
-  return pins.supportedFrom === undefined ? { source, keys: pins.keys } : { source, keys: pins.keys, supportedFrom: pins.supportedFrom };
+  return { source, keys: pins.keys, ...(pins.supportedFrom === undefined ? {} : { supportedFrom: pins.supportedFrom }), ...(pins.replaces ? { replaces: pins.replaces } : {}) };
 }
 
 /** A pins file given by hand: JSON only, read as data. */
@@ -155,9 +190,10 @@ export function pinsAt(run: Git, tag: string): PinSet {
   return pinsFromText(ran(run, ['show', where], `read ${where}`), where);
 }
 
-/** The field's pins for the release `tag`: every earlier release tag's pins file. */
-export function fieldPins(tag: string, run: Git): PinSet[] {
-  return earlierTags(releaseTags(run), tag).map((earlier) => ({ ...pinsAt(run, earlier), tag: earlier }));
+/** The field's pins for the release `tag`: every earlier release tag's pins file; with no tag, every release tag's (for the next release). */
+export function fieldPins(tag: string | null, run: Git): PinSet[] {
+  const tags = releaseTags(run);
+  return (tag === null ? [...tags].sort(compareVersions) : earlierTags(tags, tag)).map((earlier) => ({ ...pinsAt(run, earlier), tag: earlier }));
 }
 
 function describe(set: PinSet): string {
@@ -246,6 +282,7 @@ export async function signFolder(folder: string, keyText: string | null, pins: P
     say('The manifests are the ones the release run recorded.');
   }
   sayField(pins, say);
+  checkPins(pins);
   if (keyText === null) {
     if (pinnedCount(pins) > 0) throw new Error('No update signing key is configured, but keys are pinned: a release must be signed. Set BULWARK_UPDATE_SIGNING_KEY_FILE');
     say('No update signing key is configured (BULWARK_UPDATE_SIGNING_KEY_FILE is not set): the update manifests go out unsigned.');
@@ -258,9 +295,7 @@ export async function signFolder(folder: string, keyText: string | null, pins: P
     if (missing.length) {
       throw new Error(`The signing key is not pinned by ${missing.map(describe).join(', ')}: installs there would refuse what it signs and be left behind. Sign with a key every supported release pins, or leave those releases behind on purpose with supportedFrom in ${PINS_PATH}`);
     }
-    if (pins.checkout.keys.length && !pins.checkout.keys.some((key) => key.publicKey === publicKey)) {
-      say(`WARNING: ${describe(pins.checkout)} doesn't pin the signing key. Installs that update to this release then take only its own keys. That is right for the release that replaces a stolen key, and wrong otherwise.`);
-    }
+    if (pins.checkout.replaces?.length) say(`This release pins only ${pins.checkout.keys.map((key) => key.name).join(', ')} and is signed with the key it replaces: the stolen-key step. The release after it sets supportedFrom to this one.`);
     const keys = [{ name: 'this key', alg: 'mldsa65-ed25519', publicKey }];
     for (const name of manifests) {
       const manifest = readFileSync(path.join(folder, name));
@@ -287,6 +322,7 @@ export async function verifyFolder(folder: string, pins: Pins, say: Say, options
   const manifests = manifestsIn(folder);
   const deciding = decidingSets(pins);
   for (const set of [...pins.field.filter((each) => each.keys.length > 0), pins.checkout]) say(`pins: ${describe(set)}${deciding.includes(set) ? ', deciding' : ''}`);
+  checkPins(pins);
   if (deciding.length === 0) {
     say(`No update key is pinned anywhere: ${manifests.length} manifest(s) not checked.`);
     return [];

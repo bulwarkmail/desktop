@@ -253,16 +253,19 @@ test.describe('every earlier release counts, until supportedFrom says otherwise 
   });
 
   test('an install that skipped a release is still served: an older release that pins only the old key counts', () => {
-    // v1.1.0 pins only B. An install on v1.0.0 that was off during v1.1.0 sees this release next.
+    // v1.1.0 pinned only B. An install on v1.0.0 that was off during v1.1.0 sees the next release
+    // first: no key can sign for both, so nothing is signed until supportedFrom says who is left behind.
     const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release({ keys: [B] }, 'v1.1.0');
     const refused = sign(history.dir, 'v1.2.0', 'b');
     expect(refused.status).toBe(1);
-    expect(refused.out).toContain('The signing key is not pinned by v1.0.0');
+    expect(refused.out).toContain('No key is pinned by every supported release (v1.0.0');
+    history.next({ keys: [B], supportedFrom: 'v1.1.0' });
+    expect(sign(history.dir, 'v1.2.0', 'b').status).toBe(0);
   });
 
   test('a newer tag that pins nothing hides no older one, published or not', () => {
     // v1.1.0: a run that failed, or a hotfix cut before the pins existed. Its tag counts until it is deleted.
-    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release(null, 'v1.1.0').next({ keys: [B] });
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release(null, 'v1.1.0').next({ keys: [A, B] });
     const refused = sign(history.dir, 'v1.2.0', 'b');
     expect(refused.status).toBe(1);
     expect(refused.out).toContain('The signing key is not pinned by v1.0.0');
@@ -309,5 +312,67 @@ test.describe('every earlier release counts, until supportedFrom says otherwise 
     const result = sign(history.dir, 'v1.1.0', 'a');
     expect(result.status).toBe(1);
     expect(result.out).toContain('supportedFrom in this checkout is v1.0.5, which is not a release tag before this one');
+  });
+});
+
+test.describe('a pins change is checked, not warned about (review 4, M3)', () => {
+  const checkPins = (root: string) => cli(root, ['check-pins']);
+
+  test('a stolen key: the release that replaces it, then the one after, and no step needs a warning ignored', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release({ keys: [A] }, 'v1.1.0');
+    // Pinning only the new key without saying why is refused, on the pull request and when signing.
+    history.next({ keys: [B] });
+    expect(checkPins(history.dir).status).toBe(1);
+    expect(checkPins(history.dir).out).toContain('pins none of the keys every supported release pins (key-a)');
+    expect(sign(history.dir, 'v1.2.0', 'a').status).toBe(1);
+    // The stolen-key step: pin only the new key, name the stolen one in replaces, sign with the stolen one.
+    history.next({ keys: [B], replaces: ['key-a'] });
+    expect(checkPins(history.dir).status).toBe(0);
+    expect(sign(history.dir, 'v1.2.0', 'b').status).toBe(1);
+    const folder = manifests();
+    const signed = cli(history.dir, ['sign', folder, '--tag', 'v1.2.0'], 'a');
+    expect(signed.status, signed.out).toBe(0);
+    expect(signed.out).toContain('the stolen-key step');
+    expect(signed.out).not.toMatch(/warning/i);
+    // Installs on v1.0.0 and v1.1.0 take it: they pin key-a.
+    const verified = cli(history.dir, ['verify', folder, '--tag', 'v1.2.0']);
+    expect(verified.status, verified.out).toBe(0);
+    history.release({ keys: [B], replaces: ['key-a'] }, 'v1.2.0');
+    // The release after it: supportedFrom moves to v1.2.0, replaces goes, the new key signs.
+    history.next({ keys: [B], replaces: ['key-a'] });
+    expect(checkPins(history.dir).out).toContain('No key is pinned by every supported release');
+    history.next({ keys: [B], supportedFrom: 'v1.2.0', replaces: ['key-a'] });
+    expect(checkPins(history.dir).out).toContain('names key-a, which not every supported release pins: remove it');
+    history.next({ keys: [B], supportedFrom: 'v1.2.0' });
+    expect(checkPins(history.dir).status).toBe(0);
+    expect(sign(history.dir, 'v1.3.0', 'a').out).toContain('not pinned by v1.2.0');
+    const after = sign(history.dir, 'v1.3.0', 'b');
+    expect(after.status, after.out).toBe(0);
+    expect(after.out).not.toMatch(/warning/i);
+  });
+
+  test('a pins change to a key no supported release pins fails on the pull request, when signing and when verifying', async () => {
+    // A paste error that still parses, or someone else's key in a "rotate the key" pull request.
+    const stranger = await newSigningKey();
+    const X = { name: 'key-x', alg: stranger.alg, publicKey: stranger.publicKey };
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').next({ keys: [X] });
+    expect(checkPins(history.dir).status).toBe(1);
+    const folder = manifests();
+    const refused = cli(history.dir, ['sign', folder, '--tag', 'v1.2.0'], 'a');
+    expect(refused.status).toBe(1);
+    expect(refused.out).toContain('pins none of the keys every supported release pins (key-a)');
+    // Signed by hand with the field's key, the release still doesn't pass verify.
+    history.next({ keys: [A] });
+    expect(cli(history.dir, ['sign', folder, '--tag', 'v1.2.0'], 'a').status).toBe(0);
+    history.next({ keys: [X] });
+    expect(cli(history.dir, ['verify', folder, '--tag', 'v1.2.0']).status).toBe(1);
+  });
+
+  test('check-pins passes the ordinary cases, and needs the tags like the others', () => {
+    const history = new History(null).release(null, 'v1.0.0').next({ keys: [] });
+    expect(checkPins(history.dir).out).toContain('the next release is the first signed one');
+    history.release({ keys: [A] }, 'v1.1.0').next({ keys: [A, B] });
+    expect(checkPins(history.dir).out).toContain('can be signed for the installs in the field with key-a');
+    expect(checkPins(history.clone('--no-tags')).out).toContain('no release tags');
   });
 });

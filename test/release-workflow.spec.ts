@@ -299,6 +299,9 @@ test('the table of who may supply which manifest names every build job, and only
 test('the Check workflow runs this spec and the updater rules, not only the *-unit specs (review 3, L3)', () => {
   const check = readFileSync(path.join(ROOT, '.github', 'workflows', 'check.yml'), 'utf8').replace(/\r\n/g, '\n');
   expect(check).toContain('npx playwright test unit.spec.ts updater-rules.spec.ts release-workflow.spec.ts');
+  // A pins change is checked against the tags before it is merged (review 4, M3).
+  expect(check).toContain('run: node scripts/sign-update-manifests.mjs check-pins');
+  expect(check).toContain('fetch-depth: 0');
   expect(check).toContain('node build.mjs --test');
 });
 
