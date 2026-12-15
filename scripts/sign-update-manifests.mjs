@@ -25,9 +25,10 @@
 //       Prints how many keys the field's and this checkout's pins hold together, for the release
 //       workflow. Fails rather than print anything else.
 //
-//   node scripts/sign-update-manifests.mjs check-pins [--pins <file>]
-//       Checks this checkout's src/main/update-pins.json against every release tag, as the next
-//       release would be: a key every supported release pins must exist, and this checkout must
+//   node scripts/sign-update-manifests.mjs check-pins [--tag v<version>] [--pins <file>]
+//       Checks this checkout's src/main/update-pins.json against the release tags below the next
+//       version (package.json's, or --tag), as signing it would: a key every supported release
+//       pins must exist, and this checkout must
 //       keep one of them (or name it in `replaces`, the stolen-key step). The Check workflow runs
 //       it on every pull request; it needs the full history and the tags, like sign and verify.
 //
@@ -127,7 +128,10 @@ try {
   if (command === 'check-pins') {
     const lib = await load();
     const pinsFile = option(args, '--pins');
-    const { field, tags } = pinsFile ? { field: [lib.readPinsFile(pinsFile)], tags: undefined } : lib.fieldFromGit('v999999.0.0', lib.gitIn(ROOT));
+    // The next release is the version in package.json (a beta of it sorts below it): only tags
+    // below it count, as they will when it is signed. --tag names another.
+    const next = option(args, '--tag') ?? `v${JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version}`;
+    const { field, tags } = pinsFile ? { field: [lib.readPinsFile(pinsFile)], tags: undefined } : lib.fieldFromGit(next, lib.gitIn(ROOT));
     const checkout = { ...lib.readPinsFile(path.join(ROOT, lib.PINS_PATH)), source: 'this checkout' };
     const shared = lib.checkPins({ field, checkout, tags });
     say(shared.length

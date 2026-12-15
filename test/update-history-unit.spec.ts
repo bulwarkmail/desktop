@@ -93,6 +93,8 @@ class History {
     // slash, since on Linux the link is a symlink, which `node_modules/` doesn't match.
     writeFileSync(path.join(this.dir, '.git', 'info', 'exclude'), 'node_modules\n');
     installScript(this.dir);
+    // The next version, as check-pins reads it.
+    writeFileSync(path.join(this.dir, 'package.json'), JSON.stringify({ version: '9.0.0' }));
     this.write(pins);
     this.git('add', '-A');
     this.git('commit', '-qm', 'start');
@@ -118,6 +120,12 @@ class History {
     this.git('add', '-A');
     this.git('commit', '-q', '--allow-empty', '-m', tag ?? 'change');
     if (tag) this.git('tag', tag);
+    return this;
+  }
+
+  /** Sets package.json's version without committing, as on a branch for that release line. */
+  version(version: string): this {
+    writeFileSync(path.join(this.dir, 'package.json'), JSON.stringify({ version }));
     return this;
   }
 
@@ -548,4 +556,19 @@ test.describe('the signing script in a repository that pins nothing yet (moved h
       expect(result.out).toContain('--pins is only for verify and check-pins');
     }
   });
+});
+
+test('check-pins counts only the tags below the next version, as signing it would (review 5, L4)', () => {
+  // A 1.2.x hotfix line after a rotation on 1.3: the branch still pins key-a.
+  const history = new History({ keys: [A] })
+    .release({ keys: [A] }, 'v1.2.0')
+    .release({ keys: [A, B] }, 'v1.2.5')
+    .release({ keys: [B], supportedFrom: 'v1.2.5' }, 'v1.3.0')
+    .next({ keys: [A] })
+    .version('1.2.6');
+  const result = cli(history.dir, ['check-pins']);
+  expect(result.status, result.out).toBe(0);
+  expect(sign(history.dir, 'v1.2.6', 'a').status).toBe(0);
+  // Counted against every tag (the main line's next version), the same pins fail.
+  expect(cli(history.dir, ['check-pins', '--tag', 'v1.4.0']).status).toBe(1);
 });
