@@ -506,7 +506,9 @@ test.describe('what the guard lets through', () => {
       requestError(executor.createRequest({ protocol: 'https:', hostname: 'github.com', path: `${RELEASES}/download/v1.2.0/evil.exe` }, () => {})),
     ];
     for (const error of await Promise.all(refused)) expect(manifestRefused(error), String(error)).toBe(true);
-    expect(lines.filter((line) => line.startsWith('error Update refused')).length).toBe(6);
+    // Four end what they are part of; the blockmap and the request hop may end only the differential download.
+    expect(lines.filter((line) => line.startsWith('error Update refused')).length).toBe(4);
+    expect(lines.filter((line) => line.startsWith('error Update request refused')).length).toBe(2);
     expect(lines.join('\n')).toContain(`https://github.com${RELEASES}/download/v1.2.0/evil.exe is not a file a verified manifest names`);
   });
 

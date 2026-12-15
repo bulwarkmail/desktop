@@ -194,11 +194,17 @@ test.describe("redirects through electron-updater's executor, with the guard on 
     expect(uncaught).toEqual([]);
   });
 
-  test('a blockmap whose redirect is refused fails, and does not hang', async () => {
+  test('a blockmap whose redirect is refused fails, does not hang, and the log does not say nothing came down', async () => {
     firstHop = `https://github.com/neworg/desktop/releases/download/v1.2.0/${INSTALLER}.blockmap`;
-    const { ex, file } = await checked();
+    const log: string[] = [];
+    const { ex, file } = await checked(log);
     const result = await settle(ex.downloadToBuffer!(new URL(`${file.url.href}.blockmap`), { cancellationToken: new CancellationToken() }));
     expect(manifestRefused(result.error), String(result.error ?? result.pending)).toBe(true);
+    // electron-updater falls back to the whole installer then, which can still come down.
+    const line = log.find((entry) => entry.includes('neworg'))!;
+    expect(line).toContain('may download the whole installer instead');
+    expect(line).not.toContain('Nothing was downloaded');
+    expect(String((result.error as Error).message)).not.toContain('Nothing was downloaded');
     expect(uncaught).toEqual([]);
   });
 });

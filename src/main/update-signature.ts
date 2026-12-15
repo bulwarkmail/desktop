@@ -249,8 +249,8 @@ function isNotFound(error: unknown): boolean {
 }
 
 /** The error a refused update fails the check or the download with: update-rules.ts manifestRefused knows it. */
-export function manifestRefusal(reason: string): Error {
-  return Object.assign(new Error(`Update refused: ${reason}. Nothing was downloaded.`), { code: MANIFEST_REFUSED });
+export function manifestRefusal(reason: string, recoverable = false): Error {
+  return Object.assign(new Error(`Update refused: ${reason}.${recoverable ? '' : ' Nothing was downloaded.'}`), { code: MANIFEST_REFUSED });
 }
 
 /**
@@ -339,9 +339,16 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
   let refusal: Error | null = null;
 
   /** Logs the refusal and remembers it for the rest of this check. */
-  const refusalOf = (reason: string): Error => {
-    const error = manifestRefusal(reason);
-    log('error', `Update refused: ${reason}. Nothing was downloaded; this version keeps running.`);
+  /**
+   * Logs the refusal and remembers it for the rest of this check. A recoverable one (a blockmap, a
+   * redirect hop, a range request) may only end the differential download: electron-updater then
+   * downloads the whole installer, so the log doesn't say nothing came down.
+   */
+  const refusalOf = (reason: string, recoverable = false): Error => {
+    const error = manifestRefusal(reason, recoverable);
+    log('error', recoverable
+      ? `Update request refused: ${reason}. electron-updater may download the whole installer instead, which is checked the same way; if that is refused too, nothing is installed.`
+      : `Update refused: ${reason}. Nothing was downloaded; this version keeps running.`);
     refusal ??= error;
     return error;
   };
@@ -375,7 +382,7 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
         url = null;
       }
       if (url && known(url)) return follow();
-      const error = refusalOf(`a redirect to ${next ?? 'nowhere'} is not one the updater follows`);
+      const error = refusalOf(`a redirect to ${next ?? 'nowhere'} is not one the updater follows`, true);
       target.abort?.();
       setImmediate(() => target.emit?.('error', error));
     };
@@ -459,7 +466,7 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
   if (executor.downloadToBuffer) {
     const downloadToBuffer = executor.downloadToBuffer.bind(executor);
     executor.downloadToBuffer = async (url, options) => {
-      if (!blockmaps.has(placeOf(url))) return refuse(`${url.href} is not the blockmap of a file a verified manifest names`);
+      if (!blockmaps.has(placeOf(url))) throw refusalOf(`${url.href} is not the blockmap of a file a verified manifest names`, true);
       return downloadToBuffer(url, options);
     };
   }
@@ -467,7 +474,7 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
     const createRequest = executor.createRequest.bind(executor);
     executor.createRequest = (options, callback) => {
       const url = urlOf(options);
-      if (!url || !known(url)) return refusedRequest(refusalOf(`${url?.href ?? 'a request without an address'} is not a request the updater makes`));
+      if (!url || !known(url)) return refusedRequest(refusalOf(`${url?.href ?? 'a request without an address'} is not a request the updater makes`, true));
       return guardFollowRedirect(createRequest(options, callback));
     };
   }
