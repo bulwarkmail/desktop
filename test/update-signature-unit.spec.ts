@@ -14,7 +14,7 @@ import { compositePublicKey, isAcceptableCompositePublicKey, signComposite, veri
 import { UPDATE_KEYS, UPDATE_PINS_PROBLEM, UPDATE_SIGNATURE_MODE, type PinnedUpdateKey } from '../src/main/update-keys';
 import { parsePins, parsePinsText, strictJson } from '../src/main/update-pins';
 import { acceptDownload, judgeFeedVersion, manifestRefused } from '../src/main/update-rules';
-import { checkExpected, collectManifests, fieldPins, PINS_PATH, pinsFromText, previousTags, signFolder, verifyFolder, type Git } from '../scripts/update-manifests';
+import { checkExpected, collectManifests, pinsFromText, previousTags, signFolder, verifyFolder } from '../scripts/update-manifests';
 import {
   checkManifest,
   guardUpdateRequests,
@@ -54,6 +54,10 @@ function isTestKey(publicKey: string): boolean {
   const known = [testKey.publicKey, vectors.publicKey, ...vectors.mustFail.map((entry) => entry.publicKey)].map((key) => (key === testKey.publicKey ? key : Buffer.from(key, 'hex').toString('base64')));
   return known.includes(publicKey);
 }
+
+/** A pins file that pins nothing, for the command-line tests that aren't about the field. */
+const NO_PINS = path.join(mkdtempSync(path.join(tmpdir(), 'bulwark-no-pins-')), 'pins.json');
+writeFileSync(NO_PINS, JSON.stringify({ mode: 'check-when-present', keys: [] }));
 
 /** A key made for this run, and its pin. */
 let signer: SigningKeyFile;
@@ -634,8 +638,9 @@ test.describe('the signing script', () => {
     const env = { ...process.env };
     delete env.BULWARK_UPDATE_SIGNING_KEY_FILE;
     if (keyFile !== undefined) env.BULWARK_UPDATE_SIGNING_KEY_FILE = keyFile;
-    // The tags of this clone hold no pins file: nothing is pinned in the field for v1.2.0.
-    const tagged = args[0] === 'keygen' ? args : [...args, '--tag', 'v1.2.0'];
+    // Nothing pinned in the field, from a pins file rather than this clone's tags, which differ
+    // between clones (test/update-history-unit.spec.ts runs the field from a git history).
+    const tagged = args[0] === 'keygen' ? args : [...args, '--tag', 'v1.2.0', '--pins', NO_PINS];
     return spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sign-update-manifests.mjs'), ...tagged], { cwd: ROOT, env, encoding: 'utf8' });
   }
 
@@ -865,43 +870,6 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
     expect(previousTags(tags, 'v0.9.0')).toEqual([]);
   });
 
-  test("the field's pins come from the earlier tags' pins files, as data, in a real git clone", () => {
-    const repo = mkdtempSync(path.join(tmpdir(), 'bulwark-pins-repo-'));
-    try {
-      const run = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-      run('init', '-q');
-      run('config', 'user.email', 'test@example.invalid');
-      run('config', 'user.name', 'test');
-      writeFileSync(path.join(repo, 'README'), 'x');
-      run('add', '.');
-      run('commit', '-qm', 'before pins');
-      run('tag', 'v1.0.0');
-      mkdirSync(path.join(repo, 'src', 'main'), { recursive: true });
-      writeFileSync(path.join(repo, PINS_PATH), JSON.stringify({ mode: 'check-when-present', keys: [SIGNER] }));
-      run('add', '.');
-      run('commit', '-qm', 'pin');
-      run('tag', 'v1.1.0-beta.1');
-      const inRepo: Git = (args) => {
-        try {
-          return execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-        } catch {
-          return null;
-        }
-      };
-      expect(fieldPins('v1.1.0', inRepo)).toEqual([
-        { source: 'v1.0.0 (no pins file: pins nothing)', keys: [] },
-        { source: `v1.1.0-beta.1:${PINS_PATH}`, keys: [SIGNER] },
-      ]);
-      // A tag whose pins file isn't strictly what it must be stops it.
-      writeFileSync(path.join(repo, PINS_PATH), JSON.stringify({ mode: 'require', keys: [SIGNER], extra: true }));
-      run('commit', '-qam', 'bad');
-      run('tag', 'v1.1.0');
-      expect(() => fieldPins('v1.2.0', inRepo)).toThrow(/members it may not have: extra/);
-    } finally {
-      rmSync(repo, { recursive: true, force: true });
-    }
-  });
-
   test('each build job may supply only its own manifests, and each name once (review 3, L2)', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'bulwark-collect-'));
     const layout = (files: Record<string, readonly string[]>) => {
@@ -957,7 +925,7 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
       writeFileSync(keyFile, JSON.stringify(signer));
       writeFileSync(path.join(dir, 'list'), list);
       const script = path.join(ROOT, 'scripts', 'sign-update-manifests.mjs');
-      const sign = () => spawnSync(process.execPath, [script, 'sign', dir, '--tag', 'v1.2.0', '--expect', path.join(dir, 'list')], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, BULWARK_UPDATE_SIGNING_KEY_FILE: keyFile } });
+      const sign = () => spawnSync(process.execPath, [script, 'sign', dir, '--tag', 'v1.2.0', '--pins', NO_PINS, '--expect', path.join(dir, 'list')], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, BULWARK_UPDATE_SIGNING_KEY_FILE: keyFile } });
       let result = sign();
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('is not the file the release run recorded');
@@ -1031,7 +999,6 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
       expect(result.stdout).toContain('pins: this checkout (nothing)');
       result = cli('pinned', '--tag', 'v1.2.0', '--pins', json);
       expect(result.stdout.trim()).toBe(String(1 + UPDATE_KEYS.length));
-      expect(cli('pinned', '--tag', 'v1.2.0').stdout.trim()).toBe(String(UPDATE_KEYS.length));
       expect(cli('pinned').status).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });

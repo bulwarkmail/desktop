@@ -23,6 +23,8 @@ import { checkManifest, readManifest, readSigningKey, RELEASE_MANIFEST_NAME, sig
 export type Say = (line: string) => void;
 
 export const PINS_PATH = 'src/main/update-pins.json';
+/** A release tag. */
+export const VERSION_TAG = /^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 
 /** Keys pinned in one place, and which place: a tag, this checkout, or a file given by hand. */
 export interface PinSet {
@@ -66,30 +68,68 @@ export function readPinsFile(file: string): PinSet {
  */
 export function previousTags(tags: readonly string[], tag: string): string[] {
   const version = tag.replace(/^v/, '');
-  const before = tags.filter((name) => /^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(name) && compareVersions(name, version) < 0);
+  const before = tags.filter((name) => VERSION_TAG.test(name) && compareVersions(name, version) < 0);
   const newest = (list: string[]) => list.reduce<string | null>((best, name) => (best === null || compareVersions(name, best) > 0 ? name : best), null);
   return [...new Set([newest(before.filter((name) => !isPrerelease(name))), newest(before)].filter((name): name is string => name !== null))];
 }
 
-/** `git` in the current folder: stdout, or null when it fails. */
-export type Git = (args: string[]) => string | null;
+/** A git command's outcome: whether it ran and exited 0, and what it printed. */
+export interface GitResult {
+  ok: boolean;
+  out: string;
+  err: string;
+}
+export type Git = (args: string[]) => GitResult;
 
-export const git: Git = (args) => {
-  try {
-    return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 4 * 1024 * 1024 });
-  } catch {
-    return null;
+/** `git` in `root`: the checkout the script comes from, never the folder it was started in. */
+export function gitIn(root: string): Git {
+  return (args) => {
+    try {
+      return { ok: true, out: execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }), err: '' };
+    } catch (error) {
+      const failed = error as { stderr?: unknown; message?: unknown };
+      return { ok: false, out: '', err: String(failed.stderr || failed.message || error).trim() };
+    }
+  };
+}
+
+const FETCH_ADVICE = 'Use a full clone with its tags: git fetch --unshallow --tags (or git fetch --tags), in CI actions/checkout with fetch-depth: 0';
+
+function ran(run: Git, args: string[], what: string): string {
+  const result = run(args);
+  if (!result.ok) throw new Error(`git could not ${what}: ${result.err || 'it failed'}. ${FETCH_ADVICE}`);
+  return result.out;
+}
+
+/**
+ * The release tags (`v<version>`) of the checkout, read only when that is certain to be all of
+ * them: a shallow clone, or one with no release tags at all, stops it, as does any git failure.
+ */
+export function releaseTags(run: Git): string[] {
+  if (ran(run, ['rev-parse', '--is-shallow-repository'], 'tell whether this clone is shallow').trim() !== 'false') {
+    throw new Error(`This clone is shallow, so the earlier releases' pins can't all be read. ${FETCH_ADVICE}`);
   }
-};
+  const tags = ran(run, ['tag', '--list', 'v*'], 'list the tags').split('\n').map((line) => line.trim()).filter((name) => VERSION_TAG.test(name));
+  if (tags.length === 0) throw new Error(`This clone has no release tags (v<version>), so what installs in the field pin can't be known. ${FETCH_ADVICE}`);
+  return tags;
+}
+
+/**
+ * One tag's pins. "Pins nothing" only from git's definite answer that the tag has no pins file;
+ * a pins file that is too large or doesn't read, and any git failure, stop it.
+ */
+export function pinsAt(run: Git, tag: string): PinSet {
+  const listed = ran(run, ['ls-tree', '--name-only', tag, '--', PINS_PATH], `read the tree of ${tag}`);
+  if (listed.trim() === '') return { source: `${tag} (no pins file: pins nothing)`, keys: [] };
+  const where = `${tag}:${PINS_PATH}`;
+  const size = Number(ran(run, ['cat-file', '-s', where], `read the size of ${where}`).trim());
+  if (!Number.isInteger(size) || size > MAX_PINS_FILE_BYTES) throw new Error(`${where} is larger than a pins file can be`);
+  return pinsFromText(ran(run, ['show', where], `read ${where}`), where);
+}
 
 /** The field's pins for the release `tag`, from the earlier tags' pins files. */
-export function fieldPins(tag: string, run: Git = git): PinSet[] {
-  const listed = run(['tag', '--list', 'v*']);
-  if (listed === null) throw new Error('git could not list the tags: run this in a clone with its tags (git fetch --tags)');
-  return previousTags(listed.split('\n').map((line) => line.trim()).filter(Boolean), tag).map((previous) => {
-    const text = run(['show', `${previous}:${PINS_PATH}`]);
-    return text === null ? { source: `${previous} (no pins file: pins nothing)`, keys: [] } : pinsFromText(text, `${previous}:${PINS_PATH}`);
-  });
+export function fieldPins(tag: string, run: Git): PinSet[] {
+  return previousTags(releaseTags(run), tag).map((previous) => pinsAt(run, previous));
 }
 
 function describe(set: PinSet): string {

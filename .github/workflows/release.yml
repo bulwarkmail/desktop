@@ -890,7 +890,8 @@ jobs:
               echo "From a checkout of the commit this release was built from ($SHA), with its tags and your own gh login:"
               echo
               echo '```sh'
-              echo "git fetch --tags && npm ci --ignore-scripts"
+              echo "git fetch --unshallow --tags || git fetch --tags"
+              echo "npm ci --ignore-scripts"
               echo "gh run download $GITHUB_RUN_ID -R $GH_REPO -n signed-manifests -D expected"
               echo "gh release download $tag -R $GH_REPO -p '*.yml' -D manifests"
               echo "BULWARK_UPDATE_SIGNING_KEY_FILE=<key file> node scripts/sign-update-manifests.mjs sign manifests --tag $tag --expect expected/manifests.sha256"

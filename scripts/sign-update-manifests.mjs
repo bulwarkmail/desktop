@@ -34,7 +34,8 @@
 //       and prints the entry to pin in src/main/update-pins.json. Refuses to overwrite a file.
 //
 // --pins <file> takes a pins file (the JSON of src/main/update-pins.json) in place of the earlier
-// tags' pins, for a clone without the tags. The tags' pins need `git fetch --tags`.
+// tags' pins. Without it, git reads the tags of the checkout this script is in (not of the folder
+// it is started from), and a shallow clone, one without release tags, or any git failure stops it.
 //
 // CI signs in the sign-manifests job of release.yml, checks before publishing in the release job,
 // and verifies the published release in the verify-signatures job. For an offline key, a person
@@ -91,7 +92,7 @@ function pinsFor(lib, args) {
   const tag = option(args, '--tag');
   if (!tag || !/^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(tag)) throw new Error('Give the release with --tag v<version>');
   const pinsFile = option(args, '--pins');
-  const field = pinsFile ? [lib.readPinsFile(pinsFile)] : lib.fieldPins(tag);
+  const field = pinsFile ? [lib.readPinsFile(pinsFile)] : lib.fieldPins(tag, lib.gitIn(ROOT));
   const checkout = { ...lib.readPinsFile(path.join(ROOT, lib.PINS_PATH)), source: 'this checkout' };
   return { tag, pins: { field, checkout } };
 }

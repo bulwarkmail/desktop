@@ -132,7 +132,7 @@ test('offline signing leaves a draft and says what to do; only the variable choo
   expect(offline).toContain('exit 0');
   // The run's hash list, where the maintainer gets it, and the steps that check the draft against it (review 3, L4).
   expect(offline).toContain('cat "$RUNNER_TEMP/signed/manifests.sha256"');
-  for (const line of ['git fetch --tags && npm ci --ignore-scripts', 'gh run download $GITHUB_RUN_ID -R $GH_REPO -n signed-manifests -D expected', '--tag $tag --expect expected/manifests.sha256']) {
+  for (const line of ['git fetch --unshallow --tags || git fetch --tags', 'npm ci --ignore-scripts', 'gh run download $GITHUB_RUN_ID -R $GH_REPO -n signed-manifests -D expected', '--tag $tag --expect expected/manifests.sha256']) {
     expect(offline).toContain(line);
   }
   expect(offline.indexOf('-n signed-manifests')).toBeLessThan(offline.indexOf('sign manifests'));

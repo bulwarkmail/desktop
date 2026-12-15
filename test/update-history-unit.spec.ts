@@ -1,0 +1,238 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { expect, test } from '@playwright/test';
+import { releaseTags, type Git } from '../scripts/update-manifests';
+import type { PinnedUpdateKey } from '../src/main/update-pins';
+import { newSigningKey, type SigningKeyFile } from '../src/main/update-signature';
+
+/**
+ * The signing script's real command line against a real git history: a repository made here
+ * (commits, tags, the pins file changing across them), with the script and the modules it
+ * bundles committed into it, run from another folder as CI would. These tests never read the
+ * tags of the clone that runs them.
+ */
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const SCRIPT_FILES = [
+  'scripts/sign-update-manifests.mjs',
+  'scripts/update-manifests.ts',
+  'src/main/update-signature.ts',
+  'src/main/update-pins.ts',
+  'src/main/update-rules.ts',
+  'src/main/pqc/bytes.ts',
+  'src/main/pqc/ids.ts',
+  'src/main/pqc/signature.ts',
+];
+const PINS = 'src/main/update-pins.json';
+const MANIFEST = path.join(ROOT, 'test', 'fixtures', 'update-signature', 'latest.yml');
+
+let work: string;
+let env: NodeJS.ProcessEnv;
+let keyA: SigningKeyFile;
+let keyB: SigningKeyFile;
+let A: PinnedUpdateKey;
+let B: PinnedUpdateKey;
+const links: string[] = [];
+
+test.beforeAll(async () => {
+  work = mkdtempSync(path.join(tmpdir(), 'bulwark-history-'));
+  // Identity and config through the environment only: nothing global is read or written.
+  writeFileSync(path.join(work, 'gitconfig'), '');
+  env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.invalid',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    GIT_CONFIG_GLOBAL: path.join(work, 'gitconfig'),
+    GIT_CONFIG_NOSYSTEM: '1',
+  };
+  delete env.BULWARK_UPDATE_SIGNING_KEY_FILE;
+  keyA = await newSigningKey();
+  keyB = await newSigningKey();
+  A = { name: 'key-a', alg: keyA.alg, publicKey: keyA.publicKey };
+  B = { name: 'key-b', alg: keyB.alg, publicKey: keyB.publicKey };
+  writeFileSync(path.join(work, 'a.json'), JSON.stringify(keyA));
+  writeFileSync(path.join(work, 'b.json'), JSON.stringify(keyB));
+});
+
+test.afterAll(() => {
+  // The node_modules links first, so removing the folders never reaches through them.
+  for (const link of links) if (existsSync(link)) unlinkSync(link);
+  rmSync(work, { recursive: true, force: true });
+});
+
+let count = 0;
+
+/** The script's files and a link to this checkout's node_modules, in `dir`. */
+function installScript(dir: string): void {
+  for (const file of SCRIPT_FILES) {
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    copyFileSync(path.join(ROOT, file), path.join(dir, file));
+  }
+  const link = path.join(dir, 'node_modules');
+  symlinkSync(path.join(ROOT, 'node_modules'), link, 'junction');
+  links.push(link);
+}
+
+type Pins = { mode?: string; keys: PinnedUpdateKey[]; [member: string]: unknown };
+
+class History {
+  readonly dir = path.join(work, `repo-${(count += 1)}`);
+
+  constructor(pins: Pins | null) {
+    mkdirSync(this.dir);
+    this.git('init', '-q');
+    installScript(this.dir);
+    writeFileSync(path.join(this.dir, '.gitignore'), 'node_modules/\n');
+    this.write(pins);
+    this.git('add', '-A');
+    this.git('commit', '-qm', 'start');
+  }
+
+  git(...args: string[]): string {
+    return execFileSync('git', args, { cwd: this.dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+
+  private write(pins: Pins | string | null): void {
+    const file = path.join(this.dir, PINS);
+    if (pins === null) {
+      if (existsSync(file)) rmSync(file);
+      return;
+    }
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, typeof pins === 'string' ? pins : JSON.stringify({ mode: 'check-when-present', ...pins }, null, 2));
+  }
+
+  /** Commits the pins file as given (null: no pins file) and tags the commit when a tag is given. */
+  release(pins: Pins | string | null, tag?: string): this {
+    this.write(pins);
+    this.git('add', '-A');
+    this.git('commit', '-q', '--allow-empty', '-m', tag ?? 'change');
+    if (tag) this.git('tag', tag);
+    return this;
+  }
+
+  /** Changes the pins file without committing: what the next release is made from. */
+  next(pins: Pins | string | null): this {
+    this.write(pins);
+    return this;
+  }
+
+  /** A clone of this history, with the script's node_modules link. */
+  clone(...options: string[]): string {
+    const target = path.join(work, `clone-${(count += 1)}`);
+    execFileSync('git', ['clone', '-q', ...options, `file://${this.dir.replace(/\\/g, '/')}`, target], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const link = path.join(target, 'node_modules');
+    symlinkSync(path.join(ROOT, 'node_modules'), link, 'junction');
+    links.push(link);
+    return target;
+  }
+}
+
+/** A folder with the release's manifests, as the signing job has them. */
+function manifests(): string {
+  const dir = path.join(work, `manifests-${(count += 1)}`);
+  mkdirSync(dir);
+  copyFileSync(MANIFEST, path.join(dir, 'latest.yml'));
+  return dir;
+}
+
+/** The script of the checkout `root`, started from a folder outside it. */
+function cli(root: string, args: string[], key?: 'a' | 'b') {
+  const outside = path.join(work, 'outside');
+  mkdirSync(outside, { recursive: true });
+  const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'sign-update-manifests.mjs'), ...args], {
+    cwd: outside,
+    encoding: 'utf8',
+    env: key ? { ...env, BULWARK_UPDATE_SIGNING_KEY_FILE: path.join(work, `${key}.json`) } : env,
+  });
+  return { status: result.status, out: `${result.stdout}${result.stderr}` };
+}
+
+test.describe('the field is read from the checkout\'s own history, and only from certain evidence (review 4, M1)', () => {
+  test('started from another folder, the script reads its own checkout\'s tags', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0');
+    // The folder it is started from is a repository too, with a tag of its own that pins nothing.
+    const outside = path.join(work, 'outside');
+    if (!existsSync(path.join(outside, '.git'))) {
+      mkdirSync(outside, { recursive: true });
+      execFileSync('git', ['init', '-q'], { cwd: outside, env });
+      execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'x'], { cwd: outside, env });
+      execFileSync('git', ['tag', 'v0.9.0'], { cwd: outside, env });
+    }
+    expect(cli(history.dir, ['pinned', '--tag', 'v1.1.0']).out.trim()).toBe('1');
+    const refused = cli(history.dir, ['sign', manifests(), '--tag', 'v1.1.0'], 'b');
+    expect(refused.status).toBe(1);
+    expect(refused.out).toContain('v1.0.0');
+    expect(cli(history.dir, ['sign', manifests(), '--tag', 'v1.1.0'], 'a').status).toBe(0);
+  });
+
+  test('a clone without tags stops sign, pinned and verify, and says how to get them', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0');
+    const clone = history.clone('--no-tags');
+    for (const args of [['pinned', '--tag', 'v1.1.0'], ['sign', manifests(), '--tag', 'v1.1.0'], ['verify', manifests(), '--tag', 'v1.1.0']]) {
+      const result = cli(clone, args, 'a');
+      expect(result.status, args[0]).toBe(1);
+      expect(result.out).toContain('no release tags');
+      expect(result.out).toContain('git fetch --tags');
+    }
+  });
+
+  test('a shallow clone stops them', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release({ keys: [A] }, 'v1.0.1');
+    const clone = history.clone('--depth', '1');
+    const result = cli(clone, ['pinned', '--tag', 'v1.1.0']);
+    expect(result.status).toBe(1);
+    expect(result.out).toContain('This clone is shallow');
+    expect(result.out).toContain('fetch-depth: 0');
+  });
+
+  test('a checkout git can\'t read stops them', () => {
+    const plain = path.join(work, `plain-${(count += 1)}`);
+    mkdirSync(plain);
+    installScript(plain);
+    writeFileSync(path.join(plain, PINS), JSON.stringify({ mode: 'check-when-present', keys: [] }));
+    const result = cli(plain, ['pinned', '--tag', 'v1.1.0']);
+    expect(result.status).toBe(1);
+    expect(result.out).toContain('git could not');
+  });
+
+  test('a tag whose pins file is broken or too large stops them, naming the tag', () => {
+    const broken = new History({ keys: [A] }).release('{"mode":"require","keys":[', 'v1.0.0');
+    let result = cli(broken.dir, ['pinned', '--tag', 'v1.1.0']);
+    expect(result.status).toBe(1);
+    expect(result.out).toContain(`v1.0.0:${PINS} is not strict JSON`);
+    const huge = new History({ keys: [A] }).release(JSON.stringify({ mode: 'require', keys: [A] }) + ' '.repeat(5 * 1024 * 1024), 'v1.0.0');
+    result = cli(huge.dir, ['pinned', '--tag', 'v1.1.0']);
+    expect(result.status).toBe(1);
+    expect(result.out).toContain(`v1.0.0:${PINS} is larger than a pins file can be`);
+  });
+
+  test('the first signed release: earlier tags have no pins file, so this checkout decides', () => {
+    const history = new History(null).release(null, 'v1.0.0').next({ keys: [A] });
+    expect(cli(history.dir, ['pinned', '--tag', 'v1.2.0']).out.trim()).toBe('1');
+    expect(cli(history.dir, ['sign', manifests(), '--tag', 'v1.2.0'], 'b').status).toBe(1);
+    const folder = manifests();
+    expect(cli(history.dir, ['sign', folder, '--tag', 'v1.2.0'], 'a').status).toBe(0);
+    expect(cli(history.dir, ['verify', folder, '--tag', 'v1.2.0']).status).toBe(0);
+    // The fixture manifest says 1.2.0: under another tag, verify refuses it.
+    expect(cli(history.dir, ['verify', folder, '--tag', 'v1.3.0']).status).toBe(1);
+  });
+
+  test('a git that fails or answers nothing never reads as "no tags" or "pins nothing"', () => {
+    const answers = (shallow: string, tags: { ok: boolean; out: string }): Git => (args) => {
+      if (args[0] === 'rev-parse') return { ok: true, out: shallow, err: '' };
+      if (args[0] === 'tag') return { ...tags, err: tags.ok ? '' : 'fatal: broken' };
+      return { ok: false, out: '', err: 'unexpected' };
+    };
+    expect(() => releaseTags(answers('false\n', { ok: false, out: '' }))).toThrow(/git could not list the tags: fatal: broken/);
+    expect(() => releaseTags(answers('false\n', { ok: true, out: '' }))).toThrow(/no release tags/);
+    expect(() => releaseTags(answers('false\n', { ok: true, out: 'nightly\n' }))).toThrow(/no release tags/);
+    expect(() => releaseTags(answers('true\n', { ok: true, out: 'v1.0.0\n' }))).toThrow(/shallow/);
+    expect(() => releaseTags(answers('', { ok: true, out: 'v1.0.0\n' }))).toThrow(/shallow/);
+    expect(releaseTags(answers('false\n', { ok: true, out: 'v1.0.0\nnightly\nv1.1.0-beta.1\n' }))).toEqual(['v1.0.0', 'v1.1.0-beta.1']);
+  });
+});
