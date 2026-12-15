@@ -27,7 +27,7 @@
  *
  * With a key pinned (update-keys.ts), every manifest electron-updater reads has to pass its
  * signature check first (update-signature.ts, loaded as update-check.cjs). A refused one fails
- * the check: nothing downloads, the menu says "Update refused…", and that explains why.
+ * the check: nothing downloads, the menu says "Update refusedâ€¦", and that explains why.
  *
  * What happens goes to <userData>/logs/updater.log, on every platform.
  */
