@@ -120,12 +120,24 @@ export function checkPins(pins: Pins): PinnedUpdateKey[] {
 
 /** What the field holds, said once: the releases that pin keys, and how many pin nothing. */
 function sayField(pins: Pins, say: Say): void {
-  const { supported, stranded } = supportedSets(pins);
+  const { supported } = supportedSets(pins);
   const nothing = pins.field.filter((set) => set.keys.length === 0).length;
   for (const set of supported) say(`pins: ${describe(set)}`);
-  if (stranded.length) say(`left behind by supportedFrom ${pins.checkout.supportedFrom}: ${stranded.map((set) => set.tag).join(', ')} (their installs install by hand, once)`);
   if (nothing) say(`${nothing} earlier release(s) pin nothing: their installs check nothing`);
   say(`pins: ${describe(pins.checkout)}`);
+}
+
+/**
+ * The releases before supportedFrom whose installs refuse what `key` signs: only those are left
+ * behind (a release before it that pins the key too still takes the release).
+ */
+export function leftBehind(pins: Pins, key: string): PinSet[] {
+  return supportedSets(pins).stranded.filter((set) => !set.keys.some((pinned) => pinned.publicKey === key));
+}
+
+function sayLeftBehind(pins: Pins, say: Say, key: string): void {
+  const left = leftBehind(pins, key);
+  if (left.length) say(`left behind by supportedFrom ${pins.checkout.supportedFrom}: ${left.map((set) => set.tag).join(', ')} (their installs install by hand, once)`);
 }
 
 /** Pins from text, with the reader the build and the app use (src/main/update-pins.ts). */
@@ -372,6 +384,7 @@ export async function signFolder(folder: string, keyText: string | null, pins: P
   }
   const manifests = manifestsIn(folder);
   const { secretKey, publicKey } = await readSigningKey(keyText);
+  sayLeftBehind(pins, say, publicKey);
   try {
     const missing = decidingSets(pins).filter((set) => !set.keys.some((key) => key.publicKey === publicKey));
     if (missing.length) {

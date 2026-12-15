@@ -593,3 +593,25 @@ test('a release tag on a blob stops them, and is never read as "pins nothing" (r
     expect(result.out).toContain("git could not read v1.0.5 as a release: it doesn't point at a commit or tree");
   }
 });
+
+test.describe('what the script says (review 5, nits)', () => {
+  test('left behind are only the releases that don\'t pin the signing key', () => {
+    const history = new History({ keys: [A] })
+      .release({ keys: [A] }, 'v1.0.0')
+      .release({ keys: [A, B] }, 'v1.1.0-beta.1')
+      .release({ keys: [A, B] }, 'v1.1.0')
+      .next({ keys: [A, B], supportedFrom: 'v1.1.0' });
+    const signed = sign(history.dir, 'v1.2.0', 'b');
+    expect(signed.status, signed.out).toBe(0);
+    expect(signed.out).toContain('left behind by supportedFrom v1.1.0: v1.0.0 (');
+    expect(signed.out).not.toContain('v1.1.0-beta.1 (their');
+  });
+
+  test('a supportedFrom past every pinning release says so, not "first signed"', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release(null, 'v1.1.0').next({ keys: [B], supportedFrom: 'v1.1.0' });
+    const result = cli(history.dir, ['check-pins']);
+    expect(result.status, result.out).toBe(0);
+    expect(result.out).toContain('supportedFrom v1.1.0 leaves behind every release that pins a key (v1.0.0)');
+    expect(result.out).not.toContain('first signed');
+  });
+});

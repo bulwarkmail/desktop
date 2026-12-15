@@ -134,9 +134,10 @@ try {
     const { field, tags } = pinsFile ? { field: [lib.readPinsFile(pinsFile)], tags: undefined } : lib.fieldFromGit(next, lib.gitIn(ROOT));
     const checkout = { ...lib.readPinsFile(path.join(ROOT, lib.PINS_PATH)), source: 'this checkout' };
     const shared = lib.checkPins({ field, checkout, tags });
-    say(shared.length
-      ? `The next release can be signed for the installs in the field with ${shared.map((key) => key.name).join(' or ')}.`
-      : 'No earlier release pins a key: the next release is the first signed one, and this checkout decides.');
+    const { stranded } = lib.supportedSets({ field, checkout, tags });
+    if (shared.length) say(`The next release can be signed for the installs in the field with ${shared.map((key) => key.name).join(' or ')}.`);
+    else if (stranded.length) say(`supportedFrom ${checkout.supportedFrom} leaves behind every release that pins a key (${stranded.map((set) => set.tag).join(', ')}): the next release is held to this checkout's pins alone.`);
+    else say('No earlier release pins a key: the next release is the first signed one, and this checkout decides.');
   } else if (command === 'collect') {
     const lib = await load();
     if (!args[2]) throw new Error('Usage: node scripts/sign-update-manifests.mjs collect <artifacts folder> <manifests folder>');
