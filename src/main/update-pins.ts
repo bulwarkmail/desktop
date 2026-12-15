@@ -23,7 +23,17 @@ export interface UpdatePins {
   mode: UpdateSignatureMode;
   /** At most two: the current key and, during a rotation, the next one. Empty: nothing is checked. */
   keys: readonly PinnedUpdateKey[];
+  /**
+   * The oldest release (its tag) whose installs a release made from this file still serves: the
+   * signing script holds the release to the pins of every release from there on, and installs on
+   * older releases are left behind (they refuse it and install by hand, once). Absent: every
+   * release since the first that pinned a key. Read by the signing script only; the app ignores it.
+   */
+  supportedFrom?: string;
 }
+
+/** A release tag. */
+export const VERSION_TAG = /^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 
 export const MAX_PINNED_KEYS = 2;
 /** A pins file is never larger than this: two keys of 2648 base64 characters and their ids. */
@@ -135,12 +145,15 @@ function exactly(value: unknown, required: string[], optional: string[], where: 
 }
 
 /**
- * Pins as data, strictly: exactly `mode` and `keys`, each key exactly `name`, `alg` and
+ * Pins as data, strictly: exactly `mode` and `keys` (and `supportedFrom`, if given), each key exactly `name`, `alg` and
  * `publicKey`, at most two keys with different names, every value of a bounded size. Throws,
  * saying where and why, for anything else.
  */
 export function parsePins(value: unknown, where: string): UpdatePins {
-  const pins = exactly(value, ['mode', 'keys'], [], where);
+  const pins = exactly(value, ['mode', 'keys'], ['supportedFrom'], where);
+  if (pins.supportedFrom !== undefined && (typeof pins.supportedFrom !== 'string' || !VERSION_TAG.test(pins.supportedFrom))) {
+    throw new Error(`${where}: supportedFrom must be a release tag (v<version>)`);
+  }
   if (pins.mode !== 'check-when-present' && pins.mode !== 'require') throw new Error(`${where}: mode is ${JSON.stringify(pins.mode)}, not "check-when-present" or "require"`);
   if (!Array.isArray(pins.keys)) throw new Error(`${where}: keys is not a list`);
   if (pins.keys.length > MAX_PINNED_KEYS) throw new Error(`${where}: ${pins.keys.length} keys, at most ${MAX_PINNED_KEYS}`);
@@ -152,7 +165,7 @@ export function parsePins(value: unknown, where: string): UpdatePins {
     return { name: key.name, alg: key.alg, publicKey: key.publicKey };
   });
   if (new Set(keys.map((key) => key.name)).size !== keys.length) throw new Error(`${where}: two keys have the same name`);
-  return { mode: pins.mode, keys };
+  return pins.supportedFrom === undefined ? { mode: pins.mode, keys } : { mode: pins.mode, keys, supportedFrom: pins.supportedFrom };
 }
 
 /** A pins file's text, read strictly and checked: what the build, the app and the script all use. */

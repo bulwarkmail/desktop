@@ -2,34 +2,40 @@
  * What scripts/sign-update-manifests.mjs does, as functions the tests can call with pins of
  * their own (test/update-signature-unit.spec.ts).
  *
- * Which pins decide. A release is installed by the copies in the field, so their pins decide
- * whether it is signed right: the pins of the newest stable release before it (what stable
- * installs run) and of the newest release of any kind before it (what beta installs run), read
- * from the tags as data (`git show <tag>:src/main/update-pins.json`), never by running their
- * code. A tag from before update-pins.json existed pins nothing. While no earlier release pins
- * anything (the first signed release), this checkout's pins decide. A rerun of a release finds
- * the same earlier tags: only tags before its own version count. This checkout's pins are
- * always reported too: they are what installs expect from the release after this one.
+ * Which pins decide. electron-updater always offers the newest release, so an install on any
+ * earlier release may update straight to this one: every release tag before this version counts,
+ * stable and prerelease alike (a beta install runs either kind and takes either; a stable install
+ * takes only stable releases, but a beta is taken by installs of both kinds). Each earlier release
+ * that pins a key must pin the signing key. The pins are read from the tags as data
+ * (`git show <tag>:src/main/update-pins.json`), never by running their code; a tag with no pins
+ * file pins nothing, and its installs check nothing. A tag counts whether or not its release was
+ * ever published: delete a tag whose run failed. The only way to leave installs behind is
+ * `supportedFrom` in this checkout's pins file: releases before it no longer count, and their
+ * installs install by hand, once. While no counted release pins anything (the first signed
+ * release), this checkout's pins decide. A rerun finds the same earlier tags: only tags before its
+ * own version count.
  */
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { MAX_PINS_FILE_BYTES, parsePinsText, type PinnedUpdateKey } from '../src/main/update-pins';
-import { compareVersions, isPrerelease } from '../src/main/update-rules';
+import { MAX_PINS_FILE_BYTES, parsePinsText, VERSION_TAG, type PinnedUpdateKey } from '../src/main/update-pins';
+import { compareVersions } from '../src/main/update-rules';
 import { checkManifest, readManifest, readSigningKey, RELEASE_MANIFEST_NAME, signManifest } from '../src/main/update-signature';
 
 export type Say = (line: string) => void;
 
 export const PINS_PATH = 'src/main/update-pins.json';
-/** A release tag. */
-export const VERSION_TAG = /^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 
 /** Keys pinned in one place, and which place: a tag, this checkout, or a file given by hand. */
 export interface PinSet {
   source: string;
   keys: readonly PinnedUpdateKey[];
+  /** The release tag these pins come from, if any. */
+  tag?: string;
+  /** This checkout's pins file's `supportedFrom`. */
+  supportedFrom?: string;
 }
 
 export interface Pins {
@@ -39,21 +45,48 @@ export interface Pins {
   checkout: PinSet;
 }
 
-/** The sets that decide: every field set that pins something, or, while none does, this checkout's. */
+/**
+ * The field's releases that pin a key, split by this checkout's `supportedFrom`: those this release
+ * serves, and those it leaves behind. A `supportedFrom` that names no earlier release tag stops it.
+ */
+export function supportedSets(pins: Pins): { supported: PinSet[]; stranded: PinSet[] } {
+  const from = pins.checkout.supportedFrom;
+  const pinning = pins.field.filter((set) => set.keys.length > 0);
+  if (!from) return { supported: pinning, stranded: [] };
+  const tagged = pins.field.filter((set) => set.tag);
+  if (tagged.length && !tagged.some((set) => set.tag === from)) throw new Error(`supportedFrom in ${pins.checkout.source} is ${from}, which is not a release tag before this one`);
+  return {
+    supported: pinning.filter((set) => !set.tag || compareVersions(set.tag, from) >= 0),
+    stranded: pinning.filter((set) => set.tag && compareVersions(set.tag, from) < 0),
+  };
+}
+
+/** The sets that decide: every supported release that pins a key, or, while none does, this checkout's. */
 export function decidingSets(pins: Pins): PinSet[] {
-  const field = pins.field.filter((set) => set.keys.length > 0);
-  if (field.length) return field;
+  const { supported } = supportedSets(pins);
+  if (supported.length) return supported;
   return pins.checkout.keys.length ? [pins.checkout] : [];
 }
 
-/** How many different keys anything here pins: the release workflow requires signatures above zero. */
+/** How many different keys the deciding releases and this checkout pin: the release workflow requires signatures above zero. */
 export function pinnedCount(pins: Pins): number {
-  return new Set([...pins.field, pins.checkout].flatMap((set) => set.keys.map((key) => key.publicKey))).size;
+  return new Set([...supportedSets(pins).supported, pins.checkout].flatMap((set) => set.keys.map((key) => key.publicKey))).size;
+}
+
+/** What the field holds, said once: the releases that pin keys, and how many pin nothing. */
+function sayField(pins: Pins, say: Say): void {
+  const { supported, stranded } = supportedSets(pins);
+  const nothing = pins.field.filter((set) => set.keys.length === 0).length;
+  for (const set of supported) say(`pins: ${describe(set)}`);
+  if (stranded.length) say(`left behind by supportedFrom ${pins.checkout.supportedFrom}: ${stranded.map((set) => set.tag).join(', ')} (their installs install by hand, once)`);
+  if (nothing) say(`${nothing} earlier release(s) pin nothing: their installs check nothing`);
+  say(`pins: ${describe(pins.checkout)}`);
 }
 
 /** Pins from text, with the reader the build and the app use (src/main/update-pins.ts). */
 export function pinsFromText(text: string, source: string): PinSet {
-  return { source, keys: parsePinsText(text, source).keys };
+  const pins = parsePinsText(text, source);
+  return pins.supportedFrom === undefined ? { source, keys: pins.keys } : { source, keys: pins.keys, supportedFrom: pins.supportedFrom };
 }
 
 /** A pins file given by hand: JSON only, read as data. */
@@ -62,15 +95,10 @@ export function readPinsFile(file: string): PinSet {
   return pinsFromText(readFileSync(file, 'utf8'), file);
 }
 
-/**
- * The tags whose installs take the release `tag`: the newest stable tag before it and the newest
- * tag of any kind before it (one tag when they are the same). Tags that aren't versions are left out.
- */
-export function previousTags(tags: readonly string[], tag: string): string[] {
+/** Every release tag before `tag`, stable and prerelease, oldest first. Tags that aren't versions are left out. */
+export function earlierTags(tags: readonly string[], tag: string): string[] {
   const version = tag.replace(/^v/, '');
-  const before = tags.filter((name) => VERSION_TAG.test(name) && compareVersions(name, version) < 0);
-  const newest = (list: string[]) => list.reduce<string | null>((best, name) => (best === null || compareVersions(name, best) > 0 ? name : best), null);
-  return [...new Set([newest(before.filter((name) => !isPrerelease(name))), newest(before)].filter((name): name is string => name !== null))];
+  return tags.filter((name) => VERSION_TAG.test(name) && compareVersions(name, version) < 0).sort(compareVersions);
 }
 
 /** A git command's outcome: whether it ran and exited 0, and what it printed. */
@@ -127,9 +155,9 @@ export function pinsAt(run: Git, tag: string): PinSet {
   return pinsFromText(ran(run, ['show', where], `read ${where}`), where);
 }
 
-/** The field's pins for the release `tag`, from the earlier tags' pins files. */
+/** The field's pins for the release `tag`: every earlier release tag's pins file. */
 export function fieldPins(tag: string, run: Git): PinSet[] {
-  return previousTags(releaseTags(run), tag).map((previous) => pinsAt(run, previous));
+  return earlierTags(releaseTags(run), tag).map((earlier) => ({ ...pinsAt(run, earlier), tag: earlier }));
 }
 
 function describe(set: PinSet): string {
@@ -217,7 +245,7 @@ export async function signFolder(folder: string, keyText: string | null, pins: P
     checkExpected(folder, options.expect);
     say('The manifests are the ones the release run recorded.');
   }
-  for (const set of [...pins.field, pins.checkout]) say(`pins: ${describe(set)}`);
+  sayField(pins, say);
   if (keyText === null) {
     if (pinnedCount(pins) > 0) throw new Error('No update signing key is configured, but keys are pinned: a release must be signed. Set BULWARK_UPDATE_SIGNING_KEY_FILE');
     say('No update signing key is configured (BULWARK_UPDATE_SIGNING_KEY_FILE is not set): the update manifests go out unsigned.');
@@ -226,8 +254,9 @@ export async function signFolder(folder: string, keyText: string | null, pins: P
   const manifests = manifestsIn(folder);
   const { secretKey, publicKey } = await readSigningKey(keyText);
   try {
-    for (const set of decidingSets(pins)) {
-      if (!set.keys.some((key) => key.publicKey === publicKey)) throw new Error(`The signing key is not pinned by ${describe(set)}: installs there would refuse what it signs`);
+    const missing = decidingSets(pins).filter((set) => !set.keys.some((key) => key.publicKey === publicKey));
+    if (missing.length) {
+      throw new Error(`The signing key is not pinned by ${missing.map(describe).join(', ')}: installs there would refuse what it signs and be left behind. Sign with a key every supported release pins, or leave those releases behind on purpose with supportedFrom in ${PINS_PATH}`);
     }
     if (pins.checkout.keys.length && !pins.checkout.keys.some((key) => key.publicKey === publicKey)) {
       say(`WARNING: ${describe(pins.checkout)} doesn't pin the signing key. Installs that update to this release then take only its own keys. That is right for the release that replaces a stolen key, and wrong otherwise.`);
@@ -257,7 +286,7 @@ export async function signFolder(folder: string, keyText: string | null, pins: P
 export async function verifyFolder(folder: string, pins: Pins, say: Say, options: { tag?: string } = {}): Promise<string[]> {
   const manifests = manifestsIn(folder);
   const deciding = decidingSets(pins);
-  for (const set of [...pins.field, pins.checkout]) say(`pins: ${describe(set)}${deciding.includes(set) ? ', deciding' : ''}`);
+  for (const set of [...pins.field.filter((each) => each.keys.length > 0), pins.checkout]) say(`pins: ${describe(set)}${deciding.includes(set) ? ', deciding' : ''}`);
   if (deciding.length === 0) {
     say(`No update key is pinned anywhere: ${manifests.length} manifest(s) not checked.`);
     return [];

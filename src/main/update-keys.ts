@@ -25,14 +25,15 @@
  *    From then on a bad signature is refused, and a missing one is logged and accepted.
  * 3. Require it: set `mode` to "require" in update-pins.json, in the same release as step 2 or
  *    the one after; both are safe. A manifest without a valid signature is refused, and nothing
- *    downloads. An install many versions behind updates to the newest release, which carries
- *    the pin and its signature. From step 2 on, the release workflow fails a release whose
+ *    downloads. An install many versions behind updates straight to the newest release, which
+ *    the signing script signs with a key every earlier release pins, unless `supportedFrom`
+ *    leaves that install behind. From step 2 on, the release workflow fails a release whose
  *    manifests aren't signed with a key the installs in the field pin.
  *
  * Rotation and a stolen key: a new key reaches installs only through an update signed with a
- * key they pin. The signing script signs with a key the installs in the field pin (the pins of
- * the releases before this one), whatever this checkout pins, so both work as the README's
- * "Update signatures" describes; test/update-signature-unit.spec.ts walks them.
+ * key they pin, and every earlier release counts (scripts/update-manifests.ts). Leaving older
+ * installs behind takes `supportedFrom` in update-pins.json. The README's "Update signatures"
+ * has both procedures; test/update-history-unit.spec.ts walks them against a git history.
  *
  * Never pin a test key: test/update-signature-unit.spec.ts fails on the fixtures' keys.
  */

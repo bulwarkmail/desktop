@@ -14,7 +14,7 @@ import { compositePublicKey, isAcceptableCompositePublicKey, signComposite, veri
 import { UPDATE_KEYS, UPDATE_PINS_PROBLEM, UPDATE_SIGNATURE_MODE, type PinnedUpdateKey } from '../src/main/update-keys';
 import { parsePins, parsePinsText, strictJson } from '../src/main/update-pins';
 import { acceptDownload, judgeFeedVersion, manifestRefused } from '../src/main/update-rules';
-import { checkExpected, collectManifests, pinsFromText, previousTags, signFolder, verifyFolder } from '../scripts/update-manifests';
+import { checkExpected, collectManifests, earlierTags, pinsFromText, signFolder, verifyFolder } from '../scripts/update-manifests';
 import {
   checkManifest,
   guardUpdateRequests,
@@ -840,34 +840,13 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
     }
   });
 
-  test('a rotation: pin the next key next to the current one, then sign with it, then drop the old one', async () => {
-    const dir = release(['latest.yml']);
-    try {
-      // v1.2.0 pins both, signed with the current key: installs on v1.1.0 (current only) take it.
-      expect(await signFolder(dir, JSON.stringify(signer), pins([set('v1.1.0', SIGNER)], [SIGNER, OTHER]), quiet)).toBe(1);
-      expect(await verifyFolder(dir, pins([set('v1.1.0', SIGNER)], [SIGNER, OTHER]), quiet, { tag: 'v1.2.0' })).toEqual([]);
-      // v1.3.0 signed with the next key: installs on v1.2.0 pin both, so they take it.
-      expect(await signFolder(dir, JSON.stringify(other), pins([set('v1.2.0', SIGNER, OTHER)], [SIGNER, OTHER]), quiet)).toBe(1);
-      // v1.4.0 pins only the next key and is signed with it.
-      expect(await signFolder(dir, JSON.stringify(other), pins([set('v1.3.0', SIGNER, OTHER)], [OTHER]), quiet)).toBe(1);
-      // Signing v1.3.0 with the next key before any release pinned it would have been refused.
-      await expect(signFolder(dir, JSON.stringify(other), pins([set('v1.1.0', SIGNER)], [SIGNER, OTHER]), quiet)).rejects.toThrow(/not pinned by v1.1.0/);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test('the field is the newest stable and the newest release before this one, by version', () => {
+  test('the field is every release before this one, stable and prerelease, by version (review 4, M2)', () => {
     const tags = ['v1.0.0', 'v1.1.0-beta.1', 'v1.1.0-beta.2', 'v1.1.0', 'v1.2.0-beta.1', 'v1.10.0-beta.1', 'v2.0.0', 'nightly', 'v1.1.0-rc.1'];
-    expect(previousTags(tags, 'v1.1.0')).toEqual(['v1.0.0', 'v1.1.0-rc.1']);
-    expect(previousTags(tags, 'v1.2.0-beta.2')).toEqual(['v1.1.0', 'v1.2.0-beta.1']);
-    expect(previousTags(tags, 'v1.2.0')).toEqual(['v1.1.0', 'v1.2.0-beta.1']);
-    expect(previousTags(tags, 'v1.10.0-beta.1')).toEqual(['v1.1.0', 'v1.2.0-beta.1']);
-    expect(previousTags(tags, 'v2.0.1')).toEqual(['v2.0.0']);
+    expect(earlierTags(tags, 'v1.1.0')).toEqual(['v1.0.0', 'v1.1.0-beta.1', 'v1.1.0-beta.2', 'v1.1.0-rc.1']);
+    expect(earlierTags(tags, 'v1.2.0')).toEqual(['v1.0.0', 'v1.1.0-beta.1', 'v1.1.0-beta.2', 'v1.1.0-rc.1', 'v1.1.0', 'v1.2.0-beta.1']);
     // A rerun: its own tag exists already and doesn't count.
-    expect(previousTags(tags, 'v2.0.0')).toEqual(['v1.1.0', 'v1.10.0-beta.1']);
-    // The first release of all.
-    expect(previousTags(tags, 'v0.9.0')).toEqual([]);
+    expect(earlierTags(tags, 'v2.0.0')).toEqual(['v1.0.0', 'v1.1.0-beta.1', 'v1.1.0-beta.2', 'v1.1.0-rc.1', 'v1.1.0', 'v1.2.0-beta.1', 'v1.10.0-beta.1']);
+    expect(earlierTags(tags, 'v0.9.0')).toEqual([]);
   });
 
   test('each build job may supply only its own manifests, and each name once (review 3, L2)', () => {
