@@ -220,6 +220,14 @@ test.describe('the steps that guard publishing, run with bash (review 3, L2)', (
       const result = assembled();
       expect(result.status, name).not.toBe(0);
     }
+    // A folder inside an artifact, even with a plain name.
+    rmSync(path.join(work, 'artifacts'), { recursive: true, force: true });
+    rmSync(path.join(work, 'release'), { recursive: true, force: true });
+    artifacts({ 'release-windows': { 'latest.yml': signed['latest.yml'] } });
+    mkdirSync(path.join(work, 'artifacts', 'release-windows', 'notes'));
+    const folder = assembled();
+    expect(folder.status).not.toBe(0);
+    expect(folder.out).toContain('is not a file with a plain name');
     rmSync(path.join(work, 'artifacts'), { recursive: true, force: true });
     rmSync(path.join(work, 'release'), { recursive: true, force: true });
     artifacts({ 'release-windows': { 'latest.yml': signed['latest.yml'], 'Bulwark-Setup-1.2.0-x64.exe': 'x' }, 'release-macos': { 'latest-mac.yml': signed['latest-mac.yml'] } });

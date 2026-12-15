@@ -14,7 +14,7 @@ import { compositePublicKey, isAcceptableCompositePublicKey, signComposite, veri
 import { UPDATE_KEYS, UPDATE_PINS_PROBLEM, UPDATE_SIGNATURE_MODE, type PinnedUpdateKey } from '../src/main/update-keys';
 import { parsePins, parsePinsText, strictJson } from '../src/main/update-pins';
 import { acceptDownload, judgeFeedVersion, manifestRefused } from '../src/main/update-rules';
-import { checkExpected, collectManifests, earlierTags, pinsFromText, signFolder, verifyFolder } from '../scripts/update-manifests';
+import { checkExpected, collectManifests, earlierTags, MANIFEST_SOURCES, pinsFromText, signFolder, verifyFolder } from '../scripts/update-manifests';
 import {
   checkManifest,
   guardUpdateRequests,
@@ -851,10 +851,13 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
       ] as const) {
         expect(() => collectManifests(layout(files), out(), () => {}), JSON.stringify(files)).toThrow(why);
       }
-      // A name from two jobs: none can, by the table, but a table that let it would still stop here.
-      const twice = layout({ 'manifests-windows': ['latest.yml'] });
-      mkdirSync(path.join(twice, 'manifests-macos'));
-      expect(() => collectManifests(twice, out(), () => {})).not.toThrow();
+      // No two jobs share a name: the table gives each its own suffix.
+      const names = Object.values(MANIFEST_SOURCES).flatMap((suffix) => ['latest', 'beta', 'rc', 'alpha'].map((channel) => `${channel}${suffix}.yml`));
+      expect(new Set(names).size).toBe(names.length);
+      // A folder with an allowed name is not a manifest.
+      const folder = layout({ 'manifests-windows': [] });
+      mkdirSync(path.join(folder, 'manifests-windows', 'latest.yml'));
+      expect(() => collectManifests(folder, out(), () => {})).toThrow(/may supply only .*, not latest.yml/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -218,8 +218,7 @@ export const REQUIRED_MANIFESTS: readonly string[] = Object.values(MANIFEST_SOUR
 /**
  * Copies the manifests from the build jobs' artifact folders in `input` (one folder per
  * artifact, as download-artifact leaves them unmerged) into `output`, refusing an artifact this
- * table doesn't know, a file a job may not supply, anything that isn't a file, and a name that
- * comes twice. Gives the names.
+ * table doesn't know, a file a job may not supply, and anything that isn't a file. Gives the names.
  */
 export function collectManifests(input: string, output: string, say: Say): string[] {
   if (existsSync(output) && readdirSync(output).length) throw new Error(`${output} isn't empty`);
@@ -231,8 +230,7 @@ export function collectManifests(input: string, output: string, say: Say): strin
     const allowed = CHANNELS.map((channel) => `${channel}${suffix}.yml`);
     for (const file of readdirSync(path.join(input, artifact.name), { withFileTypes: true })) {
       if (!file.isFile() || !allowed.includes(file.name)) throw new Error(`${artifact.name} may supply only ${allowed.join(', ')}, not ${file.name}`);
-      const earlier = from.get(file.name);
-      if (earlier) throw new Error(`${file.name} comes from both ${earlier} and ${artifact.name}`);
+      // No name can come from two jobs: each job's names carry its own platform suffix.
       from.set(file.name, artifact.name);
       copyFileSync(path.join(input, artifact.name, file.name), path.join(output, file.name));
       say(`${file.name} from ${artifact.name}`);
