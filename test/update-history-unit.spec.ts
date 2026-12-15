@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { releaseTags, REQUIRED_MANIFESTS, type Git } from '../scripts/update-manifests';
+import { gitEnvironment, releaseTags, REQUIRED_MANIFESTS, type Git } from '../scripts/update-manifests';
 import type { PinnedUpdateKey } from '../src/main/update-pins';
 import { newSigningKey, type SigningKeyFile } from '../src/main/update-signature';
 
@@ -41,7 +41,9 @@ test.beforeAll(async () => {
   // Identity and config through the environment only: nothing global is read or written.
   writeFileSync(path.join(work, 'gitconfig'), '');
   env = {
-    ...process.env,
+    // Nothing from a hook or a parent repository reaches the temporary ones.
+    ...gitEnvironment(),
+    GIT_CEILING_DIRECTORIES: work,
     GIT_AUTHOR_NAME: 'test',
     GIT_AUTHOR_EMAIL: 'test@example.invalid',
     GIT_COMMITTER_NAME: 'test',
@@ -200,6 +202,32 @@ test.describe('the field is read from the checkout\'s own history, and only from
     expect(result.status).toBe(1);
     expect(result.out).toContain('This clone is shallow');
     expect(result.out).toContain('fetch-depth: 0');
+  });
+
+  test('git\'s environment can\'t point the script at another repository (review 5, L3)', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').next({ keys: [A, B] });
+    const other = new History({ keys: [] }).release(null, 'v1.0.0');
+    // As from a hook: GIT_DIR names another repository, whose only tag pins nothing.
+    const outside = path.join(work, 'outside');
+    mkdirSync(outside, { recursive: true });
+    const result = spawnSync(process.execPath, [path.join(history.dir, 'scripts', 'sign-update-manifests.mjs'), 'sign', manifests(), '--tag', 'v1.1.0'], {
+      cwd: outside,
+      encoding: 'utf8',
+      env: { ...env, GIT_DIR: path.join(other.dir, '.git'), GIT_WORK_TREE: other.dir, GIT_INDEX_FILE: path.join(other.dir, '.git', 'index'), BULWARK_UPDATE_SIGNING_KEY_FILE: path.join(work, 'b.json') },
+    });
+    expect(result.status).toBe(1);
+    expect(`${result.stdout}${result.stderr}`).toContain('not pinned by v1.0.0');
+    expect(gitEnvironment({ GIT_DIR: 'x', GIT_CONFIG_KEY_0: 'a', GIT_CONFIG_VALUE_0: 'b', GIT_CONFIG_COUNT: '1', PATH: 'p' })).toEqual({ PATH: 'p', GIT_NO_REPLACE_OBJECTS: '1' });
+  });
+
+  test('a replace ref can\'t put another pins file in place of a tag\'s', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').next({ keys: [A, B] });
+    const blob = history.git('rev-parse', `v1.0.0:${PINS}`).trim();
+    const fake = path.join(work, `fake-${(count += 1)}.json`);
+    writeFileSync(fake, JSON.stringify({ mode: 'check-when-present', keys: [B] }));
+    const replacement = history.git('hash-object', '-w', fake).trim();
+    history.git('replace', blob, replacement);
+    expect(sign(history.dir, 'v1.1.0', 'b').out).toContain('not pinned by v1.0.0');
   });
 
   test('a checkout git can\'t read stops them', () => {

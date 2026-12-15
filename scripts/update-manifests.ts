@@ -141,14 +141,35 @@ export interface GitResult {
   ok: boolean;
   out: string;
   err: string;
+  /** What it printed, as bytes: `cat-file --batch` counts in bytes. */
+  raw?: Buffer;
 }
-export type Git = (args: string[]) => GitResult;
+export type Git = (args: string[], input?: string) => GitResult;
 
-/** `git` in `root`: the checkout the script comes from, never the folder it was started in. */
+/**
+ * Git variables that would point git at another repository, other objects or other config than
+ * the checkout's own: a hook exports GIT_DIR and, in a worktree, GIT_WORK_TREE and GIT_INDEX_FILE.
+ */
+export const GIT_ENV_SCRUBBED = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'];
+
+/** The environment git runs in here: the variables above removed, and no replace objects. */
+export function gitEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = { ...base };
+  for (const name of Object.keys(env)) {
+    if (GIT_ENV_SCRUBBED.includes(name) || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name)) delete env[name];
+  }
+  // refs/replace/* could put another blob in place of a tag's pins file.
+  env.GIT_NO_REPLACE_OBJECTS = '1';
+  return env;
+}
+
+/** `git` in `root`: the checkout the script comes from, never the folder it was started in, nor another one git's environment names. */
 export function gitIn(root: string): Git {
-  return (args) => {
+  const env = gitEnvironment();
+  return (args, input) => {
     try {
-      return { ok: true, out: execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }), err: '' };
+      const raw = execFileSync('git', args, { cwd: root, env, input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+      return { ok: true, out: raw.toString('utf8'), err: '', raw };
     } catch (error) {
       const failed = error as { stderr?: unknown; message?: unknown };
       return { ok: false, out: '', err: String(failed.stderr || failed.message || error).trim() };
@@ -158,8 +179,8 @@ export function gitIn(root: string): Git {
 
 const FETCH_ADVICE = 'Use a full clone with its tags: git fetch --unshallow --tags (or git fetch --tags), in CI actions/checkout with fetch-depth: 0';
 
-function ran(run: Git, args: string[], what: string): string {
-  const result = run(args);
+function ran(run: Git, args: string[], what: string, input?: string): string {
+  const result = run(args, input);
   if (!result.ok) throw new Error(`git could not ${what}: ${result.err || 'it failed'}. ${FETCH_ADVICE}`);
   return result.out;
 }
@@ -177,23 +198,64 @@ export function releaseTags(run: Git): string[] {
   return tags;
 }
 
+/** One `cat-file --batch-check` line per input: object id, type and size, or null where git says "missing". */
+function batchCheck(run: Git, inputs: string[], what: string): ({ oid: string; type: string; size: number } | null)[] {
+  const lines = ran(run, ['cat-file', '--batch-check'], what, `${inputs.join('\n')}\n`).split('\n').filter((line) => line !== '');
+  if (lines.length !== inputs.length) throw new Error(`git could not ${what}: it answered ${lines.length} lines for ${inputs.length} questions`);
+  return lines.map((line, index) => {
+    if (line === `${inputs[index]} missing`) return null;
+    const match = /^([0-9a-f]{40,64}) (\w+) (\d+)$/.exec(line);
+    if (!match) throw new Error(`git could not ${what}: ${line}`);
+    return { oid: match[1], type: match[2], size: Number(match[3]) };
+  });
+}
+
 /**
- * One tag's pins. "Pins nothing" only from git's definite answer that the tag has no pins file;
- * a pins file that is too large or doesn't read, and any git failure, stop it.
+ * The pins of each tag, read with three git commands whatever the number of tags. "Pins nothing"
+ * only from git's definite answer that a tag's tree has no pins file; a tag that isn't on a tree
+ * (one on a blob, say), a pins path that isn't a file, a pins file that is too large or doesn't
+ * read, and any git failure, stop it.
  */
-export function pinsAt(run: Git, tag: string): PinSet {
-  const listed = ran(run, ['ls-tree', '--name-only', tag, '--', PINS_PATH], `read the tree of ${tag}`);
-  if (listed.trim() === '') return { source: `${tag} (no pins file: pins nothing)`, keys: [] };
-  const where = `${tag}:${PINS_PATH}`;
-  const size = Number(ran(run, ['cat-file', '-s', where], `read the size of ${where}`).trim());
-  if (!Number.isInteger(size) || size > MAX_PINS_FILE_BYTES) throw new Error(`${where} is larger than a pins file can be`);
-  return pinsFromText(ran(run, ['show', where], `read ${where}`), where);
+export function pinsAtTags(run: Git, tags: readonly string[]): PinSet[] {
+  if (tags.length === 0) return [];
+  const trees = batchCheck(run, tags.map((tag) => `${tag}^{tree}`), 'read the trees of the release tags');
+  trees.forEach((tree, index) => {
+    if (!tree || tree.type !== 'tree') throw new Error(`git could not read ${tags[index]} as a release: it doesn't point at a commit or tree. Delete the tag if it isn't a release. ${FETCH_ADVICE}`);
+  });
+  const files = batchCheck(run, tags.map((tag) => `${tag}:${PINS_PATH}`), 'look up the pins files of the release tags');
+  const wanted = files.map((file, index) => {
+    const where = `${tags[index]}:${PINS_PATH}`;
+    if (!file) return null;
+    if (file.type !== 'blob') throw new Error(`${where} is not a file`);
+    if (file.size > MAX_PINS_FILE_BYTES) throw new Error(`${where} is larger than a pins file can be`);
+    return file.oid;
+  });
+  const oids = [...new Set(wanted.filter((oid): oid is string => oid !== null))];
+  const texts = new Map<string, string>();
+  if (oids.length) {
+    const result = run(['cat-file', '--batch'], `${oids.join('\n')}\n`);
+    if (!result.ok || !result.raw) throw new Error(`git could not read the pins files: ${result.err || 'it failed'}. ${FETCH_ADVICE}`);
+    let at = 0;
+    for (const oid of oids) {
+      const end = result.raw.indexOf(0x0a, at);
+      const header = /^([0-9a-f]{40,64}) blob (\d+)$/.exec(result.raw.subarray(at, end).toString('utf8'));
+      if (end < 0 || !header || header[1] !== oid) throw new Error('git could not read the pins files: an unexpected answer');
+      const size = Number(header[2]);
+      texts.set(oid, result.raw.subarray(end + 1, end + 1 + size).toString('utf8'));
+      at = end + 1 + size + 1;
+    }
+  }
+  return tags.map((tag, index) => {
+    const oid = wanted[index];
+    if (oid === null) return { source: `${tag} (no pins file: pins nothing)`, keys: [], tag };
+    return { ...pinsFromText(texts.get(oid)!, `${tag}:${PINS_PATH}`), tag };
+  });
 }
 
 /** The field's pins for the release `tag`: every earlier release tag's pins file; with no tag, every release tag's (for the next release). */
 export function fieldPins(tag: string | null, run: Git): PinSet[] {
   const tags = releaseTags(run);
-  return (tag === null ? [...tags].sort(compareVersions) : earlierTags(tags, tag)).map((earlier) => ({ ...pinsAt(run, earlier), tag: earlier }));
+  return pinsAtTags(run, tag === null ? [...tags].sort(compareVersions) : earlierTags(tags, tag));
 }
 
 function describe(set: PinSet): string {
