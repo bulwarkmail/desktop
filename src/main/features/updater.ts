@@ -73,7 +73,7 @@ import type { Feature, FeatureContext } from './index';
 import { policies } from './policies';
 import { isInstalledBuild } from '../installed';
 import { showMessageBox } from '../message-box';
-import { UPDATE_KEYS, UPDATE_SIGNATURE_MODE } from '../update-keys';
+import { UPDATE_KEYS, UPDATE_PINS_PROBLEM, UPDATE_SIGNATURE_MODE } from '../update-keys';
 
 declare const __BULWARK_UPDATER_TEST__: boolean;
 
@@ -538,6 +538,12 @@ class Updater {
     // One's waiting on disk, and looking again would take "Restart to Update" away for a moment.
     if (this.status === 'ready') return this.state();
     this.lastCheckAt = Date.now();
+    // Pins this build can't read: never "nothing pinned", and the app still runs.
+    if (UPDATE_PINS_PROBLEM) {
+      updaterLog('error', `Update refused: this build's update keys can't be read (${UPDATE_PINS_PROBLEM}). Nothing was downloaded; this version keeps running.`);
+      this.setStatus('error', undefined, undefined, 'update-refused');
+      return this.state();
+    }
     let updater: AppUpdater;
     try {
       updater = this.load();

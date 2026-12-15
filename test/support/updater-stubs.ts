@@ -9,6 +9,8 @@ export interface UpdaterHarness {
   userData: string;
   keys: { name: string; alg: string; publicKey: string }[];
   mode: 'check-when-present' | 'require';
+  /** update-keys.ts's UPDATE_PINS_PROBLEM: why this build's pins can't be read. */
+  pinsProblem?: string | null;
   appEvents: Record<string, (() => void)[]>;
   powerEvents: Record<string, (() => void)[]>;
   boxes: { message?: string; detail?: string }[];
@@ -68,3 +70,4 @@ export const showMessageBox = async (...args: unknown[]) => {
 // ../update-keys, read when the bundle is imported
 export const UPDATE_KEYS = h().keys;
 export const UPDATE_SIGNATURE_MODE = h().mode;
+export const UPDATE_PINS_PROBLEM = h().pinsProblem ?? null;

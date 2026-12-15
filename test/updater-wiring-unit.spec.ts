@@ -117,6 +117,7 @@ async function releaseFiles(name: string, text: string, sig: Sig): Promise<Recor
 interface StartOptions {
   sig: Sig;
   pinned?: boolean;
+  pinsProblem?: string;
   dir?: string;
   /** Runs as if on this system: process.platform and TEST_UPDATER_ARCH. */
   platform?: NodeJS.Platform;
@@ -150,6 +151,7 @@ async function start(options: StartOptions): Promise<Run> {
     userData,
     keys: options.pinned === false ? [] : [{ name: 'wiring', alg: key.alg, publicKey: key.publicKey }],
     mode: 'require',
+    pinsProblem: options.pinsProblem ?? null,
     appEvents: {},
     powerEvents: {},
     boxes: [],
@@ -379,6 +381,17 @@ test.describe('the guard is in place before any request, or nothing is checked (
     expect(state).toMatchObject({ status: 'error', problem: 'update-refused' });
     // The wiring isn't tried again: the same problem, every check.
     expect(run.log().match(/The updater could not be set up: wiring broke here/g)).toHaveLength(2);
+    expect(run.lib.checks).toBe(0);
+    expect(run.lib.made).toEqual([]);
+  });
+});
+
+test.describe('pins this build cannot read (review 4, L1)', () => {
+  test('refuse every update and say so, and the app runs on', async () => {
+    const run = await start({ sig: 'good', pinned: false, pinsProblem: 'src/main/update-pins.json is not strict JSON' });
+    const state = (await run.handlers[CHANNEL.updatesCheck]()) as UpdateState;
+    expect(state).toMatchObject({ status: 'error', problem: 'update-refused' });
+    expect(run.log()).toContain("Update refused: this build's update keys can't be read (src/main/update-pins.json is not strict JSON)");
     expect(run.lib.checks).toBe(0);
     expect(run.lib.made).toEqual([]);
   });

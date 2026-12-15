@@ -1,8 +1,9 @@
 /**
  * The keys update manifests are signed with, and how strictly the app holds updates to them.
- * They are data, in update-pins.json next to this file: the app takes them in at build time, and
- * scripts/sign-update-manifests.mjs reads that file, and the same file of earlier releases
- * (`git show <tag>:src/main/update-pins.json`), as data with parsePins below, never as code.
+ * They are data, in update-pins.json next to this file: build.mjs checks it and puts its text into
+ * the app, and scripts/sign-update-manifests.mjs reads that file, and the same file of earlier
+ * releases (`git show <tag>:src/main/update-pins.json`), with the same reader (update-pins.ts),
+ * never as code.
  * No crypto here: updater.ts reads this at start, and loads the verifier (update-check.cjs, from
  * update-signature.ts) only when a key is pinned.
  *
@@ -36,66 +37,32 @@
  * Never pin a test key: test/update-signature-unit.spec.ts fails on the fixtures' keys.
  */
 
-import pinsFile from './update-pins.json' with { type: 'json' };
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { parsePinsText, type PinnedUpdateKey, type UpdatePins, type UpdateSignatureMode } from './update-pins';
 
-/** 'check-when-present': a missing `.sig` is logged and accepted, a bad one refused. 'require': both refused. */
-export type UpdateSignatureMode = 'check-when-present' | 'require';
+export type { PinnedUpdateKey, UpdatePins, UpdateSignatureMode } from './update-pins';
 
-export interface PinnedUpdateKey {
-  /** The key's id: says which key verified, in updater.log and the script's output. */
-  name: string;
-  /** The algorithm id. Only `mldsa65-ed25519` verifies; a key with any other id never does. */
-  alg: string;
-  /** The composite public key (1984 bytes), canonical base64, as keygen prints it. */
-  publicKey: string;
+/** update-pins.json's text, put in by build.mjs, which checks it and fails the build if it is broken. */
+declare const __BULWARK_UPDATE_PINS__: string | undefined;
+
+/** The file itself where the source runs without a build (the unit specs). */
+function shippedText(): string {
+  if (typeof __BULWARK_UPDATE_PINS__ === 'string') return __BULWARK_UPDATE_PINS__;
+  return readFileSync(fileURLToPath(new URL('./update-pins.json', import.meta.url)), 'utf8');
 }
 
-export interface UpdatePins {
-  mode: UpdateSignatureMode;
-  /** At most two: the current key and, during a rotation, the next one. Empty: nothing is checked. */
-  keys: readonly PinnedUpdateKey[];
+let shipped: UpdatePins = { mode: 'require', keys: [] };
+let problem: string | null = null;
+try {
+  shipped = parsePinsText(shippedText(), 'src/main/update-pins.json');
+} catch (error) {
+  // The build refuses such a file. Should one reach the app anyway, updates are refused and say
+  // why (updater.ts), and the app still starts: never "nothing pinned", never a crash.
+  problem = error instanceof Error ? error.message : String(error);
 }
 
-export const MAX_PINNED_KEYS = 2;
-/** A pins file is never larger than this: two keys of 2648 base64 characters and their ids. */
-export const MAX_PINS_FILE_BYTES = 16 * 1024;
-const KEY_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const ALG_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
-const MAX_PUBLIC_KEY_CHARS = 4096;
-
-function exactly(value: unknown, members: string[], where: string): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${where} is not a JSON object`);
-  const record = value as Record<string, unknown>;
-  const unknown = Object.keys(record).filter((member) => !members.includes(member));
-  if (unknown.length) throw new Error(`${where} has members it may not have: ${unknown.join(', ')}`);
-  const missing = members.filter((member) => !(member in record));
-  if (missing.length) throw new Error(`${where} lacks ${missing.join(', ')}`);
-  return record;
-}
-
-/**
- * Pins as data, strictly: exactly `mode` and `keys`, each key exactly `name`, `alg` and
- * `publicKey`, at most two keys with different names, every value of a bounded size. Throws,
- * saying where and why, for anything else. The key itself is checked when it is used.
- */
-export function parsePins(value: unknown, where: string): UpdatePins {
-  const pins = exactly(value, ['mode', 'keys'], where);
-  if (pins.mode !== 'check-when-present' && pins.mode !== 'require') throw new Error(`${where}: mode is ${JSON.stringify(pins.mode)}, not "check-when-present" or "require"`);
-  if (!Array.isArray(pins.keys)) throw new Error(`${where}: keys is not a list`);
-  if (pins.keys.length > MAX_PINNED_KEYS) throw new Error(`${where}: ${pins.keys.length} keys, at most ${MAX_PINNED_KEYS}`);
-  const keys = pins.keys.map((entry, index) => {
-    const key = exactly(entry, ['name', 'alg', 'publicKey'], `${where}: keys[${index}]`);
-    if (typeof key.name !== 'string' || !KEY_NAME.test(key.name)) throw new Error(`${where}: keys[${index}].name must be 1 to 64 letters, digits, dots, dashes or underscores`);
-    if (typeof key.alg !== 'string' || !ALG_ID.test(key.alg)) throw new Error(`${where}: keys[${index}].alg is not an algorithm id`);
-    if (typeof key.publicKey !== 'string' || key.publicKey.length > MAX_PUBLIC_KEY_CHARS || !BASE64.test(key.publicKey)) throw new Error(`${where}: keys[${index}].publicKey is not base64 of a bounded size`);
-    return { name: key.name, alg: key.alg, publicKey: key.publicKey };
-  });
-  if (new Set(keys.map((key) => key.name)).size !== keys.length) throw new Error(`${where}: two keys have the same name`);
-  return { mode: pins.mode, keys };
-}
-
-const shipped = parsePins(pinsFile, 'src/main/update-pins.json');
-
+/** Why this build's pins can't be read; null when they can. */
+export const UPDATE_PINS_PROBLEM: string | null = problem;
 export const UPDATE_SIGNATURE_MODE: UpdateSignatureMode = shipped.mode;
 export const UPDATE_KEYS: readonly PinnedUpdateKey[] = shipped.keys;

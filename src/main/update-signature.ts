@@ -22,7 +22,7 @@ import { EventEmitter } from 'node:events';
 import { fromBase64, toBase64, concatBytes, utf8 } from './pqc/bytes';
 import { ALG_MLDSA65_ED25519, SIGNATURE_CONTEXTS } from './pqc/ids';
 import { compositePublicKey, isAcceptableCompositePublicKey, signComposite, verifyComposite } from './pqc/signature';
-import type { PinnedUpdateKey, UpdateSignatureMode } from './update-keys';
+import type { PinnedUpdateKey, UpdateSignatureMode } from './update-pins';
 import { MANIFEST_REFUSED } from './update-rules';
 
 export const MANIFEST_SIGNATURE_VERSION = 1;

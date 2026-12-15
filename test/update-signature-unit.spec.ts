@@ -11,7 +11,8 @@ import { expect, test } from '@playwright/test';
 import { fromBase64, toBase64 } from '../src/main/pqc/bytes';
 import { SIGNATURE_CONTEXTS, type SignatureContext } from '../src/main/pqc/ids';
 import { compositePublicKey, isAcceptableCompositePublicKey, signComposite, verifyComposite } from '../src/main/pqc/signature';
-import { parsePins, UPDATE_KEYS, UPDATE_SIGNATURE_MODE, type PinnedUpdateKey } from '../src/main/update-keys';
+import { UPDATE_KEYS, UPDATE_PINS_PROBLEM, UPDATE_SIGNATURE_MODE, type PinnedUpdateKey } from '../src/main/update-keys';
+import { parsePins, parsePinsText, strictJson } from '../src/main/update-pins';
 import { acceptDownload, judgeFeedVersion, manifestRefused } from '../src/main/update-rules';
 import { checkExpected, collectManifests, fieldPins, PINS_PATH, pinsFromText, previousTags, signFolder, verifyFolder, type Git } from '../scripts/update-manifests';
 import {
@@ -970,6 +971,24 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
     }
   });
 
+  test('one strict reader: no byte order mark, no member twice, the shipped file reads (review 4, L1)', () => {
+    expect(UPDATE_PINS_PROBLEM).toBeNull();
+    const text = JSON.stringify({ mode: 'require', keys: [SIGNER] });
+    expect(parsePinsText(text, 'x')).toEqual({ mode: 'require', keys: [SIGNER] });
+    expect(strictJson('{"a":[1,2.5e3,"x\\"y",true,null,{}],"b":{"c":-0}}')).toEqual(JSON.parse('{"a":[1,2.5e3,"x\\"y",true,null,{}],"b":{"c":-0}}'));
+    expect(() => parsePinsText(`\ufeff${text}`, 'x')).toThrow(/byte order mark/);
+    expect(() => parsePinsText('{"mode":"require","mode":"check-when-present","keys":[]}', 'x')).toThrow(/the member "mode" twice/);
+    expect(() => parsePinsText(`{"mode":"require","keys":[{"name":"a","name":"b","alg":"${SIGNER.alg}","publicKey":"${SIGNER.publicKey}"}]}`, 'x')).toThrow(/the member "name" twice/);
+    expect(() => parsePinsText('{"mode":"require","keys":[],"__proto__":{}}', 'x')).toThrow(/members it may not have: __proto__/);
+    expect(() => parsePinsText('{"mode":"require","keys":[]} x', 'x')).toThrow(/more after the value/);
+    expect(() => parsePinsText('{"mode":"require","keys":[],}', 'x')).toThrow(/not strict JSON/);
+    // The build checks the file with this reader before it puts it in, and fails on a refusal.
+    const build = readFileSync(path.join(ROOT, 'build.mjs'), 'utf8').replace(/\r\n/g, '\n');
+    expect(build).toContain("reader.parsePinsText(pinsText, 'src/main/update-pins.json');");
+    expect(build).toContain('__BULWARK_UPDATE_PINS__: JSON.stringify(pinsText)');
+    expect(build).toMatch(/catch \(error\) \{\n\s+console\.error\(`The update keys can't be built in: \$\{error\.message\}`\);\n\s+process\.exit\(1\);/);
+  });
+
   test('a pins file is parsed strictly, as data', () => {
     const good = { mode: 'require', keys: [SIGNER] };
     expect(parsePins(good, 'x')).toEqual(good);
@@ -988,7 +1007,7 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
       expect(() => parsePins(bad, 'x'), JSON.stringify(bad).slice(0, 60)).toThrow(why);
     }
     expect(() => pinsFromText(' '.repeat(17 * 1024) + '{}', 'big')).toThrow(/larger than/);
-    expect(() => pinsFromText('export const UPDATE_KEYS = []', 'code')).toThrow(/not JSON/);
+    expect(() => pinsFromText('export const UPDATE_KEYS = []', 'code')).toThrow(/not strict JSON/);
   });
 
   test('the command line reads --pins as JSON only and never runs it', () => {
@@ -1001,7 +1020,7 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
       const cli = (...args: string[]) => spawnSync(process.execPath, [script, ...args], { cwd: ROOT, encoding: 'utf8' });
       let result = cli('verify', dir, '--tag', 'v1.2.0', '--pins', code);
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain('is not JSON');
+      expect(result.stderr).toContain('is not strict JSON');
       expect(existsSync(marker)).toBe(false);
       // A JSON pins file decides in place of the tags, and says so.
       const json = path.join(dir, 'pins.json');

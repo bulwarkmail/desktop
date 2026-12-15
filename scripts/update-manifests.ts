@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { MAX_PINS_FILE_BYTES, parsePins, type PinnedUpdateKey } from '../src/main/update-keys';
+import { MAX_PINS_FILE_BYTES, parsePinsText, type PinnedUpdateKey } from '../src/main/update-pins';
 import { compareVersions, isPrerelease } from '../src/main/update-rules';
 import { checkManifest, readManifest, readSigningKey, RELEASE_MANIFEST_NAME, signManifest } from '../src/main/update-signature';
 
@@ -49,16 +49,9 @@ export function pinnedCount(pins: Pins): number {
   return new Set([...pins.field, pins.checkout].flatMap((set) => set.keys.map((key) => key.publicKey))).size;
 }
 
-/** Pins from text, strictly, size first. */
+/** Pins from text, with the reader the build and the app use (src/main/update-pins.ts). */
 export function pinsFromText(text: string, source: string): PinSet {
-  if (Buffer.byteLength(text) > MAX_PINS_FILE_BYTES) throw new Error(`${source} is larger than a pins file can be`);
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw new Error(`${source} is not JSON`);
-  }
-  return { source, keys: parsePins(value, source).keys };
+  return { source, keys: parsePinsText(text, source).keys };
 }
 
 /** A pins file given by hand: JSON only, read as data. */

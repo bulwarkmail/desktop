@@ -16,6 +16,20 @@ cpSync(APP_ICON_SOURCE, `dist/${TASK_ICON_FOLDER}/${APP_ICON_FILE}`);
 
 const common = { bundle: true, platform: 'node', target: 'node22', sourcemap: false, logLevel: 'warning' };
 
+// The update keys (src/main/update-pins.json), checked with the reader the app and the signing
+// script use. A file it refuses fails the build; one it takes goes into the app as text.
+const pinsText = readFileSync('src/main/update-pins.json', 'utf8');
+{
+  const checked = await build({ ...common, entryPoints: ['src/main/update-pins.ts'], format: 'esm', write: false });
+  const reader = await import(`data:text/javascript;base64,${Buffer.from(checked.outputFiles[0].text).toString('base64')}`);
+  try {
+    reader.parsePinsText(pinsText, 'src/main/update-pins.json');
+  } catch (error) {
+    console.error(`The update keys can't be built in: ${error.message}`);
+    process.exit(1);
+  }
+}
+
 // BULWARK_UPDATER_TEST_BUILD=1 keeps the updater's test switches. In any other build the
 // constant is false and the code behind it is gone (test/updater-rules.spec.ts checks).
 const updaterTest = process.env.BULWARK_UPDATER_TEST_BUILD === '1';
@@ -34,7 +48,7 @@ await build({
   format: 'esm',
   // A native module, loaded at run time from node_modules.
   external: ['electron', '@vscode/policy-watcher'],
-  define: { __BULWARK_ADDON_PINS__: JSON.stringify(addonPins(process.cwd())), __BULWARK_TEST_BUILD__: String(testBuild), __BULWARK_TEST_PROFILE__: JSON.stringify(bakedProfile), __BULWARK_UPDATER_TEST__: String(updaterTest) },
+  define: { __BULWARK_UPDATE_PINS__: JSON.stringify(pinsText), __BULWARK_ADDON_PINS__: JSON.stringify(addonPins(process.cwd())), __BULWARK_TEST_BUILD__: String(testBuild), __BULWARK_TEST_PROFILE__: JSON.stringify(bakedProfile), __BULWARK_UPDATER_TEST__: String(updaterTest) },
   // Takes out what's behind the false above, and the functions only it used.
   minifySyntax: true,
 });
