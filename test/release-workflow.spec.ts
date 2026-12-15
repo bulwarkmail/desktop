@@ -307,15 +307,25 @@ test.describe('the steps that guard publishing, run with bash (review 3, L2)', (
     mkdirSync(bin);
     const calls = path.join(work, 'gh-calls');
     // gh: the repository's tags for `api`, and every other call written down.
-    writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nif [ "$1" = api ]; then printf '%s\\n' $TAGS; exit 0; fi\necho "$*" >> "${calls.replace(/\\/g, '/')}"\n`, { mode: 0o755 });
+    writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nif [ "$1" = api ]; then [ -n "$API_FAILS" ] && exit 1; printf '%s\\n' $TAGS; exit 0; fi\necho "$*" >> "${calls.replace(/\\/g, '/')}"\n`, { mode: 0o755 });
     mkdirSync(path.join(work, 'release'));
     writeFileSync(path.join(work, 'notes.md'), 'notes');
-    const publish = (version: string, tags: string) => {
+    const run = (version: string, tags: string, extra: Record<string, string> = {}) => {
       writeFileSync(calls, '');
-      const result = runStep('Publish', work, work, { VERSION: version, TAGS: tags, SHA: 'abc', GH_REPO: 'o/r', SIGNING_MODE: '', GITHUB_STEP_SUMMARY: path.join(work, 'summary'), PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+      return runStep('Publish', work, work, { VERSION: version, TAGS: tags, SHA: 'abc', GH_REPO: 'o/r', SIGNING_MODE: '', GITHUB_STEP_SUMMARY: path.join(work, 'summary'), GITHUB_OUTPUT: path.join(work, 'output'), PATH: `${bin}${path.delimiter}${process.env.PATH}`, ...extra });
+    };
+    const publish = (version: string, tags: string) => {
+      const result = run(version, tags);
       expect(result.status, result.out).toBe(0);
       return readFileSync(calls, 'utf8').split('\n').find((line) => line.startsWith('release create')) ?? '';
     };
+    // No stable tag above it, or no tags at all: Latest, quietly.
+    expect(publish('1.0.0', '')).not.toContain('--latest=false');
+    expect(publish('1.0.0', 'nightly v1.0.0-beta.3')).not.toContain('--latest=false');
+    // A failed tags lookup fails the step and creates nothing, never a Latest hotfix (review 6, L2).
+    const failed = run('1.2.1', 'v1.3.0', { API_FAILS: '1' });
+    expect(failed.status).not.toBe(0);
+    expect(readFileSync(calls, 'utf8')).toBe('');
     expect(publish('1.2.1', 'v1.3.0 v1.2.0 v1.3.0-beta.2')).toContain('--latest=false');
     expect(publish('1.3.1', 'v1.3.0 v1.2.0 v1.4.0-beta.1')).not.toContain('--latest=false');
     expect(publish('1.10.0', 'v1.9.0 v1.2.0')).not.toContain('--latest=false');
