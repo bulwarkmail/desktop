@@ -292,11 +292,29 @@ class Updater {
   private loadVerifier(): typeof import('../update-signature') | null {
     if (UPDATE_KEYS.length === 0) return null;
     try {
-      return createRequire(import.meta.url)('./update-check.cjs') as typeof import('../update-signature');
+      const verifier = createRequire(import.meta.url)('./update-check.cjs') as typeof import('../update-signature');
+      this.verifierProblem = null;
+      return verifier;
     } catch (error) {
       this.verifierProblem = error instanceof Error ? error.message : String(error);
       return null;
     }
+  }
+
+  /** The guard on electron-updater's executor (update-signature.ts guardUpdateRequests). */
+  private installGuard(autoUpdater: AppUpdater, verifier: typeof import('../update-signature')): void {
+    const executor = (autoUpdater as unknown as { httpExecutor: unknown }).httpExecutor;
+    this.guard = verifier.guardUpdateRequests(executor as import('../update-signature').UpdateExecutor, {
+      mode: UPDATE_SIGNATURE_MODE,
+      keys: UPDATE_KEYS,
+      log: (level, message) => updaterLog(level, message),
+      owner: OWNER,
+      repo: REPO,
+      platform: process.platform,
+      arch: process.env.TEST_UPDATER_ARCH || process.arch,
+      currentVersion: app.getVersion(),
+      origin: __BULWARK_UPDATER_TEST__ && this.testFeed ? new URL(this.testFeed).origin : undefined,
+    });
   }
 
   /** electron-updater only when it's first needed, so it costs a start nothing. Wired once. */
@@ -324,19 +342,7 @@ class Updater {
     // First: only what the signature check can name gets through, before electron-updater reads
     // anything. If anything after this line throws, the guard is in place; if this does, check()
     // refuses (a key is pinned and there is no guard). Nothing at all without a pinned key.
-    if (verifier) {
-      this.guard = verifier.guardUpdateRequests(executor as unknown as import('../update-signature').UpdateExecutor, {
-        mode: UPDATE_SIGNATURE_MODE,
-        keys: UPDATE_KEYS,
-        log: (level, message) => updaterLog(level, message),
-        owner: OWNER,
-        repo: REPO,
-        platform: process.platform,
-        arch: process.env.TEST_UPDATER_ARCH || process.arch,
-        currentVersion: app.getVersion(),
-        origin: testOrigin,
-      });
-    }
+    if (verifier) this.installGuard(autoUpdater, verifier);
     autoUpdater.logger = logger;
     autoUpdater.autoDownload = false;
     // Only true once a right version is on disk: see `onDownloaded`.
@@ -552,6 +558,11 @@ class Updater {
       updaterLog('error', `The updater could not be set up: ${error instanceof Error ? error.message : String(error)}`);
       this.setStatus('error', undefined, undefined, UPDATE_KEYS.length > 0 ? 'update-refused' : undefined);
       return this.state();
+    }
+    // A check that failed to load is tried again at each check; this one stays refused if it fails.
+    if (UPDATE_KEYS.length > 0 && !this.guard) {
+      const verifier = this.loadVerifier();
+      if (verifier) this.installGuard(updater, verifier);
     }
     if (this.verifierProblem) {
       updaterLog('error', `Update refused: the signature check could not be loaded (${this.verifierProblem}). Nothing was downloaded; this version keeps running.`);

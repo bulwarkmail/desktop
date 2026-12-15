@@ -308,6 +308,25 @@ test.describe('a signature check that does not load (M3)', () => {
     expect(run.lib.made).toEqual([]);
   });
 
+  test('is loaded again at the next check: this check stays refused, the next one is guarded (review 4, nit)', async () => {
+    // A package of its own, without update-check.cjs at first.
+    const dir = path.join(work, `late-${Date.now()}`);
+    mkdirSync(dir);
+    for (const file of ['updater.mjs', 'updater-lib.cjs']) copyFileSync(path.join(withoutCheck, file), path.join(dir, file));
+    const run = await start({ sig: 'bad', dir });
+    await run.handlers[CHANNEL.updatesCheck]();
+    expect(last(run)).toMatchObject({ status: 'error', problem: 'update-refused' });
+    expect(run.lib.checks).toBe(0);
+    copyFileSync(path.join(withCheck, 'update-check.cjs'), path.join(dir, 'update-check.cjs'));
+    // Now the guard is there: the bad signature is what refuses this check, after the .sig is read.
+    await run.handlers[CHANNEL.updatesCheck]();
+    expect(last(run)).toMatchObject({ status: 'error', problem: 'update-refused' });
+    expect(run.lib.checks).toBe(1);
+    expect(run.lib.made.map((made) => made.path.slice(made.path.lastIndexOf('/') + 1))).toEqual([run.lib.manifestName, `${run.lib.manifestName}.sig`]);
+    await run.serve('good');
+    expect(((await run.handlers[CHANNEL.updatesCheck]()) as UpdateState).status).toBe('available');
+  });
+
   test('later checks wire electron-updater only once, with the check missing or not', async () => {
     for (const dir of [withoutCheck, withCheck]) {
       const run = await start({ sig: 'bad', dir });
