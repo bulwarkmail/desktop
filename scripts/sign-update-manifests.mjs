@@ -32,6 +32,15 @@
 //       keep one of them (or name it in `replaces`, the stolen-key step). The Check workflow runs
 //       it on every pull request; it needs the full history and the tags, like sign and verify.
 //
+//   node scripts/sign-update-manifests.mjs pins-fingerprint
+//       Prints the fingerprint of this checkout's pins (pinsFingerprint in scripts/update-manifests.ts):
+//       what a repository admin sets as UPDATE_PINS_SHA256 after checking a pins change.
+//
+//   node scripts/sign-update-manifests.mjs gate
+//       Compares that fingerprint with BULWARK_UPDATE_PINS_SHA256 (the environment's
+//       UPDATE_PINS_SHA256, in CI) and fails unless they match. With nothing pinned and no value
+//       set, it passes. The release workflow runs it before signing, for betas and stable alike.
+//
 //   node scripts/sign-update-manifests.mjs collect <artifacts folder> <manifests folder>
 //       Copies the build jobs' manifests into one folder for signing. Each job may supply only
 //       the manifests of its own platform and architecture (MANIFEST_SOURCES in
@@ -123,9 +132,16 @@ async function keygen(file) {
 try {
   const args = process.argv.slice(2);
   // `<folder>` alone is `sign <folder>`.
-  const [command, argument] = ['sign', 'verify', 'pinned', 'keygen', 'collect', 'check-pins'].includes(args[0]) ? args : ['sign', ...args];
+  const [command, argument] = ['sign', 'verify', 'pinned', 'keygen', 'collect', 'check-pins', 'pins-fingerprint', 'gate'].includes(args[0]) ? args : ['sign', ...args];
   const say = (line) => console.log(line);
-  if (command === 'check-pins') {
+  const ownPins = (lib) => ({ ...lib.readPinsFile(path.join(ROOT, lib.PINS_PATH)), source: 'this checkout' });
+  if (command === 'pins-fingerprint') {
+    const lib = await load();
+    say(lib.pinsFingerprint(ownPins(lib)));
+  } else if (command === 'gate') {
+    const lib = await load();
+    lib.checkGate(ownPins(lib), (process.env.BULWARK_UPDATE_PINS_SHA256 ?? '').trim(), say);
+  } else if (command === 'check-pins') {
     const lib = await load();
     const pinsFile = option(args, '--pins');
     // The next release is the version in package.json (a beta of it sorts below it): only tags
@@ -135,6 +151,13 @@ try {
     const checkout = { ...lib.readPinsFile(path.join(ROOT, lib.PINS_PATH)), source: 'this checkout' };
     const shared = lib.checkPins({ field, checkout, tags });
     const { stranded } = lib.supportedSets({ field, checkout, tags });
+    // What the admin's value must become when this change is merged.
+    const fingerprint = lib.pinsFingerprint(checkout);
+    say(`Pins fingerprint: ${fingerprint}`);
+    const newest = [...field].reverse().find((set) => set.tag);
+    if (!pinsFile && newest && lib.pinsFingerprint(newest) !== fingerprint) {
+      say(`The pins change against ${newest.tag}. After merging, a repository admin sets UPDATE_PINS_SHA256 in the beta and release environments to ${fingerprint}; until then nothing is signed.`);
+    }
     if (shared.length) say(`The next release can be signed for the installs in the field with ${shared.map((key) => key.name).join(' or ')}.`);
     else if (stranded.length) say(`supportedFrom ${checkout.supportedFrom} leaves behind every release that pins a key (${stranded.map((set) => set.tag).join(', ')}): the next release is held to this checkout's pins alone.`);
     else say('No earlier release pins a key: the next release is the first signed one, and this checkout decides.');

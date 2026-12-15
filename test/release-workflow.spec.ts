@@ -362,3 +362,17 @@ test('every multi-line shell step of the signing, release and verify jobs runs w
     }
   }
 });
+
+// A merged pins change signs nothing until a repository admin sets the new fingerprint in the
+// environment (review 5, M1 b): before the signing step, in the job that betas run too.
+test('the signing job compares the pins with the fingerprint the environment holds, before it signs', () => {
+  const sign = job('sign-manifests');
+  const gate = step('Compare the pins with the environment\'s fingerprint');
+  expect(gate).toContain('BULWARK_UPDATE_PINS_SHA256: ${{ vars.UPDATE_PINS_SHA256 }}');
+  expect(gate).toContain('node scripts/sign-update-manifests.mjs gate');
+  expect(sign.indexOf("- name: Compare the pins with the environment's fingerprint")).toBeGreaterThan(-1);
+  expect(sign.indexOf("- name: Compare the pins with the environment's fingerprint")).toBeLessThan(sign.indexOf('- name: Sign the update manifests'));
+  // The same job, in the beta and the release environment alike: there is no path around it.
+  expect(sign).toContain("environment: ${{ contains(needs.prepare.outputs.version, '-') && 'beta' || 'release' }}");
+  expect(gate).not.toMatch(/\bif:/);
+});

@@ -122,6 +122,17 @@ What the signatures don't stop, in either mode:
 
 **A pins change is checked, not warned about.** Every pull request runs `node scripts/sign-update-manifests.mjs check-pins` (the Check workflow, with the full history and tags). It fails when no key is pinned by every supported release, and when the tree pins none of the keys they all pin: after such a release, no key could sign for its installs and the older ones together. `sign` and `verify` run the same check. A paste error that still parses, or someone else's key in a pull request, fails there. The one legitimate change that pins none of the field's keys is the stolen-key step below, and it says so in data (`replaces`), which review sees.
 
+**Changing the keys takes two people's steps.** `check-pins` runs the pull request's own copy of the script, so it catches mistakes, not intent; and betas are signed on every push to `main` with nobody looking. So the keys and the mode the app acts on are also held to a value outside the repository: `sign-manifests` computes the fingerprint of the checkout's pins (`node scripts/sign-update-manifests.mjs pins-fingerprint`: SHA-256 over the mode and the sorted `alg publicKey` lines; names, `supportedFrom` and `replaces` don't count) and compares it with the variable `UPDATE_PINS_SHA256` of the environment the job runs in, `beta` or `release`. A mismatch, or a missing value while a key is pinned or the mode is "require", signs nothing and fails the run, for betas too. With nothing pinned and no value set, it passes as before.
+
+1. A maintainer merges the pins change. Its pull request's `check-pins` prints the new fingerprint ("After merging, a repository admin sets UPDATE_PINS_SHA256 … to …"). Until step 2, every release run stops before signing.
+2. A repository admin checks the merged pins (the keys are the ones meant, `replaces` and `supportedFrom` are intended), runs `pins-fingerprint` on that commit, and sets `UPDATE_PINS_SHA256` to that value in both the `beta` and the `release` environment (Settings > Environments > the environment > Environment variables).
+
+The value is an environment variable, not a repository variable: both can be changed only by an admin, not by a collaborator with write access, but an environment variable reaches only the jobs that run in that environment, under its protection, next to the signing key it guards. For it to hold, the owner sets up:
+
+- both environments limited to `main` and `v*` tags (Deployment branches and tags), so no other branch's workflow gets the variable or the key;
+- a branch ruleset on `main` that requires a pull request with review from code owners, and a CODEOWNERS file naming the owner for `.github/workflows/`, `scripts/sign-update-manifests.mjs`, `scripts/update-manifests.ts`, `src/main/update-pins.ts` and `src/main/update-pins.json`. A pull request that edits `release.yml` to drop the gate is the remaining way around it; required code-owner review is what stops it, since a beta would run the changed workflow with the key unreviewed;
+- required reviewers on `release` (already needed for stable releases).
+
 | Action | Pins it uses |
 | --- | --- |
 | The app, at each check | its own build's `update-pins.json` |

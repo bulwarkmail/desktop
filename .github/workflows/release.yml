@@ -616,6 +616,18 @@ jobs:
       - name: Collect the manifests
         run: node scripts/sign-update-manifests.mjs collect manifests-in manifests
 
+      # The gate outside the repository: this commit's pins (keys and mode) must have the
+      # fingerprint a repository admin set as UPDATE_PINS_SHA256 in this environment. A merged
+      # pins change therefore signs nothing, betas included, until the admin agrees. With nothing
+      # pinned and no value set it passes. See "Changing the keys" in the README.
+      - name: Compare the pins with the environment's fingerprint
+        shell: bash
+        env:
+          BULWARK_UPDATE_PINS_SHA256: ${{ vars.UPDATE_PINS_SHA256 }}
+        run: |
+          set -euo pipefail
+          node scripts/sign-update-manifests.mjs gate
+
       # The key goes to a file only the script reads, and is gone before the step ends. With the
       # repository variable UPDATE_SIGNING set to "offline", nothing is signed here: the release
       # job leaves the release a draft for the maintainer to sign. Any other value is a mistake.

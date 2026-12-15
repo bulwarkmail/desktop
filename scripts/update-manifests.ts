@@ -20,7 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { MAX_PINS_FILE_BYTES, parsePinsText, VERSION_TAG, type PinnedUpdateKey } from '../src/main/update-pins';
+import { MAX_PINS_FILE_BYTES, parsePinsText, VERSION_TAG, type PinnedUpdateKey, type UpdateSignatureMode } from '../src/main/update-pins';
 import { compareVersions, isPrerelease } from '../src/main/update-rules';
 import { checkManifest, readManifest, readSigningKey, RELEASE_MANIFEST_NAME, signManifest } from '../src/main/update-signature';
 
@@ -38,6 +38,8 @@ export interface PinSet {
   supportedFrom?: string;
   /** This checkout's pins file's `replaces`. */
   replaces?: readonly string[];
+  /** The pins file's `mode`. */
+  mode?: UpdateSignatureMode;
 }
 
 export interface Pins {
@@ -118,6 +120,42 @@ export function checkPins(pins: Pins): PinnedUpdateKey[] {
   return shared;
 }
 
+/**
+ * The pins' fingerprint, for the gate outside the repository: the SHA-256, in hex, of
+ *
+ *   "bulwark-update-pins-v1\n" + "mode <mode>\n" + one "<alg> <publicKey>\n" line per key, sorted
+ *
+ * Only what the app acts on counts: the mode and the keys. Names, order, `supportedFrom` and
+ * `replaces` don't change it.
+ */
+export function pinsFingerprint(pins: { mode?: UpdateSignatureMode; keys: readonly PinnedUpdateKey[] }): string {
+  const lines = pins.keys.map((key) => `${key.alg} ${key.publicKey}\n`).sort();
+  return createHash('sha256').update(`bulwark-update-pins-v1\nmode ${pins.mode ?? 'check-when-present'}\n${lines.join('')}`).digest('hex');
+}
+
+/**
+ * The gate: the checkout's pins must have the fingerprint a repository admin set in the release
+ * environment (UPDATE_PINS_SHA256), so that a merged change of keys or mode signs nothing until
+ * the admin agrees. With nothing pinned (no key, "check-when-present") and no value set, there is
+ * nothing to compare. Throws, saying what to set, otherwise.
+ */
+export function checkGate(checkout: PinSet, expected: string, say: Say): void {
+  const actual = pinsFingerprint(checkout);
+  const unpinned = checkout.keys.length === 0 && (checkout.mode ?? 'check-when-present') === 'check-when-present';
+  if (!expected) {
+    if (unpinned) {
+      say('Nothing is pinned and UPDATE_PINS_SHA256 is not set: nothing to compare.');
+      return;
+    }
+    throw new Error(`${checkout.source} pins keys or requires signatures, but UPDATE_PINS_SHA256 is not set in this environment, so nothing is signed. A repository admin who has checked the pins sets it to ${actual}`);
+  }
+  if (!/^[0-9a-f]{64}$/.test(expected)) throw new Error('UPDATE_PINS_SHA256 is not a SHA-256 in hex: nothing is signed');
+  if (expected !== actual) {
+    throw new Error(`${checkout.source}'s pins have the fingerprint ${actual}, but UPDATE_PINS_SHA256 is ${expected}: the pins changed without a repository admin's agreement, so nothing is signed. If the change is right, the admin sets UPDATE_PINS_SHA256 to ${actual}`);
+  }
+  say(`The pins have the fingerprint the environment expects (${actual}).`);
+}
+
 /** What the field holds, said once: the releases that pin keys, and how many pin nothing. */
 function sayField(pins: Pins, say: Say): void {
   const { supported } = supportedSets(pins);
@@ -143,7 +181,7 @@ function sayLeftBehind(pins: Pins, say: Say, key: string): void {
 /** Pins from text, with the reader the build and the app use (src/main/update-pins.ts). */
 export function pinsFromText(text: string, source: string): PinSet {
   const pins = parsePinsText(text, source);
-  return { source, keys: pins.keys, ...(pins.supportedFrom === undefined ? {} : { supportedFrom: pins.supportedFrom }), ...(pins.replaces ? { replaces: pins.replaces } : {}) };
+  return { source, keys: pins.keys, mode: pins.mode, ...(pins.supportedFrom === undefined ? {} : { supportedFrom: pins.supportedFrom }), ...(pins.replaces ? { replaces: pins.replaces } : {}) };
 }
 
 /** A pins file given by hand: JSON only, read as data. */

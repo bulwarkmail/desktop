@@ -615,3 +615,58 @@ test.describe('what the script says (review 5, nits)', () => {
     expect(result.out).not.toContain('first signed');
   });
 });
+
+test.describe('the gate outside the repository (review 5, M1 b)', () => {
+  const gate = (root: string, expected?: string) =>
+    spawnSync(process.execPath, [path.join(root, 'scripts', 'sign-update-manifests.mjs'), 'gate'], { cwd: work, encoding: 'utf8', env: expected === undefined ? env : { ...env, BULWARK_UPDATE_PINS_SHA256: expected } });
+  const fingerprint = (root: string) => cli(root, ['pins-fingerprint']).out.trim();
+
+  test('nothing pinned and no value: passes, as today; a key or "require" without a value: fails', () => {
+    const history = new History({ keys: [] }).release({ keys: [] }, 'v1.0.0');
+    expect(gate(history.dir).status).toBe(0);
+    history.next({ keys: [A] });
+    let result = gate(history.dir);
+    expect(result.status).toBe(1);
+    expect(`${result.stdout}${result.stderr}`).toContain(`UPDATE_PINS_SHA256 is not set in this environment, so nothing is signed. A repository admin who has checked the pins sets it to ${fingerprint(history.dir)}`);
+    history.next({ keys: [], mode: 'require' });
+    expect(gate(history.dir).status).toBe(1);
+  });
+
+  test('the admin\'s value lets exactly those pins through; any change of keys or mode is stopped', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0');
+    const agreed = fingerprint(history.dir);
+    expect(gate(history.dir, agreed).status).toBe(0);
+    for (const changed of [{ keys: [B] }, { keys: [A, B] }, { keys: [A], mode: 'require' }, { keys: [B], replaces: ['key-a'] }]) {
+      history.next(changed);
+      const result = gate(history.dir, agreed);
+      expect(result.status, JSON.stringify(changed)).toBe(1);
+      expect(`${result.stdout}${result.stderr}`).toContain('the pins changed without a repository admin\'s agreement, so nothing is signed');
+    }
+    // A value that isn't a fingerprint at all.
+    history.next({ keys: [A] });
+    expect(gate(history.dir, 'yes').status).toBe(1);
+  });
+
+  test('the fingerprint is the keys and the mode only: names, order, supportedFrom and replaces don\'t change it', () => {
+    const history = new History({ keys: [A, B] }).release({ keys: [A, B] }, 'v1.0.0');
+    const base = fingerprint(history.dir);
+    expect(base).toMatch(/^[0-9a-f]{64}$/);
+    history.next({ keys: [B, A] });
+    expect(fingerprint(history.dir)).toBe(base);
+    history.next({ keys: [{ ...A, name: 'renamed' }, B], supportedFrom: 'v1.0.0' });
+    expect(fingerprint(history.dir)).toBe(base);
+    history.next({ keys: [A, B], mode: 'require' });
+    expect(fingerprint(history.dir)).not.toBe(base);
+  });
+
+  test('check-pins prints the fingerprint, and says when the pins change what the admin must set', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0');
+    let result = cli(history.dir, ['check-pins']);
+    expect(result.out).toContain(`Pins fingerprint: ${fingerprint(history.dir)}`);
+    expect(result.out).not.toContain('The pins change');
+    history.next({ keys: [A, B] });
+    result = cli(history.dir, ['check-pins']);
+    expect(result.status, result.out).toBe(0);
+    expect(result.out).toContain(`The pins change against v1.0.0. After merging, a repository admin sets UPDATE_PINS_SHA256 in the beta and release environments to ${fingerprint(history.dir)}`);
+  });
+});
