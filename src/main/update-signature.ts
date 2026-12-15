@@ -378,7 +378,7 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
    * only where this check may: anywhere else, it is aborted and fails with the refusal.
    */
   const guardFollowRedirect = (request: unknown): unknown => {
-    const target = request as { prependListener?: EventEmitter['prependListener']; followRedirect?: () => void; abort?: () => void; emit?: EventEmitter['emit'] };
+    const target = request as { prependListener?: EventEmitter['prependListener']; followRedirect?: () => void; abort?: () => void; emit?: EventEmitter['emit']; listenerCount?: EventEmitter['listenerCount'] };
     if (typeof target?.followRedirect !== 'function' || typeof target.prependListener !== 'function') return request;
     let next: string | null = null;
     target.prependListener('redirect', (...args: unknown[]) => {
@@ -394,8 +394,13 @@ export function guardUpdateRequests(executor: UpdateExecutor, settings: UpdateGu
       }
       if (url && known(url)) return follow();
       const error = refusalOf(`a redirect to ${next ?? 'nowhere'} is not one the updater follows`, true);
+      // Not followed: the request ends here, so nothing of it keeps running (Electron would also
+      // cancel a manual redirect nobody follows, but only on its own schedule).
       target.abort?.();
-      setImmediate(() => target.emit?.('error', error));
+      setImmediate(() => {
+        // With nobody listening, an `error` event would throw: the refusal is logged already.
+        if ((target.listenerCount?.('error') ?? 0) > 0) target.emit?.('error', error);
+      });
     };
     return request;
   };

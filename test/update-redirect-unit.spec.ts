@@ -45,6 +45,8 @@ let key: Awaited<ReturnType<typeof newSigningKey>>;
 /** Where the installer's first hop goes, per test. */
 let firstHop = `https://${ASSETS}/asset/1`;
 const hits: string[] = [];
+/** Requests the code under test aborted, by place. */
+const aborted: string[] = [];
 
 test.beforeAll(async () => {
   key = await newSigningKey();
@@ -114,7 +116,10 @@ function executor(): UpdateExecutor & Record<string, unknown> {
     };
     request.on('response', (response) => answered(response, String(options.hostname)));
     // ElectronHttpExecutor aborts the request it was redirected from: close it quietly.
-    (request as unknown as { abort: () => void }).abort = () => request.destroy();
+    (request as unknown as { abort: () => void }).abort = () => {
+      aborted.push(`${String(options.hostname)}${String(options.path)}`);
+      request.destroy();
+    };
     return request;
   };
   return instance;
@@ -252,12 +257,54 @@ test.describe("electron-updater's differential download, with the guard on", () 
 
   test('a range request redirected anywhere else ends with the refusal, and nothing is fetched there', async () => {
     firstHop = `https://github.com/neworg/desktop/releases/download/v1.2.0/${INSTALLER}`;
+    aborted.length = 0;
     const result = await differential('away');
+    // The range request whose redirect was refused is aborted, not left open (the downloader has
+    // already pointed its options at the redirect's target, so that is the place it shows).
+    expect(aborted).toEqual([`github.com/neworg/desktop/releases/download/v1.2.0/${INSTALLER}`]);
     expect(result.pending).toBeUndefined();
     expect(manifestRefused(result.error), String(result.error)).toBe(true);
     expect(hits.some((hit) => hit.startsWith('github.com/neworg/'))).toBe(false);
     expect(uncaught).toEqual([]);
   });
+});
+
+test('a refused redirect with nobody listening for errors throws nothing, and is aborted, not followed', async () => {
+  const { EventEmitter } = await import('node:events');
+  let followed = 0;
+  let aborts = 0;
+  const executor: UpdateExecutor = {
+    request: async () => '',
+    createRequest: () => {
+      const request = new EventEmitter() as InstanceType<typeof EventEmitter> & { followRedirect: () => void; abort: () => void };
+      request.followRedirect = () => {
+        followed += 1;
+      };
+      request.abort = () => {
+        aborts += 1;
+      };
+      return request;
+    },
+  };
+  guardUpdateRequests(executor, { mode: 'require', keys: [{ name: 'k', alg: key.alg, publicKey: key.publicKey }], log: () => {}, owner: 'bulwarkmail', repo: 'desktop', platform: 'win32', arch: 'x64', currentVersion: '1.1.0' });
+  const uncaught: unknown[] = [];
+  const record = (error: unknown) => uncaught.push(error);
+  process.on('uncaughtException', record);
+  try {
+    const request = executor.createRequest!({ protocol: 'https:', hostname: ASSETS, path: '/asset/1' }, () => {}) as InstanceType<typeof import('node:events').EventEmitter> & { followRedirect: () => void };
+    request.emit('redirect', 302, 'GET', 'https://github.com/neworg/desktop/x');
+    request.followRedirect();
+    for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(followed).toBe(0);
+    expect(aborts).toBe(1);
+    expect(uncaught).toEqual([]);
+    // An allowed hop is followed.
+    request.emit('redirect', 302, 'GET', `https://${ASSETS}/asset/2`);
+    request.followRedirect();
+    expect(followed).toBe(1);
+  } finally {
+    process.off('uncaughtException', record);
+  }
 });
 
 test.describe("electron-updater's download cache", () => {
