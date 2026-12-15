@@ -351,7 +351,7 @@ test.describe('every earlier release counts, until supportedFrom says otherwise 
     const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').next({ keys: [A], supportedFrom: 'v1.0.5' });
     const result = sign(history.dir, 'v1.1.0', 'a');
     expect(result.status).toBe(1);
-    expect(result.out).toContain('supportedFrom in this checkout is v1.0.5, which is not a release tag before this one');
+    expect(result.out).toContain('supportedFrom in this checkout is v1.0.5, which is not a release tag here');
   });
 });
 
@@ -453,5 +453,25 @@ test.describe('a pins change can\'t switch checking off (review 5, M1 a)', () =>
     const result = cli(history.dir, ['check-pins']);
     expect(result.status).toBe(1);
     expect(result.out).toContain('names key-a, but no supported release pins anything');
+  });
+});
+
+test.describe('an incomplete set of tags is not a small field (review 5, L1)', () => {
+  test('only the release\'s own tag fetched: refused, not "first signed release"', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release({ keys: [A] }, 'v1.1.0').next({ keys: [A, B] });
+    history.git('tag', 'v1.2.0');
+    const clone = history.clone('--no-tags');
+    execFileSync('git', ['fetch', '-q', 'origin', 'tag', 'v1.2.0'], { cwd: clone, env });
+    const result = cli(clone, ['sign', manifests(), '--tag', 'v1.2.0'], 'b');
+    expect(result.status).toBe(1);
+    expect(result.out).toContain('no release tag before v1.2.0');
+  });
+
+  test('supportedFrom is checked against every tag, also when no earlier tag names it', () => {
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').next({ keys: [A], supportedFrom: 'v1.1.0' });
+    expect(cli(history.dir, ['check-pins']).out).toContain('is v1.1.0, which is not a release tag here');
+    history.release({ keys: [A] }, 'v1.1.0').next({ keys: [A], supportedFrom: 'v1.1.0' });
+    // v1.1.0 exists, but it is not before v1.0.5.
+    expect(sign(history.dir, 'v1.0.5', 'a').out).toContain('is v1.1.0, which is not a release tag before this one');
   });
 });

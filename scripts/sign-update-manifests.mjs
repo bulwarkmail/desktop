@@ -99,9 +99,9 @@ function pinsFor(lib, args) {
   const tag = option(args, '--tag');
   if (!tag || !/^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(tag)) throw new Error('Give the release with --tag v<version>');
   const pinsFile = option(args, '--pins');
-  const field = pinsFile ? [lib.readPinsFile(pinsFile)] : lib.fieldPins(tag, lib.gitIn(ROOT));
+  const { field, tags } = pinsFile ? { field: [lib.readPinsFile(pinsFile)], tags: undefined } : lib.fieldFromGit(tag, lib.gitIn(ROOT));
   const checkout = { ...lib.readPinsFile(path.join(ROOT, lib.PINS_PATH)), source: 'this checkout' };
-  return { tag, pins: { field, checkout } };
+  return { tag, pins: { field, checkout, tags } };
 }
 
 async function keygen(file) {
@@ -123,9 +123,9 @@ try {
   if (command === 'check-pins') {
     const lib = await load();
     const pinsFile = option(args, '--pins');
-    const field = pinsFile ? [lib.readPinsFile(pinsFile)] : lib.fieldPins(null, lib.gitIn(ROOT));
+    const { field, tags } = pinsFile ? { field: [lib.readPinsFile(pinsFile)], tags: undefined } : lib.fieldFromGit('v999999.0.0', lib.gitIn(ROOT));
     const checkout = { ...lib.readPinsFile(path.join(ROOT, lib.PINS_PATH)), source: 'this checkout' };
-    const shared = lib.checkPins({ field, checkout });
+    const shared = lib.checkPins({ field, checkout, tags });
     say(shared.length
       ? `The next release can be signed for the installs in the field with ${shared.map((key) => key.name).join(' or ')}.`
       : 'No earlier release pins a key: the next release is the first signed one, and this checkout decides.');

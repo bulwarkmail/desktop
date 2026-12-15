@@ -45,6 +45,8 @@ export interface Pins {
   field: PinSet[];
   /** This checkout's. */
   checkout: PinSet;
+  /** Every release tag of the checkout, when the field comes from git. */
+  tags?: readonly string[];
 }
 
 /**
@@ -55,8 +57,9 @@ export function supportedSets(pins: Pins): { supported: PinSet[]; stranded: PinS
   const from = pins.checkout.supportedFrom;
   const pinning = pins.field.filter((set) => set.keys.length > 0);
   if (!from) return { supported: pinning, stranded: [] };
+  if (pins.tags && !pins.tags.includes(from)) throw new Error(`supportedFrom in ${pins.checkout.source} is ${from}, which is not a release tag here`);
   const tagged = pins.field.filter((set) => set.tag);
-  if (tagged.length && !tagged.some((set) => set.tag === from)) throw new Error(`supportedFrom in ${pins.checkout.source} is ${from}, which is not a release tag before this one`);
+  if ((pins.tags || tagged.length) && !tagged.some((set) => set.tag === from)) throw new Error(`supportedFrom in ${pins.checkout.source} is ${from}, which is not a release tag before this one`);
   return {
     supported: pinning.filter((set) => !set.tag || compareVersions(set.tag, from) >= 0),
     stranded: pinning.filter((set) => set.tag && compareVersions(set.tag, from) < 0),
@@ -255,10 +258,16 @@ export function pinsAtTags(run: Git, tags: readonly string[]): PinSet[] {
   });
 }
 
-/** The field's pins for the release `tag`: every earlier release tag's pins file; with no tag, every release tag's (for the next release). */
-export function fieldPins(tag: string | null, run: Git): PinSet[] {
+/**
+ * The field's pins for the release `tag`, every earlier release tag's pins file, and the tags
+ * themselves. With no release tag before `tag`, the tags are incomplete (the release's own tag
+ * fetched alone, say), not the first release: that stops it.
+ */
+export function fieldFromGit(tag: string, run: Git): { field: PinSet[]; tags: string[] } {
   const tags = releaseTags(run);
-  return pinsAtTags(run, tag === null ? [...tags].sort(compareVersions) : earlierTags(tags, tag));
+  const earlier = earlierTags(tags, tag);
+  if (earlier.length === 0) throw new Error(`This clone has no release tag before ${tag}, so what installs in the field pin can't be known. ${FETCH_ADVICE}`);
+  return { field: pinsAtTags(run, earlier), tags };
 }
 
 function describe(set: PinSet): string {
