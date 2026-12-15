@@ -1,33 +1,38 @@
 #!/usr/bin/env node
 // Signs and checks the release's update manifests, for the app's check (src/main/update-keys.ts).
+// Pins are data: this checkout's src/main/update-pins.json, the same file of earlier releases
+// (read with `git show <tag>:src/main/update-pins.json`), or a JSON file given with --pins.
+// Nothing a caller names is ever run. Which pins decide: scripts/update-manifests.ts, and
+// "Update signatures" in the README.
 //
-//   node scripts/sign-update-manifests.mjs <folder>
+//   node scripts/sign-update-manifests.mjs sign <folder> --tag v<version> [--pins <file>]
 //       Signs every update manifest in the folder (latest*.yml, beta*.yml, rc*.yml, alpha*.yml;
 //       any other *.yml there, electron-builder.yml included, is refused) into <manifest>.sig,
 //       and checks each signature before it says done. The key comes from the file that
 //       BULWARK_UPDATE_SIGNING_KEY_FILE names. Without that variable it signs nothing and
-//       succeeds while the app pins no key; once the app pins one, that is an error, and so is
-//       a key the app doesn't pin.
+//       succeeds while nothing is pinned anywhere; once something is, that is an error, and so
+//       is a key the installs in the field don't pin.
 //
-//   node scripts/sign-update-manifests.mjs verify <folder> [--tag v<version>] [--pins <file>]
-//       Checks each update manifest in the folder against its .sig and the keys the app pins,
-//       as an install in "require" would, and with --tag its version against the release's tag.
-//       Fails when one has no valid signature while a key is pinned; with none pinned it says so
-//       and passes. The pins are this checkout's src/main/update-keys.ts, or the copy of it that
-//       --pins names (`git show v<version>:src/main/update-keys.ts > pins.ts`); it says which.
+//   node scripts/sign-update-manifests.mjs verify <folder> --tag v<version> [--pins <file>]
+//       Checks each update manifest in the folder against its .sig, as an install in "require"
+//       would, with the pins of the releases installs run now, and its version against the tag.
+//       Says which pins it used, and whether this checkout's would accept it too.
 //
-//   node scripts/sign-update-manifests.mjs pinned
-//       Prints how many keys the app pins, for the release workflow.
+//   node scripts/sign-update-manifests.mjs pinned --tag v<version>
+//       Prints how many keys the field's and this checkout's pins hold together, for the release
+//       workflow. Fails rather than print anything else.
 //
 //   node scripts/sign-update-manifests.mjs keygen <new key file>
-//       Makes a new key pair, writes the key file (one line of JSON, readable by its owner
-//       only) and prints the public key to pin in src/main/update-keys.ts. Refuses to
-//       overwrite a file.
+//       Makes a new key pair, writes the key file (one line of JSON, readable by its owner only)
+//       and prints the entry to pin in src/main/update-pins.json. Refuses to overwrite a file.
 //
-// CI signs in the "Sign the update manifests" job of release.yml and verifies the published
-// release at the end of the release job. For an offline key, a person runs it by hand (see
-// "Update signatures" in the README). The code is scripts/update-manifests.ts and
-// src/main/update-signature.ts, the module the app checks with, bundled here by esbuild.
+// --pins <file> takes a pins file (the JSON of src/main/update-pins.json) in place of the earlier
+// tags' pins, for a clone without the tags. The tags' pins need `git fetch --tags`.
+//
+// CI signs in the sign-manifests job of release.yml, checks before publishing in the release job,
+// and verifies the published release in the verify-signatures job. For an offline key, a person
+// runs it by hand (see "Update signatures" in the README). The code is scripts/update-manifests.ts
+// and src/main/update-signature.ts, the module the app checks with, bundled here by esbuild.
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -37,14 +42,14 @@ import { build } from 'esbuild';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const KEY_VARIABLE = 'BULWARK_UPDATE_SIGNING_KEY_FILE';
 
-async function load(pinsFile) {
+/** This checkout's own code, never a file the caller names. */
+async function load() {
   const dir = mkdtempSync(path.join(tmpdir(), 'bulwark-sign-'));
   try {
     const outfile = path.join(dir, 'update-manifests.mjs');
-    const pins = pinsFile ? JSON.stringify(path.resolve(pinsFile).replace(/\\/g, '/')) : "'../src/main/update-keys'";
     await build({
       stdin: {
-        contents: `export * from './update-manifests';\nexport { newSigningKey } from '../src/main/update-signature';\nexport { UPDATE_KEYS } from ${pins};\n`,
+        contents: "export * from './update-manifests';\nexport { newSigningKey } from '../src/main/update-signature';\n",
         resolveDir: path.join(ROOT, 'scripts'),
         loader: 'ts',
       },
@@ -66,17 +71,6 @@ function folderArgument(folder) {
   return folder;
 }
 
-async function keygen(file) {
-  if (!file) throw new Error('Usage: node scripts/sign-update-manifests.mjs keygen <new key file>');
-  if (existsSync(file)) throw new Error(`${file} exists already: a key file is never overwritten`);
-  const { newSigningKey } = await load();
-  const key = await newSigningKey();
-  writeFileSync(file, `${JSON.stringify(key)}\n`, { mode: 0o600, flag: 'wx' });
-  console.log(`Wrote the new signing key to ${file}. Keep it secret; it is not printed here.`);
-  console.log('Pin this public key in src/main/update-keys.ts (UPDATE_KEYS):');
-  console.log(`  { name: '<a name, such as 2027-1>', alg: '${key.alg}', publicKey: '${key.publicKey}' },`);
-}
-
 /** The value after `--name`, if given. */
 function option(args, name) {
   const at = args.indexOf(name);
@@ -85,26 +79,51 @@ function option(args, name) {
   return args[at + 1];
 }
 
+/** The field's pins (earlier tags, or --pins) and this checkout's, all read as data. */
+function pinsFor(lib, args) {
+  const tag = option(args, '--tag');
+  if (!tag || !/^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(tag)) throw new Error('Give the release with --tag v<version>');
+  const pinsFile = option(args, '--pins');
+  const field = pinsFile ? [lib.readPinsFile(pinsFile)] : lib.fieldPins(tag);
+  const checkout = { ...lib.readPinsFile(path.join(ROOT, lib.PINS_PATH)), source: 'this checkout' };
+  return { tag, pins: { field, checkout } };
+}
+
+async function keygen(file) {
+  if (!file) throw new Error('Usage: node scripts/sign-update-manifests.mjs keygen <new key file>');
+  if (existsSync(file)) throw new Error(`${file} exists already: a key file is never overwritten`);
+  const { newSigningKey } = await load();
+  const key = await newSigningKey();
+  writeFileSync(file, `${JSON.stringify(key)}\n`, { mode: 0o600, flag: 'wx' });
+  console.log(`Wrote the new signing key to ${file}. Keep it secret; it is not printed here.`);
+  console.log('Pin this public key in src/main/update-pins.json (keys):');
+  console.log(`  { "name": "<an id, such as 2027-1>", "alg": "${key.alg}", "publicKey": "${key.publicKey}" }`);
+}
+
 try {
   const args = process.argv.slice(2);
-  const [command, argument] = args;
+  // `<folder>` alone is `sign <folder>`.
+  const [command, argument] = ['sign', 'verify', 'pinned', 'keygen'].includes(args[0]) ? args : ['sign', ...args];
+  const say = (line) => console.log(line);
   if (command === 'keygen') {
     await keygen(argument);
   } else if (command === 'pinned') {
-    const { UPDATE_KEYS } = await load();
-    console.log(String(UPDATE_KEYS.length));
+    const lib = await load();
+    const count = lib.pinnedCount(pinsFor(lib, args).pins);
+    if (!Number.isInteger(count) || count < 0) throw new Error('Could not count the pinned keys');
+    console.log(String(count));
   } else if (command === 'verify') {
-    const pinsFile = option(args, '--pins');
-    if (pinsFile && !existsSync(pinsFile)) throw new Error(`--pins names a file that doesn't exist`);
-    const { verifyFolder, UPDATE_KEYS } = await load(pinsFile);
-    const failed = await verifyFolder(folderArgument(argument), UPDATE_KEYS, (line) => console.log(line), { tag: option(args, '--tag'), pinsFrom: pinsFile });
-    if (failed.length) throw new Error(`${failed.length} manifest(s) without a valid signature or with the wrong version while a key is pinned: ${failed.join(', ')}`);
+    const lib = await load();
+    const folder = folderArgument(argument);
+    const { tag, pins } = pinsFor(lib, args);
+    const failed = await lib.verifyFolder(folder, pins, say, { tag });
+    if (failed.length) throw new Error(`${failed.length} manifest(s) the installs in the field would refuse: ${failed.join(', ')}`);
   } else {
-    const folder = folderArgument(command);
+    const lib = await load();
+    const folder = folderArgument(argument);
     const keyFile = process.env[KEY_VARIABLE];
     if (keyFile && !existsSync(keyFile)) throw new Error(`${KEY_VARIABLE} names a file that doesn't exist`);
-    const { signFolder, UPDATE_KEYS } = await load();
-    await signFolder(folder, keyFile ? readFileSync(keyFile, 'utf8') : null, UPDATE_KEYS, (line) => console.log(line));
+    await lib.signFolder(folder, keyFile ? readFileSync(keyFile, 'utf8') : null, pinsFor(lib, args).pins, say);
   }
 } catch (error) {
   console.error(`::error title=Update signatures::${error instanceof Error ? error.message : error}`);

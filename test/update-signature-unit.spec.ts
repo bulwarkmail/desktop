@@ -1,6 +1,6 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,9 +10,9 @@ import { expect, test } from '@playwright/test';
 import { fromBase64, toBase64 } from '../src/main/pqc/bytes';
 import { SIGNATURE_CONTEXTS, type SignatureContext } from '../src/main/pqc/ids';
 import { compositePublicKey, isAcceptableCompositePublicKey, signComposite, verifyComposite } from '../src/main/pqc/signature';
-import { UPDATE_KEYS, UPDATE_SIGNATURE_MODE, type PinnedUpdateKey } from '../src/main/update-keys';
+import { parsePins, UPDATE_KEYS, UPDATE_SIGNATURE_MODE, type PinnedUpdateKey } from '../src/main/update-keys';
 import { acceptDownload, judgeFeedVersion, manifestRefused } from '../src/main/update-rules';
-import { signFolder, verifyFolder } from '../scripts/update-manifests';
+import { fieldPins, PINS_PATH, pinsFromText, previousTags, signFolder, verifyFolder, type Git } from '../scripts/update-manifests';
 import {
   checkManifest,
   guardUpdateRequests,
@@ -611,7 +611,9 @@ test.describe('the signing script', () => {
     const env = { ...process.env };
     delete env.BULWARK_UPDATE_SIGNING_KEY_FILE;
     if (keyFile !== undefined) env.BULWARK_UPDATE_SIGNING_KEY_FILE = keyFile;
-    return spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sign-update-manifests.mjs'), ...args], { cwd: ROOT, env, encoding: 'utf8' });
+    // The tags of this clone hold no pins file: nothing is pinned in the field for v1.2.0.
+    const tagged = args[0] === 'keygen' ? args : [...args, '--tag', 'v1.2.0'];
+    return spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sign-update-manifests.mjs'), ...tagged], { cwd: ROOT, env, encoding: 'utf8' });
   }
 
   function release(): string {
@@ -667,7 +669,8 @@ test.describe('the signing script', () => {
     try {
       const result = run(['verify', dir]);
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain('No update key is pinned (pins from this checkout): 3 manifest(s) not checked.');
+      expect(result.stdout).toContain('No update key is pinned anywhere: 3 manifest(s) not checked.');
+      expect(result.stdout).toContain('pins: this checkout (nothing)');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -718,82 +721,208 @@ test.describe('the signing script', () => {
   });
 });
 
-test.describe('signing and verifying a release once a key is pinned (M5)', () => {
-  function release(): string {
+test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
+  function release(names = ['latest.yml', 'latest-linux.yml']): string {
     const dir = mkdtempSync(path.join(tmpdir(), 'bulwark-pinned-'));
-    for (const name of ['latest.yml', 'latest-linux.yml']) copyFileSync(path.join(FIXTURE, 'latest.yml'), path.join(dir, name));
+    for (const name of names) copyFileSync(path.join(FIXTURE, 'latest.yml'), path.join(dir, name));
     return dir;
   }
   const quiet = () => {};
+  const set = (source: string, ...keys: PinnedUpdateKey[]) => ({ source, keys });
+  const pins = (field: ReturnType<typeof set>[], checkout: PinnedUpdateKey[]) => ({ field, checkout: set('this checkout', ...checkout) });
+  let other: SigningKeyFile;
+  let OTHER: PinnedUpdateKey;
+  test.beforeAll(async () => {
+    other = await newSigningKey();
+    OTHER = { name: 'next', alg: other.alg, publicKey: other.publicKey };
+  });
 
-  test('a missing key is an error once one is pinned', async () => {
+  test('a missing key is an error once anything pins one, here or in the field', async () => {
     const dir = release();
     try {
-      await expect(signFolder(dir, null, [SIGNER], quiet)).rejects.toThrow(/the app pins one/);
-      // Nothing pinned: it says so and signs nothing.
+      await expect(signFolder(dir, null, pins([], [SIGNER]), quiet)).rejects.toThrow(/keys are pinned/);
+      await expect(signFolder(dir, null, pins([set('v1.1.0', SIGNER)], []), quiet)).rejects.toThrow(/keys are pinned/);
       const lines: string[] = [];
-      expect(await signFolder(dir, null, [], (line) => lines.push(line))).toBe(0);
-      expect(lines[0]).toContain('go out unsigned');
+      expect(await signFolder(dir, null, pins([set('v1.1.0')], []), (line) => lines.push(line))).toBe(0);
+      expect(lines).toContain('No update signing key is configured (BULWARK_UPDATE_SIGNING_KEY_FILE is not set): the update manifests go out unsigned.');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test('a key the app does not pin signs nothing', async () => {
+  test('a key the installs in the field do not pin signs nothing', async () => {
     const dir = release();
     try {
-      await expect(signFolder(dir, JSON.stringify(signer), [PIN], quiet)).rejects.toThrow(/not one the app pins/);
+      await expect(signFolder(dir, JSON.stringify(signer), pins([set('v1.1.0', PIN)], [SIGNER]), quiet)).rejects.toThrow(/not pinned by v1.1.0/);
+      // Each field set must pin it: the stable installs' and the beta installs'.
+      await expect(signFolder(dir, JSON.stringify(signer), pins([set('v1.1.0', SIGNER), set('v1.2.0-beta.3', PIN)], [SIGNER]), quiet)).rejects.toThrow(/not pinned by v1.2.0-beta.3/);
+      // The first signed release: nothing in the field pins anything, so this checkout decides.
+      await expect(signFolder(dir, JSON.stringify(signer), pins([set('v1.1.0')], [PIN]), quiet)).rejects.toThrow(/not pinned by this checkout/);
       expect(readdirSync(dir).filter((name) => name.endsWith('.sig'))).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test('verify passes a signed release and names each manifest without a valid signature', async () => {
+  test('verify checks with the field, reports this checkout too, and names each failure', async () => {
     const dir = release();
     try {
-      expect(await signFolder(dir, JSON.stringify(signer), [PIN, SIGNER], quiet)).toBe(2);
+      expect(await signFolder(dir, JSON.stringify(signer), pins([set('v1.1.0', SIGNER)], [SIGNER]), quiet)).toBe(2);
       const lines: string[] = [];
-      expect(await verifyFolder(dir, [SIGNER], (line) => lines.push(line))).toEqual([]);
-      expect(lines).toEqual(['Checking against 1 pinned key(s) from this checkout: run', 'ok latest-linux.yml: latest-linux.yml is signed with the key run', 'ok latest.yml: latest.yml is signed with the key run']);
-      // A signature lost on the way, and one for another manifest.
+      expect(await verifyFolder(dir, pins([set('v1.1.0', SIGNER)], [SIGNER]), (line) => lines.push(line), { tag: 'v1.2.0' })).toEqual([]);
+      expect(lines).toEqual(['pins: v1.1.0 (run), deciding', 'pins: this checkout (run)', 'ok latest-linux.yml', '  this checkout: accepted too', 'ok latest.yml', '  this checkout: accepted too']);
+      // A signature lost on the way, one for another manifest, a key the field doesn't pin, the wrong tag.
       rmSync(path.join(dir, 'latest-linux.yml.sig'));
-      expect(await verifyFolder(dir, [SIGNER], quiet)).toEqual(['latest-linux.yml']);
+      expect(await verifyFolder(dir, pins([set('v1.1.0', SIGNER)], [SIGNER]), quiet)).toEqual(['latest-linux.yml']);
       copyFileSync(path.join(dir, 'latest.yml.sig'), path.join(dir, 'latest-linux.yml.sig'));
-      expect(await verifyFolder(dir, [SIGNER], quiet)).toEqual(['latest-linux.yml']);
-      // Signed by a key that isn't pinned.
-      expect(await verifyFolder(dir, [PIN], quiet)).toEqual(['latest-linux.yml', 'latest.yml']);
-      // The version must be the release's tag, as the app requires (review 2, L2).
+      expect(await verifyFolder(dir, pins([set('v1.1.0', SIGNER)], [SIGNER]), quiet)).toEqual(['latest-linux.yml']);
+      expect(await verifyFolder(dir, pins([set('v1.1.0', PIN)], [SIGNER]), quiet)).toEqual(['latest-linux.yml', 'latest.yml']);
       rmSync(path.join(dir, 'latest-linux.yml'));
       rmSync(path.join(dir, 'latest-linux.yml.sig'));
-      expect(await verifyFolder(dir, [SIGNER], quiet, { tag: 'v1.2.0' })).toEqual([]);
       const said: string[] = [];
-      expect(await verifyFolder(dir, [SIGNER], (line) => said.push(line), { tag: 'v1.3.0', pinsFrom: 'pins.ts' })).toEqual(['latest.yml']);
-      expect(said).toEqual(['Checking against 1 pinned key(s) from pins.ts: run', 'REFUSED latest.yml: it says version "1.2.0", but the release\'s tag is v1.3.0']);
+      expect(await verifyFolder(dir, pins([set('v1.1.0', SIGNER)], []), (line) => said.push(line), { tag: 'v1.3.0' })).toEqual(['latest.yml']);
+      expect(said).toContain('REFUSED latest.yml: it says version "1.2.0", but the release\'s tag is v1.3.0');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test('verify from the command line takes the release tag\'s pins with --pins, and says so', async () => {
-    const dir = release();
+  test('a stolen key: one release signed with it pins only the new key, then the new key signs', async () => {
+    // Installs run v1.1.0, which pins the stolen key (run). v1.2.0 pins only the new key (next).
+    const dir = release(['latest.yml']);
     try {
-      rmSync(path.join(dir, 'latest-linux.yml'));
-      expect(await signFolder(dir, JSON.stringify(signer), [], quiet)).toBe(1);
-      const pins = path.join(dir, 'pins.ts');
-      writeFileSync(pins, `export const UPDATE_KEYS = [${JSON.stringify(SIGNER)}];\n`);
+      const lines: string[] = [];
+      expect(await signFolder(dir, JSON.stringify(signer), pins([set('v1.1.0', SIGNER)], [OTHER]), (line) => lines.push(line))).toBe(1);
+      expect(lines.some((line) => line.startsWith("WARNING: this checkout (next) doesn't pin the signing key"))).toBe(true);
+      // What an install that pins only the old key does with it: takes it.
+      const manifest = readFileSync(path.join(dir, 'latest.yml'));
+      const signature = readFileSync(path.join(dir, 'latest.yml.sig'), 'utf8');
+      expect(await checkManifest({ mode: 'require', keys: [SIGNER], fileName: 'latest.yml', manifest, signature })).toMatchObject({ ok: true });
+      const said: string[] = [];
+      expect(await verifyFolder(dir, pins([set('v1.1.0', SIGNER)], [OTHER]), (line) => said.push(line), { tag: 'v1.2.0' })).toEqual([]);
+      expect(said.join('\n')).toContain("this checkout: not accepted");
+      // The new key can't sign that release: the field doesn't know it yet.
+      await expect(signFolder(dir, JSON.stringify(other), pins([set('v1.1.0', SIGNER)], [OTHER]), quiet)).rejects.toThrow(/not pinned by v1.1.0/);
+      // v1.3.0: installs now run v1.2.0, which pins only the new key. It signs; the stolen one can't.
+      expect(await signFolder(dir, JSON.stringify(other), pins([set('v1.2.0', OTHER)], [OTHER]), quiet)).toBe(1);
+      expect(await checkManifest({ mode: 'require', keys: [OTHER], fileName: 'latest.yml', manifest, signature: readFileSync(path.join(dir, 'latest.yml.sig'), 'utf8') })).toMatchObject({ ok: true });
+      await expect(signFolder(dir, JSON.stringify(signer), pins([set('v1.2.0', OTHER)], [OTHER]), quiet)).rejects.toThrow(/not pinned by v1.2.0/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a rotation: pin the next key next to the current one, then sign with it, then drop the old one', async () => {
+    const dir = release(['latest.yml']);
+    try {
+      // v1.2.0 pins both, signed with the current key: installs on v1.1.0 (current only) take it.
+      expect(await signFolder(dir, JSON.stringify(signer), pins([set('v1.1.0', SIGNER)], [SIGNER, OTHER]), quiet)).toBe(1);
+      expect(await verifyFolder(dir, pins([set('v1.1.0', SIGNER)], [SIGNER, OTHER]), quiet, { tag: 'v1.2.0' })).toEqual([]);
+      // v1.3.0 signed with the next key: installs on v1.2.0 pin both, so they take it.
+      expect(await signFolder(dir, JSON.stringify(other), pins([set('v1.2.0', SIGNER, OTHER)], [SIGNER, OTHER]), quiet)).toBe(1);
+      // v1.4.0 pins only the next key and is signed with it.
+      expect(await signFolder(dir, JSON.stringify(other), pins([set('v1.3.0', SIGNER, OTHER)], [OTHER]), quiet)).toBe(1);
+      // Signing v1.3.0 with the next key before any release pinned it would have been refused.
+      await expect(signFolder(dir, JSON.stringify(other), pins([set('v1.1.0', SIGNER)], [SIGNER, OTHER]), quiet)).rejects.toThrow(/not pinned by v1.1.0/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('the field is the newest stable and the newest release before this one, by version', () => {
+    const tags = ['v1.0.0', 'v1.1.0-beta.1', 'v1.1.0-beta.2', 'v1.1.0', 'v1.2.0-beta.1', 'v1.10.0-beta.1', 'v2.0.0', 'nightly', 'v1.1.0-rc.1'];
+    expect(previousTags(tags, 'v1.1.0')).toEqual(['v1.0.0', 'v1.1.0-rc.1']);
+    expect(previousTags(tags, 'v1.2.0-beta.2')).toEqual(['v1.1.0', 'v1.2.0-beta.1']);
+    expect(previousTags(tags, 'v1.2.0')).toEqual(['v1.1.0', 'v1.2.0-beta.1']);
+    expect(previousTags(tags, 'v1.10.0-beta.1')).toEqual(['v1.1.0', 'v1.2.0-beta.1']);
+    expect(previousTags(tags, 'v2.0.1')).toEqual(['v2.0.0']);
+    // A rerun: its own tag exists already and doesn't count.
+    expect(previousTags(tags, 'v2.0.0')).toEqual(['v1.1.0', 'v1.10.0-beta.1']);
+    // The first release of all.
+    expect(previousTags(tags, 'v0.9.0')).toEqual([]);
+  });
+
+  test("the field's pins come from the earlier tags' pins files, as data, in a real git clone", () => {
+    const repo = mkdtempSync(path.join(tmpdir(), 'bulwark-pins-repo-'));
+    try {
+      const run = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      run('init', '-q');
+      run('config', 'user.email', 'test@example.invalid');
+      run('config', 'user.name', 'test');
+      writeFileSync(path.join(repo, 'README'), 'x');
+      run('add', '.');
+      run('commit', '-qm', 'before pins');
+      run('tag', 'v1.0.0');
+      mkdirSync(path.join(repo, 'src', 'main'), { recursive: true });
+      writeFileSync(path.join(repo, PINS_PATH), JSON.stringify({ mode: 'check-when-present', keys: [SIGNER] }));
+      run('add', '.');
+      run('commit', '-qm', 'pin');
+      run('tag', 'v1.1.0-beta.1');
+      const inRepo: Git = (args) => {
+        try {
+          return execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+        } catch {
+          return null;
+        }
+      };
+      expect(fieldPins('v1.1.0', inRepo)).toEqual([
+        { source: 'v1.0.0 (no pins file: pins nothing)', keys: [] },
+        { source: `v1.1.0-beta.1:${PINS_PATH}`, keys: [SIGNER] },
+      ]);
+      // A tag whose pins file isn't strictly what it must be stops it.
+      writeFileSync(path.join(repo, PINS_PATH), JSON.stringify({ mode: 'require', keys: [SIGNER], extra: true }));
+      run('commit', '-qam', 'bad');
+      run('tag', 'v1.1.0');
+      expect(() => fieldPins('v1.2.0', inRepo)).toThrow(/members it may not have: extra/);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test('a pins file is parsed strictly, as data', () => {
+    const good = { mode: 'require', keys: [SIGNER] };
+    expect(parsePins(good, 'x')).toEqual(good);
+    for (const [bad, why] of [
+      [{ ...good, comment: 'x' }, /members it may not have/],
+      [{ keys: [] }, /lacks mode/],
+      [{ mode: 'strict', keys: [] }, /mode is/],
+      [{ mode: 'require', keys: [SIGNER, PIN, { ...PIN, name: 'three' }] }, /at most 2/],
+      [{ mode: 'require', keys: [{ ...SIGNER, extra: 1 }] }, /members it may not have/],
+      [{ mode: 'require', keys: [{ ...SIGNER, name: 'has space' }] }, /name/],
+      [{ mode: 'require', keys: [{ ...SIGNER, alg: 'ML DSA' }] }, /alg/],
+      [{ mode: 'require', keys: [{ ...SIGNER, publicKey: 'A'.repeat(5000) }] }, /publicKey/],
+      [{ mode: 'require', keys: [SIGNER, SIGNER] }, /same name/],
+      [[], /not a JSON object/],
+    ] as const) {
+      expect(() => parsePins(bad, 'x'), JSON.stringify(bad).slice(0, 60)).toThrow(why);
+    }
+    expect(() => pinsFromText(' '.repeat(17 * 1024) + '{}', 'big')).toThrow(/larger than/);
+    expect(() => pinsFromText('export const UPDATE_KEYS = []', 'code')).toThrow(/not JSON/);
+  });
+
+  test('the command line reads --pins as JSON only and never runs it', () => {
+    const dir = release(['latest.yml']);
+    try {
+      const marker = path.join(dir, 'ran');
+      const code = path.join(dir, 'pins.ts');
+      writeFileSync(code, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'x');\nexport const UPDATE_KEYS = [];\n`);
       const script = path.join(ROOT, 'scripts', 'sign-update-manifests.mjs');
-      const run = (...args: string[]) => spawnSync(process.execPath, [script, ...args], { cwd: ROOT, encoding: 'utf8' });
-      let result = run('verify', dir, '--tag', 'v1.2.0', '--pins', pins);
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain(`Checking against 1 pinned key(s) from ${pins}: run`);
-      result = run('verify', dir, '--tag', 'v1.2.1', '--pins', pins);
+      const cli = (...args: string[]) => spawnSync(process.execPath, [script, ...args], { cwd: ROOT, encoding: 'utf8' });
+      let result = cli('verify', dir, '--tag', 'v1.2.0', '--pins', code);
       expect(result.status).toBe(1);
-      expect(result.stdout).toContain("but the release's tag is v1.2.1");
-      // Without --pins: this checkout's, which pins nothing yet.
-      result = run('verify', dir, '--tag', 'v1.2.0');
-      expect(result.stdout).toContain('pins from this checkout');
-      expect(run('pinned').stdout.trim()).toBe(String(UPDATE_KEYS.length));
+      expect(result.stderr).toContain('is not JSON');
+      expect(existsSync(marker)).toBe(false);
+      // A JSON pins file decides in place of the tags, and says so.
+      const json = path.join(dir, 'pins.json');
+      writeFileSync(json, JSON.stringify({ mode: 'require', keys: [SIGNER] }));
+      result = cli('verify', dir, '--tag', 'v1.2.0', '--pins', json);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(`pins: ${json} (run), deciding`);
+      expect(result.stdout).toContain('pins: this checkout (nothing)');
+      result = cli('pinned', '--tag', 'v1.2.0', '--pins', json);
+      expect(result.stdout.trim()).toBe(String(1 + UPDATE_KEYS.length));
+      expect(cli('pinned', '--tag', 'v1.2.0').stdout.trim()).toBe(String(UPDATE_KEYS.length));
+      expect(cli('pinned').status).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

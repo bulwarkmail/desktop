@@ -553,7 +553,7 @@ jobs:
         run: cargo audit
 
   # The update manifests' signatures, which the app checks once a key is pinned
-  # (src/main/update-keys.ts; "Update signatures" in the README). A job of its own: it holds
+  # (src/main/update-pins.json; "Update signatures" in the README). A job of its own: it holds
   # the signing key and no write token, and the release job, which holds the token, runs no
   # checked-out code. It runs in the same environment as the release job, so a stable
   # release's key waits for the same reviewer. Without the BULWARK_UPDATE_SIGNING_KEY secret
@@ -575,6 +575,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # The earlier releases' tags: their pins (src/main/update-pins.json, read as data) decide.
+          fetch-depth: 0
 
       # No npm cache in the job that holds the key: what it runs comes from the lockfile, fresh.
       - name: Setup Node.js
@@ -596,7 +598,9 @@ jobs:
       # How many keys this commit's app pins, for the release job, which runs no checked-out code.
       - name: Read the pinned keys
         id: pins
-        run: echo "pinned=$(node scripts/sign-update-manifests.mjs pinned)" >> "$GITHUB_OUTPUT"
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: echo "pinned=$(node scripts/sign-update-manifests.mjs pinned --tag "v$VERSION")" >> "$GITHUB_OUTPUT"
 
       # The hashes of the manifests as signed (or, offline, as they will be signed): the release
       # job publishes only these bytes.
@@ -611,6 +615,7 @@ jobs:
         env:
           SIGNING_KEY: ${{ secrets.BULWARK_UPDATE_SIGNING_KEY }}
           SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           case "$SIGNING_MODE" in
             offline)
@@ -630,7 +635,7 @@ jobs:
           fi
           unset SIGNING_KEY
           status=0
-          node scripts/sign-update-manifests.mjs manifests || status=$?
+          node scripts/sign-update-manifests.mjs sign manifests --tag "v$VERSION" || status=$?
           rm -f "$RUNNER_TEMP/update-signing-key.json"
           exit "$status"
 
@@ -826,7 +831,7 @@ jobs:
               echo
               echo '```sh'
               echo "gh release download $tag -R $GH_REPO -p '*.yml' -D manifests"
-              echo "BULWARK_UPDATE_SIGNING_KEY_FILE=<key file> node scripts/sign-update-manifests.mjs manifests"
+              echo "BULWARK_UPDATE_SIGNING_KEY_FILE=<key file> node scripts/sign-update-manifests.mjs sign manifests --tag $tag"
               echo "gh release upload $tag -R $GH_REPO manifests/*.yml.sig"
               echo "gh release download $tag -R $GH_REPO -p '*.yml' -p '*.yml.sig' -D check"
               echo "node scripts/sign-update-manifests.mjs verify check --tag $tag"
@@ -858,6 +863,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # The earlier releases' tags: their pins (src/main/update-pins.json, read as data) decide.
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7

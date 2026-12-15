@@ -52,7 +52,10 @@ function job(name: string): string {
 // and no write token, and the release waits for it and publishes the .sig files.
 test('a job of its own signs the update manifests, and the release waits for it', () => {
   const sign = job('sign-manifests');
-  expect(sign).toContain('node scripts/sign-update-manifests.mjs manifests');
+  expect(sign).toContain('node scripts/sign-update-manifests.mjs sign manifests --tag "v$VERSION"');
+  // The earlier releases' tags are there: their pins decide.
+  expect(sign).toContain('fetch-depth: 0');
+  expect(job('verify-signatures')).toContain('fetch-depth: 0');
   expect(sign).toContain('pattern: manifests-*');
   expect(sign).toMatch(/permissions:\n\s+contents: read\n/);
   expect(sign).not.toMatch(/contents: write|id-token|GITHUB_TOKEN/);
@@ -87,7 +90,7 @@ test('the published release is verified against the pinned keys', () => {
 // signing job recorded, and with a key pinned each has its .sig (review 2, L2).
 test('the release job checks the manifests against what was signed before it creates the release', () => {
   const sign = job('sign-manifests');
-  expect(sign).toContain('echo "pinned=$(node scripts/sign-update-manifests.mjs pinned)" >> "$GITHUB_OUTPUT"');
+  expect(sign).toContain('node scripts/sign-update-manifests.mjs pinned --tag "v$VERSION"');
   expect(sign).toContain('sha256sum *.yml > "$RUNNER_TEMP/manifests.sha256"');
   expect(step('Upload the manifest hashes')).toContain('name: signed-manifests');
   const release = job('release');
@@ -114,13 +117,13 @@ test('offline signing leaves a draft and says what to do; only the variable choo
   expect(sign).toMatch(/\*\)\n\s+echo "::error title=Update signatures::The repository variable UPDATE_SIGNING/);
   // Unset: the script decides, and it fails without a key once one is pinned.
   expect(sign).toMatch(/""\) ;;/);
-  expect(sign).toContain('node scripts/sign-update-manifests.mjs manifests || status=$?');
+  expect(sign).toContain('node scripts/sign-update-manifests.mjs sign manifests --tag "v$VERSION" || status=$?');
   const publish = step('Publish');
   expect(publish).toContain('SIGNING_MODE: ${{ vars.UPDATE_SIGNING }}');
   const offline = publish.slice(publish.indexOf('if [ "$SIGNING_MODE" = offline ]'), publish.indexOf('gh release edit "$tag" --draft=false "${flags[@]}"'));
   expect(offline).toContain('exit 0');
   expect(offline).toContain('>> "$GITHUB_STEP_SUMMARY"');
-  for (const line of ["gh release download $tag -R $GH_REPO -p '*.yml' -D manifests", 'node scripts/sign-update-manifests.mjs manifests', 'gh release upload $tag -R $GH_REPO manifests/*.yml.sig', 'node scripts/sign-update-manifests.mjs verify check --tag $tag', 'gh release edit $tag -R $GH_REPO --draft=false']) {
+  for (const line of ["gh release download $tag -R $GH_REPO -p '*.yml' -D manifests", 'node scripts/sign-update-manifests.mjs sign manifests --tag $tag', 'gh release upload $tag -R $GH_REPO manifests/*.yml.sig', 'node scripts/sign-update-manifests.mjs verify check --tag $tag', 'gh release edit $tag -R $GH_REPO --draft=false']) {
     expect(offline).toContain(line);
   }
   // The create and upload come first, the publish only outside offline.
