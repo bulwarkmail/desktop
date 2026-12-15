@@ -86,7 +86,7 @@ test.describe('the shared fixture', () => {
 
   test('a key file reads back to its public key, and the format is the one documented', async () => {
     expect((await readSigningKey(JSON.stringify(signer))).publicKey).toBe(signer.publicKey);
-    expect(readdirSync(FIXTURE).filter((name) => !name.startsWith('.')).sort()).toEqual(['latest.yml', 'latest.yml.sig', 'test-public-key.json']);
+    expect(readdirSync(FIXTURE).filter((name) => !name.startsWith('.')).sort()).toEqual(['latest.yml', 'latest.yml.sig', 'pins-two-keys-require.json', 'test-public-key.json']);
     expect(Object.keys(testKey)).not.toContain('secretKey');
     const sig = JSON.parse(fixtureSig) as Record<string, unknown>;
     expect(Object.keys(sig)).toEqual(['v', 'alg', 'signature']);
