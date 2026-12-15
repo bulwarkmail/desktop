@@ -28,6 +28,9 @@
     "webmailTag": "1.21.0"
   },
   "devDependencies": {
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
     "@playwright/test": "^1.64.1",
     "@types/node": "^24.19.2",
     "electron": "^45.2.1",
