@@ -583,3 +583,13 @@ test('supportedFrom on a prerelease is refused while it would leave stable insta
   history.release({ keys: [A, B] }, 'v1.1.0').next({ keys: [A, B], supportedFrom: 'v1.1.0' });
   expect(sign(history.dir, 'v1.2.0-beta.1', 'b').status).toBe(0);
 });
+
+test('a release tag on a blob stops them, and is never read as "pins nothing" (review 5, L6)', () => {
+  const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').next({ keys: [A, B] });
+  const blob = history.git('hash-object', '-w', path.join(history.dir, PINS)).trim();
+  history.git('tag', 'v1.0.5', blob);
+  for (const result of [cli(history.dir, ['check-pins']), sign(history.dir, 'v1.1.0', 'b'), cli(history.dir, ['pinned', '--tag', 'v1.1.0'])]) {
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("git could not read v1.0.5 as a release: it doesn't point at a commit or tree");
+  }
+});

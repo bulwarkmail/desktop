@@ -315,6 +315,10 @@ export function collectManifests(input: string, output: string, say: Say): strin
     }
   }
   if (from.size === 0) throw new Error(`${input} holds no manifests`);
+  // Every platform's, before anything is signed or public: a release without one is a release
+  // that platform's installs never see.
+  const missing = REQUIRED_MANIFESTS.filter((name) => !from.has(name));
+  if (missing.length) throw new Error(`${input} lacks ${missing.join(', ')}: every release has every platform's manifest (MANIFEST_SOURCES)`);
   return [...from.keys()].sort();
 }
 

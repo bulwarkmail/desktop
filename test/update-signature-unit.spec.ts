@@ -790,6 +790,8 @@ test.describe('which pins decide, read as data (review 3, M1 and M2)', () => {
         [{ 'manifests-windows': ['electron-builder.yml'] }, /not electron-builder.yml/],
         [{ 'manifests-other': ['latest.yml'] }, /not the manifests of a build job this knows/],
         [{}, /holds no manifests/],
+        // Every platform's manifest, before anything is signed (review 5, L6).
+        [{ 'manifests-windows': ['latest.yml'], 'manifests-linux-x64': ['latest-linux.yml'], 'manifests-linux-arm64': ['latest-linux-arm64.yml'] }, /lacks latest-mac.yml/],
       ] as const) {
         expect(() => collectManifests(layout(files), out(), () => {}), JSON.stringify(files)).toThrow(why);
       }
