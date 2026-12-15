@@ -161,6 +161,8 @@ A stable release waits for a reviewer twice: `sign-manifests` and `release` both
 
   ```sh
   git fetch --unshallow --tags || git fetch --tags      # the script needs the full history and every release tag
+  git fetch --tags --force                              # tags moved on GitHub replace stale local ones
+  diff <(git ls-remote --tags origin 'v*' | grep -v '\^{}$' | awk '{print $2}' | sed 's#refs/tags/##' | sort) <(git tag -l 'v*' | sort)   # no output: the tags are complete
   npm ci --ignore-scripts
   gh run download <run id> -n signed-manifests -D expected     # the run's hash list, also in its summary
   gh release download v<version> -p '*.yml' -D manifests
@@ -184,6 +186,8 @@ A stable release waits for a reviewer twice: `sign-manifests` and `release` both
 1. Merge the change that pins the new key next to the old one. The betas and the next stable release N carry it and are still signed with the old key. Every install takes them.
 2. When N has had time to reach the stable installs, merge the change that sets `supportedFrom` to N's tag. Only after that merge, switch the `BULWARK_UPDATE_SIGNING_KEY` secret to the new key; switched before, every beta in between fails to sign (loudly, and nothing goes out). Installs on N and later take what the new key signs. Installs on releases before N that never updated to N are left behind: they refuse it and every later release, and install by hand, once. The longer step 2 waits after N, the fewer installs that is.
 3. Drop the old key from `keys` whenever after that.
+
+Steps 1 and 3 change the keys, so each also needs the admin's new `UPDATE_PINS_SHA256` (see "Changing the keys takes two people's steps"); `supportedFrom` alone doesn't change the fingerprint.
 
 A hotfix on a release line from before the switch is still signed with the old key, which CI no longer has: sign it offline (`UPDATE_SIGNING=offline` for that run, and the old key from the vault). Installs above a hotfix's version never take it, but GitHub would offer it as Latest unless the run marks it otherwise; the release workflow publishes a stable release below the highest stable tag with `--latest=false`.
 
