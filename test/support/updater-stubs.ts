@@ -1,0 +1,70 @@
+/**
+ * What src/main/features/updater.ts imports, as far as test/updater-wiring-unit.spec.ts needs it:
+ * Electron and the app's own Electron modules, answered from `globalThis.__updaterHarness`. The
+ * spec bundles the real updater.ts with these in place of the real modules.
+ */
+
+export interface UpdaterHarness {
+  version: string;
+  userData: string;
+  keys: { name: string; alg: string; publicKey: string }[];
+  mode: 'check-when-present' | 'require';
+  appEvents: Record<string, (() => void)[]>;
+  powerEvents: Record<string, (() => void)[]>;
+  boxes: { message?: string; detail?: string }[];
+  opened: string[];
+}
+
+const h = () => (globalThis as unknown as { __updaterHarness: UpdaterHarness }).__updaterHarness;
+
+export const app = {
+  getVersion: () => h().version,
+  getName: () => 'Bulwark',
+  getPath: () => h().userData,
+  getLocale: () => 'en-US',
+  on: (event: string, listener: () => void) => {
+    (h().appEvents[event] ??= []).push(listener);
+  },
+  quit: () => {},
+};
+
+export const autoUpdater = { on: () => {} };
+export const BrowserWindow = { getFocusedWindow: () => null };
+export class Notification {
+  static isSupported(): boolean {
+    return false;
+  }
+  on(): void {}
+  show(): void {}
+}
+export const powerMonitor = {
+  on: (event: string, listener: () => void) => {
+    (h().powerEvents[event] ??= []).push(listener);
+  },
+};
+
+// ../native
+export const native = () => ({ system: { codeSignature: async () => null } });
+// ../navigation
+export const openExternally = (url: string) => {
+  h().opened.push(url);
+};
+// ./policies
+export const policies = {
+  snapshot: {
+    AutoUpdate: { locked: false, value: true, source: 'default' },
+    UpdateChannel: { locked: false, value: 'stable', source: 'default' },
+  },
+  on: () => {},
+};
+// ../installed
+export const isInstalledBuild = () => true;
+// ../message-box
+export const showMessageBox = async (...args: unknown[]) => {
+  const options = args[args.length - 1] as { message?: string; detail?: string };
+  h().boxes.push(options);
+  return { response: 0 };
+};
+// ../update-keys, read when the bundle is imported
+export const UPDATE_KEYS = h().keys;
+export const UPDATE_SIGNATURE_MODE = h().mode;
