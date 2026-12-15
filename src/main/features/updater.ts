@@ -305,6 +305,23 @@ class Updater {
     const { autoUpdater } = require('./updater-lib.cjs') as { autoUpdater: AppUpdater };
     // Set before the wiring below, so a later call never wires the same singleton twice.
     this.updater = autoUpdater;
+    const testOrigin = __BULWARK_UPDATER_TEST__ && this.testFeed ? new URL(this.testFeed).origin : undefined;
+    const executor = (autoUpdater as unknown as { httpExecutor: { createRequest: (...args: unknown[]) => Electron.ClientRequest } }).httpExecutor;
+    // First: only what the signature check can name gets through, before electron-updater reads
+    // anything. If anything after this line throws, the guard is in place; if this does, check()
+    // refuses (a key is pinned and there is no guard). Nothing at all without a pinned key.
+    if (verifier) {
+      this.guard = verifier.guardUpdateRequests(executor as unknown as import('../update-signature').UpdateExecutor, {
+        mode: UPDATE_SIGNATURE_MODE,
+        keys: UPDATE_KEYS,
+        log: (level, message) => updaterLog(level, message),
+        owner: OWNER,
+        repo: REPO,
+        platform: process.platform,
+        arch: process.env.TEST_UPDATER_ARCH || process.arch,
+        currentVersion: app.getVersion(),
+      });
+    }
     autoUpdater.logger = logger;
     autoUpdater.autoDownload = false;
     // Only true once a right version is on disk: see `onDownloaded`.
@@ -321,7 +338,6 @@ class Updater {
     }
     // Every hop of every request, redirects included: only GitHub. TLS doesn't help against a
     // release asset that points somewhere else.
-    const testOrigin = __BULWARK_UPDATER_TEST__ && this.testFeed ? new URL(this.testFeed).origin : undefined;
     autoUpdater.netSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
       callback({ cancel: !updateUrlAllowed(details.url, testOrigin) });
     });
@@ -331,7 +347,6 @@ class Updater {
     autoUpdater.on('update-downloaded', (info: UpdateInfo) => this.onDownloaded(info));
     // electron-updater's cancel only settles its promise: nothing aborts the request, which
     // runs on and keeps writing. So the requests it makes are kept here, to abort.
-    const executor = (autoUpdater as unknown as { httpExecutor: { createRequest: (...args: unknown[]) => Electron.ClientRequest } }).httpExecutor;
     const createRequest = executor.createRequest.bind(executor);
     executor.createRequest = (...args) => {
       const request = createRequest(...args);
@@ -346,20 +361,6 @@ class Updater {
       });
       return request;
     };
-    // Only what the signature check can name gets through, before electron-updater reads anything.
-    // Nothing at all without a pinned key.
-    if (verifier) {
-      this.guard = verifier.guardUpdateRequests(executor as unknown as import('../update-signature').UpdateExecutor, {
-        mode: UPDATE_SIGNATURE_MODE,
-        keys: UPDATE_KEYS,
-        log: (level, message) => updaterLog(level, message),
-        owner: OWNER,
-        repo: REPO,
-        platform: process.platform,
-        arch: process.env.TEST_UPDATER_ARCH || process.arch,
-        currentVersion: app.getVersion(),
-      });
-    }
     autoUpdater.on('error', (error: Error) => this.onError(error));
     if (process.platform === 'darwin') {
       // electron-updater passes Squirrel's errors on as its own `error`: onError has them.
@@ -523,9 +524,23 @@ class Updater {
     // One's waiting on disk, and looking again would take "Restart to Update" away for a moment.
     if (this.status === 'ready') return this.state();
     this.lastCheckAt = Date.now();
-    const updater = this.load();
+    let updater: AppUpdater;
+    try {
+      updater = this.load();
+    } catch (error) {
+      // Said, not thrown: every caller but the bridge drops the promise.
+      updaterLog('error', `The updater could not be set up: ${error instanceof Error ? error.message : String(error)}`);
+      this.setStatus('error', undefined, undefined, UPDATE_KEYS.length > 0 ? 'update-refused' : undefined);
+      return this.state();
+    }
     if (this.verifierProblem) {
       updaterLog('error', `Update refused: the signature check could not be loaded (${this.verifierProblem}). Nothing was downloaded; this version keeps running.`);
+      this.setStatus('error', undefined, undefined, 'update-refused');
+      return this.state();
+    }
+    // A key is pinned and the wiring stopped before the guard: never check without it.
+    if (UPDATE_KEYS.length > 0 && !this.guard) {
+      updaterLog('error', 'Update refused: the signature check is not in place. Nothing was downloaded; this version keeps running.');
       this.setStatus('error', undefined, undefined, 'update-refused');
       return this.state();
     }

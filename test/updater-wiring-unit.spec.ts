@@ -29,8 +29,19 @@ let withCheck: string;
 /** The same without update-check.cjs: a package whose signature check is missing. */
 let withoutCheck: string;
 let key: Awaited<ReturnType<typeof newSigningKey>>;
-const manifestName = expectedManifestNames(process.platform, process.env.TEST_UPDATER_ARCH || process.arch)[0];
-const manifestText = 'version: 9.9.9\nfiles:\n  - url: Bulwark-Setup-9.9.9-x64.exe\n    sha512: AAAA\n    size: 1\npath: Bulwark-Setup-9.9.9-x64.exe\nsha512: AAAA\n';
+const hostArch = process.env.TEST_UPDATER_ARCH || process.arch;
+const manifestFor = (version: string) => `version: ${version}\nfiles:\n  - url: Bulwark-Setup-${version}-x64.exe\n    sha512: AAAA\n    size: 1\npath: Bulwark-Setup-${version}-x64.exe\nsha512: AAAA\n`;
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+const realArch = process.env.TEST_UPDATER_ARCH;
+const realAppImage = process.env.APPIMAGE;
+
+test.afterEach(() => {
+  Object.defineProperty(process, 'platform', realPlatform);
+  for (const [name, value] of [['TEST_UPDATER_ARCH', realArch], ['APPIMAGE', realAppImage]] as const) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
 
 test.beforeAll(async () => {
   work = mkdtempSync(path.join(tmpdir(), 'bulwark-updater-wiring-'));
@@ -59,10 +70,18 @@ test.afterAll(() => {
 interface Lib {
   files: Record<string, string>;
   manifestName: string;
-  made: { path: string; request: { trackers: number } }[];
+  tag: string;
+  made: { host: string; path: string; request: { trackers: number } }[];
   checks: number;
   downloads: number;
   installs: number;
+  /** Hops each download is redirected through, in order. */
+  redirects: string[];
+  /** What the releases feed says; null: it can't be read. */
+  feed: string | null;
+  feeds: { provider: string; url?: string }[];
+  /** The next this many reads of the executor throw. */
+  throwOnExecutor: number;
 }
 
 interface Run {
@@ -74,24 +93,58 @@ interface Run {
   states: UpdateState[];
   menu: () => { id?: string; label?: string; click?: () => void }[];
   log: () => string;
+  /** Serves the release's manifest again, with a `.sig` as given. */
+  serve: (sig: Sig) => Promise<void>;
+  autoUpdater: () => { autoInstallOnAppQuit: boolean };
+}
+
+type Sig = 'good' | 'bad' | 'missing';
+
+async function releaseFiles(name: string, text: string, sig: Sig): Promise<Record<string, string>> {
+  const files: Record<string, string> = { [name]: text };
+  if (sig === 'missing') return files;
+  const signature = await signManifest(fromBase64(key.secretKey), name, Buffer.from(text));
+  if (sig === 'good') files[`${name}.sig`] = signature;
+  else {
+    const parsed = JSON.parse(signature) as { signature: string };
+    const bytes = fromBase64(parsed.signature);
+    bytes[9] ^= 1;
+    files[`${name}.sig`] = JSON.stringify({ ...parsed, signature: toBase64(bytes) });
+  }
+  return files;
+}
+
+interface StartOptions {
+  sig: Sig;
+  pinned?: boolean;
+  dir?: string;
+  /** Runs as if on this system: process.platform and TEST_UPDATER_ARCH. */
+  platform?: NodeJS.Platform;
+  arch?: string;
+  /** An AppImage on Linux, which installs updates itself; otherwise updates are only offered. */
+  install?: boolean;
+  version?: string;
+  channel?: 'stable' | 'beta';
+  feed?: string;
+  throwOnExecutor?: number;
 }
 
 let runs = 0;
 
 /** A fresh updater, set up as index.ts does, against a release whose `.sig` is as given. */
-async function start(options: { sig: 'good' | 'bad' | 'missing'; pinned?: boolean; dir?: string }): Promise<Run> {
+async function start(options: StartOptions): Promise<Run> {
   const userData = mkdtempSync(path.join(work, 'profile-'));
-  const files: Record<string, string> = { [manifestName]: manifestText };
-  if (options.sig !== 'missing') {
-    const sig = await signManifest(fromBase64(key.secretKey), manifestName, Buffer.from(manifestText));
-    if (options.sig === 'good') files[`${manifestName}.sig`] = sig;
-    else {
-      const parsed = JSON.parse(sig) as { signature: string };
-      const bytes = fromBase64(parsed.signature);
-      bytes[9] ^= 1;
-      files[`${manifestName}.sig`] = JSON.stringify({ ...parsed, signature: toBase64(bytes) });
-    }
-  }
+  const platform = options.install ? 'linux' : options.platform ?? process.platform;
+  const arch = options.arch ?? hostArch;
+  if (platform !== process.platform) Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  process.env.TEST_UPDATER_ARCH = arch;
+  if (options.install) process.env.APPIMAGE = path.join(work, 'Bulwark.AppImage');
+  else delete process.env.APPIMAGE;
+  const version = options.version ?? '9.9.9';
+  // The generic provider updater.ts points beta at reads latest*.yml too.
+  const manifestName = expectedManifestNames(platform, arch)[0];
+  const text = manifestFor(version);
+  const files = await releaseFiles(manifestName, text, options.sig);
   const harness: UpdaterHarness = {
     version: '1.0.0',
     userData,
@@ -102,7 +155,7 @@ async function start(options: { sig: 'good' | 'bad' | 'missing'; pinned?: boolea
     boxes: [],
     opened: [],
   };
-  const lib: Lib = { files, manifestName, made: [], checks: 0, downloads: 0, installs: 0 };
+  const lib: Lib = { files, manifestName, tag: `v${version}`, made: [], checks: 0, downloads: 0, installs: 0, redirects: [], feed: options.feed ?? null, feeds: [], throwOnExecutor: options.throwOnExecutor ?? 0 };
   Object.assign(globalThis, { __updaterHarness: harness, __updaterLib: lib });
   (process as unknown as { resourcesPath: string }).resourcesPath = work;
   const dir = options.dir ?? withCheck;
@@ -117,7 +170,7 @@ async function start(options: { sig: 'good' | 'bad' | 'missing'; pinned?: boolea
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => (handlers[channel] = handler),
     on: (channel: string, handler: (...args: unknown[]) => unknown) => (handlers[channel] = handler),
     windows: { broadcast: (_channel: string, state: UpdateState) => states.push(state), on: () => {} },
-    state: { data: {} as Record<string, unknown>, touch: () => {}, save: () => {} },
+    state: { data: (options.channel ? { updateChannel: options.channel } : {}) as Record<string, unknown>, touch: () => {}, save: () => {} },
   };
   // Setup's start-up check and the four-hourly one, caught instead of waited for.
   const timeouts: (() => void)[] = [];
@@ -146,6 +199,10 @@ async function start(options: { sig: 'good' | 'bad' | 'missing'; pinned?: boolea
     intervals,
     states,
     menu: () => menuItems(),
+    serve: async (sig) => {
+      lib.files = await releaseFiles(manifestName, text, sig);
+    },
+    autoUpdater: () => (nodeRequire(path.join(dir, 'updater-lib.cjs')) as { autoUpdater: { autoInstallOnAppQuit: boolean } }).autoUpdater,
     log: () => {
       try {
         return readFileSync(path.join(userData, 'logs', 'updater.log'), 'utf8');
@@ -165,7 +222,7 @@ async function expectRefused(run: Run): Promise<void> {
   expect(run.menu().find((item) => item.id === 'update-refused')?.label).toBe('Update refused…');
   expect(run.log()).toContain('Update refused:');
   expect(run.lib.downloads).toBe(0);
-  expect(run.lib.made.map((made) => made.path.slice(made.path.lastIndexOf('/') + 1))).toEqual([manifestName, `${manifestName}.sig`]);
+  expect(run.lib.made.map((made) => made.path.slice(made.path.lastIndexOf('/') + 1))).toEqual([run.lib.manifestName, `${run.lib.manifestName}.sig`]);
 }
 
 test.describe('every way into a check goes through the signature check', () => {
@@ -229,11 +286,11 @@ test.describe('every way into a check goes through the signature check', () => {
     const state = (await good.handlers[CHANNEL.updatesCheck]()) as UpdateState;
     expect(state.status).toBe('available');
     expect(state.problem).toBeUndefined();
-    expect(good.log()).toContain(`${manifestName} is signed with the key wiring`);
+    expect(good.log()).toContain(`${good.lib.manifestName} is signed with the key wiring`);
     const unpinned = await start({ sig: 'bad', pinned: false });
     expect(((await unpinned.handlers[CHANNEL.updatesCheck]()) as UpdateState).status).toBe('available');
     // No .sig is even asked for.
-    expect(unpinned.lib.made.map((made) => made.path.slice(made.path.lastIndexOf('/') + 1))).toEqual([manifestName]);
+    expect(unpinned.lib.made.map((made) => made.path.slice(made.path.lastIndexOf('/') + 1))).toEqual([unpinned.lib.manifestName]);
   });
 });
 
@@ -259,6 +316,98 @@ test.describe('a signature check that does not load (M3)', () => {
       await lib.autoUpdater.httpExecutor.request({ protocol: 'https:', hostname: 'github.com', path: `/bulwarkmail/desktop/releases.atom` }).catch(() => {});
       expect(run.lib.made.length).toBeGreaterThan(0);
       for (const made of run.lib.made) expect(made.request.trackers, path.basename(dir)).toBe(1);
+    }
+  });
+});
+
+const atomFeed = (...tags: string[]) =>
+  `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">${tags.map((tag) => `<entry><link rel="alternate" type="text/html" href="https://github.com/bulwarkmail/desktop/releases/tag/${tag}"/></entry>`).join('')}</feed>`;
+
+test.describe('one check does not decide the next', () => {
+  test('a refused check, then a good release: the next check takes it', async () => {
+    const run = await start({ sig: 'bad' });
+    await run.handlers[CHANNEL.updatesCheck]();
+    await expectRefused(run);
+    await run.serve('good');
+    const state = (await run.handlers[CHANNEL.updatesCheck]()) as UpdateState;
+    expect(state.status).toBe('available');
+    expect(state.problem).toBeUndefined();
+    expect(run.lib.checks).toBe(2);
+  });
+});
+
+test.describe('the beta feed, with a key pinned', () => {
+  test('a feed with no tag the app follows is nothing to get, and nothing is asked of GitHub', async () => {
+    const run = await start({ sig: 'good', channel: 'beta', feed: atomFeed('v9.9.9-alpha.1') });
+    const state = (await run.handlers[CHANNEL.updatesCheck]()) as UpdateState;
+    expect(state.status).toBe('up-to-date');
+    expect(run.lib.checks).toBe(0);
+    expect(run.lib.made).toEqual([]);
+  });
+
+  test('a feed with a beta points the generic provider at that release', async () => {
+    const run = await start({ sig: 'good', channel: 'beta', version: '9.9.9-beta.2', feed: atomFeed('v9.9.9-beta.2', 'v9.9.8') });
+    const state = (await run.handlers[CHANNEL.updatesCheck]()) as UpdateState;
+    expect(state.status).toBe('available');
+    expect(run.lib.feeds.at(-1)).toMatchObject({ provider: 'generic', url: 'https://github.com/bulwarkmail/desktop/releases/download/v9.9.9-beta.2/' });
+  });
+});
+
+test.describe('the manifest name follows the system the app runs on', () => {
+  for (const [platform, arch, name] of [
+    ['linux', 'arm64', 'latest-linux-arm64.yml'],
+    ['linux', 'x64', 'latest-linux.yml'],
+    ['darwin', 'arm64', 'latest-mac.yml'],
+    ['win32', 'arm64', 'latest.yml'],
+  ] as const) {
+    test(`${platform} ${arch} reads ${name}`, async () => {
+      const run = await start({ sig: 'good', platform, arch });
+      expect(run.lib.manifestName).toBe(name);
+      const state = (await run.handlers[CHANNEL.updatesCheck]()) as UpdateState;
+      expect(state.status, run.log()).toBe('available');
+    });
+  }
+});
+
+test.describe('the guard is in place before any request, or nothing is checked (L4)', () => {
+  test('wiring that breaks before the guard refuses this check and every later one, without a request', async () => {
+    const run = await start({ sig: 'good', throwOnExecutor: 1 });
+    let state = (await run.handlers[CHANNEL.updatesCheck]()) as UpdateState;
+    expect(state).toMatchObject({ status: 'error', problem: 'update-refused' });
+    expect(run.log()).toContain('The updater could not be set up: wiring broke here');
+    state = (await run.handlers[CHANNEL.updatesCheck]()) as UpdateState;
+    expect(state).toMatchObject({ status: 'error', problem: 'update-refused' });
+    expect(run.log()).toContain('Update refused: the signature check is not in place');
+    expect(run.lib.checks).toBe(0);
+    expect(run.lib.made).toEqual([]);
+  });
+});
+
+test.describe('a download whose redirect is refused (M1)', () => {
+  test('ends as a refusal the user sees, installs nothing at quit, and a later check runs', async () => {
+    const uncaught: unknown[] = [];
+    const record = (error: unknown) => uncaught.push(error);
+    process.on('uncaughtException', record);
+    try {
+      const run = await start({ sig: 'good', install: true });
+      run.lib.redirects = ['https://release-assets.githubusercontent.com/asset/1', 'https://github.com/neworg/desktop/releases/download/v9.9.9/Bulwark-Setup-9.9.9-x64.exe'];
+      await run.handlers[CHANNEL.updatesCheck]();
+      await expect.poll(() => last(run).status).toBe('error');
+      expect(last(run).problem).toBe('update-refused');
+      expect(run.log()).toContain('https://github.com/neworg/desktop/releases/download/v9.9.9/Bulwark-Setup-9.9.9-x64.exe is not a request the updater makes');
+      expect(run.lib.made.some((made) => made.path.startsWith('/neworg/'))).toBe(false);
+      // A quit after the refusal installs nothing.
+      for (const listener of run.harness.appEvents['will-quit'] ?? []) listener();
+      expect(run.lib.installs).toBe(0);
+      expect(run.autoUpdater().autoInstallOnAppQuit).toBe(false);
+      // The next check isn't held up by a download that never ended.
+      run.lib.redirects = ['https://release-assets.githubusercontent.com/asset/1'];
+      await run.handlers[CHANNEL.updatesCheck]();
+      await expect.poll(() => last(run).status).toBe('ready');
+      expect(run.lib.checks).toBe(2);
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off('uncaughtException', record);
     }
   });
 });
