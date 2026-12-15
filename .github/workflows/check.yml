@@ -47,7 +47,10 @@ jobs:
       - name: Install Chromium
         run: npx playwright install --only-shell chromium
 
+      # The *-unit specs, and the two that need no window either: the updater's rules (with the
+      # check that a normal build has no switch for another update feed) and the release
+      # workflow's guards, some of them run with bash.
       - name: Unit specs
         run: |
           node build.mjs --test
-          npx playwright test unit.spec.ts
+          npx playwright test unit.spec.ts updater-rules.spec.ts release-workflow.spec.ts

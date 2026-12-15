@@ -253,7 +253,7 @@ IT_ENT_PASSWORD=<the test account's password> npm test
 
 `test/` drives the real app with Playwright's Electron support, on a real webmail build.
 
-**Unit specs.** `node build.mjs --test && npx playwright test unit.spec.ts` runs the `*-unit.spec.ts` files, which need no Electron, webmail or server. `.github/workflows/check.yml` runs them and the typecheck on every pull request, on Linux; the ones that need Windows skip themselves there.
+**Unit specs.** `node build.mjs --test && npx playwright test unit.spec.ts` runs the `*-unit.spec.ts` files, which need no Electron, webmail or server. `.github/workflows/check.yml` runs them, `updater-rules.spec.ts` and `release-workflow.spec.ts` (which need no window either, and take a few seconds), and the typecheck on every pull request, on Linux; the ones that need Windows skip themselves there.
 
 **Start-up and idle check.** `scripts/perf-check.mjs` starts a packed test build (`BULWARK_TEST_PACK=1 node build.mjs --test`, then electron-builder) signed in to a real mail server, ten times cold, and reports the time to the first mail row and the shell's share of it, then leaves one start alone for five minutes and reports memory (PSS), CPU and wake-ups of every process (Linux). `scripts/perf-seed.mjs` fills the Inbox first. `.github/workflows/perf-nightly.yml` runs both every night against the webmail's test Stalwart and fails over the budgets in `test/perf-budgets.json`. Timings only mean something on a quiet machine, so compare a run with earlier runs on the same kind of machine.
 

@@ -288,3 +288,10 @@ test('the table of who may supply which manifest names every build job, and only
   // The list is written after signing.
   expect(sign.indexOf('- name: Record what was signed')).toBeGreaterThan(sign.indexOf('- name: Sign the update manifests'));
 });
+
+// Every pull request runs the specs that need no Electron window: these assertions among them.
+test('the Check workflow runs this spec and the updater rules, not only the *-unit specs (review 3, L3)', () => {
+  const check = readFileSync(path.join(ROOT, '.github', 'workflows', 'check.yml'), 'utf8').replace(/\r\n/g, '\n');
+  expect(check).toContain('npx playwright test unit.spec.ts updater-rules.spec.ts release-workflow.spec.ts');
+  expect(check).toContain('node build.mjs --test');
+});
