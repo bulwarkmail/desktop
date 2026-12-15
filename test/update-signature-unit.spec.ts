@@ -120,6 +120,13 @@ test.describe('require', () => {
     expect((await checkManifest({ mode: 'require', keys: [edPin], fileName: 'latest.yml', manifest, signature: sigWith({ alg: 'ed25519', signature: edHalf }) })).ok).toBe(false);
   });
 
+  test('a .sig larger than a signature can be is refused unread', async () => {
+    const verdict = await checkManifest({ mode: 'require', keys: [PIN], fileName: 'latest.yml', manifest, signature: sigWith({ padding: 'x'.repeat(17_000) }) });
+    expect(verdict).toEqual({ ok: false, reason: 'latest.yml.sig is larger than a signature can be' });
+    // Members it doesn't know are ignored otherwise.
+    expect((await checkManifest({ mode: 'require', keys: [PIN], fileName: 'latest.yml', manifest, signature: sigWith({ padding: 'x' }) })).ok).toBe(true);
+  });
+
   test('an unknown algorithm id is refused, and says so', async () => {
     for (const alg of ['mldsa87-ed448', 'ed25519', 'MLDSA65-ED25519', '', null]) {
       const verdict = await checkManifest({ mode: 'require', keys: [PIN], fileName: 'latest.yml', manifest, signature: sigWith({ alg }) });
