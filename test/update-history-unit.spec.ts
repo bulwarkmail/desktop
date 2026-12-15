@@ -213,6 +213,25 @@ test.describe('the field is read from the checkout\'s own history, and only from
     expect(result.out).toContain('fetch-depth: 0');
   });
 
+  test('a partial clone stops them, with lazy fetching switched off too: a missing pins file never reads as "pins nothing" (review 6, L1)', () => {
+    // v1.0.0's pins file differs from the checked-out one, so a blobless clone lacks it.
+    const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release({ keys: [A, B] }, 'v1.0.1');
+    history.git('config', 'uploadpack.allowFilter', 'true');
+    const clone = history.clone('--filter=blob:none');
+    expect(execFileSync('git', ['config', '--get', 'remote.origin.promisor'], { cwd: clone, env, encoding: 'utf8' }).trim()).toBe('true');
+    for (const extra of [{}, { GIT_NO_LAZY_FETCH: '1' }]) {
+      for (const args of [['pinned', '--tag', 'v1.1.0'], ['check-pins', '--tag', 'v1.1.0'], ['sign', manifests(), '--tag', 'v1.1.0']]) {
+        const result = spawnSync(process.execPath, [path.join(clone, 'scripts', 'sign-update-manifests.mjs'), ...args], { cwd: work, encoding: 'utf8', env: { ...env, ...extra, BULWARK_UPDATE_SIGNING_KEY_FILE: path.join(work, 'a.json') } });
+        const out = `${result.stdout}${result.stderr}`;
+        expect(result.status, `${args[0]} ${JSON.stringify(extra)}: ${out}`).toBe(1);
+        expect(out).toContain('This clone is partial');
+        expect(out).not.toContain('pins nothing');
+      }
+    }
+    // The script's git never sees the variable at all.
+    expect(gitEnvironment({ GIT_NO_LAZY_FETCH: '1', PATH: 'x' })).toEqual({ PATH: 'x', GIT_NO_REPLACE_OBJECTS: '1' });
+  });
+
   test('git\'s environment can\'t point the script at another repository (review 5, L3)', () => {
     const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').next({ keys: [A, B] });
     const other = new History({ keys: [] }).release(null, 'v1.0.0');
@@ -272,8 +291,9 @@ test.describe('the field is read from the checkout\'s own history, and only from
   });
 
   test('a git that fails or answers nothing never reads as "no tags" or "pins nothing"', () => {
-    const answers = (shallow: string, tags: { ok: boolean; out: string }): Git => (args) => {
+    const answers = (shallow: string, tags: { ok: boolean; out: string }, config = { ok: false, out: '', err: '' }): Git => (args) => {
       if (args[0] === 'rev-parse') return { ok: true, out: shallow, err: '' };
+      if (args[0] === 'config') return config;
       if (args[0] === 'tag') return { ...tags, err: tags.ok ? '' : 'fatal: broken' };
       return { ok: false, out: '', err: 'unexpected' };
     };
@@ -283,6 +303,11 @@ test.describe('the field is read from the checkout\'s own history, and only from
     expect(() => releaseTags(answers('true\n', { ok: true, out: 'v1.0.0\n' }))).toThrow(/shallow/);
     expect(() => releaseTags(answers('', { ok: true, out: 'v1.0.0\n' }))).toThrow(/shallow/);
     expect(releaseTags(answers('false\n', { ok: true, out: 'v1.0.0\nnightly\nv1.1.0-beta.1\n' }))).toEqual(['v1.0.0', 'v1.1.0-beta.1']);
+    // Partial: a promisor remote or extensions.partialClone; a config git can't read stops it too (review 6, L1).
+    const v1 = { ok: true, out: 'v1.0.0\n' };
+    expect(() => releaseTags(answers('false\n', v1, { ok: true, out: 'extensions.partialclone origin\n', err: '' }))).toThrow(/This clone is partial \(extensions.partialclone origin\)/);
+    expect(() => releaseTags(answers('false\n', v1, { ok: true, out: 'remote.origin.promisor true\n', err: '' }))).toThrow(/This clone is partial/);
+    expect(() => releaseTags(answers('false\n', v1, { ok: false, out: '', err: 'fatal: bad config line 3' }))).toThrow(/could not tell whether this clone is partial: fatal: bad config line 3/);
   });
 
   test('the pins files are matched to their tags by object id, never by the order git answers in (review 6)', () => {

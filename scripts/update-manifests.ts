@@ -222,8 +222,9 @@ export type Git = (args: string[], input?: string) => GitResult;
 /**
  * Git variables that would point git at another repository, other objects or other config than
  * the checkout's own: a hook exports GIT_DIR and, in a worktree, GIT_WORK_TREE and GIT_INDEX_FILE.
+ * GIT_NO_LAZY_FETCH too, which makes a missing object in a partial clone read as absent.
  */
-export const GIT_ENV_SCRUBBED = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'];
+export const GIT_ENV_SCRUBBED = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_NO_LAZY_FETCH'];
 
 /** The environment git runs in here: the variables above removed, and no replace objects. */
 export function gitEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -266,6 +267,13 @@ export function releaseTags(run: Git): string[] {
   if (ran(run, ['rev-parse', '--is-shallow-repository'], 'tell whether this clone is shallow').trim() !== 'false') {
     throw new Error(`This clone is shallow, so the earlier releases' pins can't all be read. ${FETCH_ADVICE}`);
   }
+  // A partial clone (--filter) lacks blobs: an old tag's pins file may be missing and read as none.
+  // `git config --get-regexp` exits 1 with no output when nothing matches.
+  const partial = run(['config', '--get-regexp', '^(extensions\\.partialclone|remote\\..*\\.promisor)$']);
+  if (partial.out.trim()) {
+    throw new Error(`This clone is partial (${partial.out.trim().split('\n')[0]}), so the earlier releases' pins files may be missing from it and can't all be read. Use a clone made without --filter. ${FETCH_ADVICE}`);
+  }
+  if (!partial.ok && partial.err) throw new Error(`git could not tell whether this clone is partial: ${partial.err}. ${FETCH_ADVICE}`);
   const tags = ran(run, ['tag', '--list', 'v*'], 'list the tags').split('\n').map((line) => line.trim()).filter((name) => VERSION_TAG.test(name));
   if (tags.length === 0) throw new Error(`This clone has no release tags (v<version>), so what installs in the field pin can't be known. ${FETCH_ADVICE}`);
   return tags;
