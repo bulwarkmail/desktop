@@ -85,8 +85,11 @@ class History {
   constructor(pins: Pins | null) {
     mkdirSync(this.dir);
     this.git('init', '-q');
+    // The link to node_modules stays out of the history, on every system: an exclude entry, not a
+    // committed .gitignore, which would change what the script sees. `node_modules` without a
+    // slash, since on Linux the link is a symlink, which `node_modules/` doesn't match.
+    writeFileSync(path.join(this.dir, '.git', 'info', 'exclude'), 'node_modules\n');
     installScript(this.dir);
-    writeFileSync(path.join(this.dir, '.gitignore'), 'node_modules/\n');
     this.write(pins);
     this.git('add', '-A');
     this.git('commit', '-qm', 'start');
@@ -151,6 +154,15 @@ function cli(root: string, args: string[], key?: 'a' | 'b') {
   });
   return { status: result.status, out: `${result.stdout}${result.stderr}` };
 }
+
+test('the temporary repository never commits its node_modules link, so a clone can make its own', () => {
+  const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0');
+  const tree = history.git('ls-tree', '-r', '--name-only', 'HEAD').split('\n');
+  expect(tree.some((entry) => entry === 'node_modules' || entry.startsWith('node_modules/'))).toBe(false);
+  expect(tree).not.toContain('.gitignore');
+  expect(tree).toContain('scripts/sign-update-manifests.mjs');
+  expect(existsSync(path.join(history.clone(), 'scripts', 'sign-update-manifests.mjs'))).toBe(true);
+});
 
 test.describe('the field is read from the checkout\'s own history, and only from certain evidence (review 4, M1)', () => {
   test('started from another folder, the script reads its own checkout\'s tags', () => {
