@@ -168,11 +168,13 @@ A stable release waits for a reviewer twice: `sign-manifests` and `release` both
 2. Pin the key: add the entry keygen printed to `keys` in `src/main/update-pins.json`. From this release on, a bad signature is refused and a missing one is logged and accepted ("check when present"). The release that pins the first key is signed with it: nothing in the field pins anything yet, so this checkout decides.
 3. Require it: set `mode` to "require" in `src/main/update-pins.json`, in the same release as the pin or the one after; both are safe. A manifest without a valid signature is then refused. An install that is many versions behind updates straight to the newest release, which the script signs with a key that install pins as well, as long as `supportedFrom` doesn't leave it behind.
 
-**Rotating the key.** A new key reaches installs only through a release signed with a key they pin, and every earlier release counts, so a rotation leaves somebody behind and says whom:
+**Rotating the key.** A new key reaches installs only through a release signed with a key they pin, and every earlier release counts, so a rotation leaves somebody behind and says whom. Betas are releases and tags too: every push to `main` publishes one, so the first release that contains a pins change is always a beta. N below is a stable release, which stable installs take; a beta tag there would leave every stable install behind, and the script refuses it.
 
-1. Release N pins the new key next to the old one and is still signed with the old one. Every install takes it.
-2. Sign with the new key only in a release whose pins file sets `supportedFrom` to N's tag. Installs on N and later take it. Installs on releases before N that never updated to N are left behind: they refuse it and every later release, and install by hand, once. The longer step 2 waits after N, the fewer installs that is.
+1. Merge the change that pins the new key next to the old one. The betas and the next stable release N carry it and are still signed with the old key. Every install takes them.
+2. When N has had time to reach the stable installs, merge the change that sets `supportedFrom` to N's tag. Only after that merge, switch the `BULWARK_UPDATE_SIGNING_KEY` secret to the new key; switched before, every beta in between fails to sign (loudly, and nothing goes out). Installs on N and later take what the new key signs. Installs on releases before N that never updated to N are left behind: they refuse it and every later release, and install by hand, once. The longer step 2 waits after N, the fewer installs that is.
 3. Drop the old key from `keys` whenever after that.
+
+A hotfix on a release line from before the switch is still signed with the old key, which CI no longer has: sign it offline (`UPDATE_SIGNING=offline` for that run, and the old key from the vault). Installs above a hotfix's version never take it, but GitHub would offer it as Latest unless the run marks it otherwise; the release workflow publishes a stable release below the highest stable tag with `--latest=false`.
 
 The script refuses step 2 without `supportedFrom` and names the releases it would leave behind. `test/update-history-unit.spec.ts` walks these steps against a real git history.
 
@@ -181,7 +183,7 @@ The script refuses step 2 without `supportedFrom` and names the releases it woul
 If the key is stolen, act at once, since until the installs have a release that drops it, the thief can sign too:
 
 1. Make a new key. In the next release N, pin only the new key and name the stolen one in `replaces` (`"replaces": ["<stolen key's name>"]`). Sign N with the stolen key, one last time: every supported release pins it, so every install takes N, and from N on they trust only the new key. `check-pins`, `sign` and `verify` pass without any warning to ignore; without `replaces` they refuse.
-2. In the release after N, set `supportedFrom` to N's tag, remove `replaces`, and sign with the new key. Installs on releases before N that never took N are left behind and install by hand, once.
+2. N has to be a stable release, which stable installs take (the betas before it carry the change already and are signed with the stolen key too). In the change after N, set `supportedFrom` to N's tag and remove `replaces`; merge it, then switch the secret to the new key. Installs on releases before N that never took N are left behind and install by hand, once.
 
 A stolen key matters only in "require": in "check when present" a thief can just delete the `.sig`. `test/update-history-unit.spec.ts` walks both steps against a real git history. Keep the backup in the vault.
 

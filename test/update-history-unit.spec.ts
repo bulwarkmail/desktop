@@ -572,3 +572,14 @@ test('check-pins counts only the tags below the next version, as signing it woul
   // Counted against every tag (the main line's next version), the same pins fail.
   expect(cli(history.dir, ['check-pins', '--tag', 'v1.4.0']).status).toBe(1);
 });
+
+test('supportedFrom on a prerelease is refused while it would leave stable installs behind (review 5, M2)', () => {
+  const history = new History({ keys: [A] }).release({ keys: [A] }, 'v1.0.0').release({ keys: [A, B] }, 'v1.1.0-beta.70').next({ keys: [A, B], supportedFrom: 'v1.1.0-beta.70' });
+  for (const result of [cli(history.dir, ['check-pins']), sign(history.dir, 'v1.1.0-beta.71', 'b')]) {
+    expect(result.status).toBe(1);
+    expect(result.out).toContain('is the prerelease v1.1.0-beta.70, which leaves the stable installs on v1.0.0 behind');
+  }
+  // A stable N is what step 2 names.
+  history.release({ keys: [A, B] }, 'v1.1.0').next({ keys: [A, B], supportedFrom: 'v1.1.0' });
+  expect(sign(history.dir, 'v1.2.0-beta.1', 'b').status).toBe(0);
+});

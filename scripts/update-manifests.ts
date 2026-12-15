@@ -21,7 +21,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { MAX_PINS_FILE_BYTES, parsePinsText, VERSION_TAG, type PinnedUpdateKey } from '../src/main/update-pins';
-import { compareVersions } from '../src/main/update-rules';
+import { compareVersions, isPrerelease } from '../src/main/update-rules';
 import { checkManifest, readManifest, readSigningKey, RELEASE_MANIFEST_NAME, signManifest } from '../src/main/update-signature';
 
 export type Say = (line: string) => void;
@@ -60,10 +60,14 @@ export function supportedSets(pins: Pins): { supported: PinSet[]; stranded: PinS
   if (pins.tags && !pins.tags.includes(from)) throw new Error(`supportedFrom in ${pins.checkout.source} is ${from}, which is not a release tag here`);
   const tagged = pins.field.filter((set) => set.tag);
   if ((pins.tags || tagged.length) && !tagged.some((set) => set.tag === from)) throw new Error(`supportedFrom in ${pins.checkout.source} is ${from}, which is not a release tag before this one`);
-  return {
-    supported: pinning.filter((set) => !set.tag || compareVersions(set.tag, from) >= 0),
-    stranded: pinning.filter((set) => set.tag && compareVersions(set.tag, from) < 0),
-  };
+  const supported = pinning.filter((set) => !set.tag || compareVersions(set.tag, from) >= 0);
+  const stranded = pinning.filter((set) => set.tag && compareVersions(set.tag, from) < 0);
+  // Stable installs never take a prerelease, so a prerelease there leaves every stable install behind.
+  const stable = stranded.filter((set) => set.tag && !isPrerelease(set.tag));
+  if (isPrerelease(from) && stable.length) {
+    throw new Error(`supportedFrom in ${pins.checkout.source} is the prerelease ${from}, which leaves the stable installs on ${stable.map((set) => set.tag).join(', ')} behind: stable installs never take a prerelease. Name a stable release`);
+  }
+  return { supported, stranded };
 }
 
 /** The sets that decide: every supported release that pins a key, or, while none does, this checkout's. */
