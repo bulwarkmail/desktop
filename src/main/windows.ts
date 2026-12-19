@@ -27,15 +27,12 @@ import { showMessageBox } from './message-box';
 import { strings, unsentDetail } from './strings';
 import type { ChromeColours, ThemeController } from './theme';
 import { fitInto, isOnSomeDisplay, placeWindow, type Rect } from './window-placement';
-import { MainStart, nextInCycle, sumAnswers } from './window-logic';
+import { chromeOptionsFor, MAC_TITLE_BAR_CSS, MainStart, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, TITLE_BAR_HEIGHT } from './window-logic';
 
-/** The app's toolbar row (h-14), so the window's buttons line up with what's next to them. */
-export const TITLE_BAR_HEIGHT = 56;
+export { MAC_TITLE_BAR_HEIGHT, TITLE_BAR_HEIGHT } from './window-logic';
 
 /** Pages whose renderer the app lock is ending on purpose: that isn't a crash to count or recover from. */
 export const replacingRenderer = new WeakSet<WebContents>();
-/** Whatever's under the buttons shows through: the app draws to the top of the window. */
-const OVERLAY_COLOUR = '#00000000';
 
 /** Tiling window managers draw no frame and move windows themselves: a native frame is what they expect. */
 function desktopForcesNativeFrame(): boolean {
@@ -263,17 +260,23 @@ export class WindowManager extends EventEmitter<{
   }
 
   private chromeOptions(colours: ChromeColours): BrowserWindowConstructorOptions {
-    // A native bar hides behind Alt, unless the user wants it always.
-    if (!this.wantsOverlay()) return { autoHideMenuBar: !this.menuBarPinned() };
-    if (process.platform === 'darwin') {
-      // At the top of the rail, centred on the toolbar row.
-      return { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 21 }, titleBarOverlay: { height: TITLE_BAR_HEIGHT } };
-    }
-    return {
-      autoHideMenuBar: true,
-      titleBarStyle: 'hidden',
-      titleBarOverlay: { color: OVERLAY_COLOUR, symbolColor: colours.symbol, height: this.overlayHeight() },
-    };
+    return chromeOptionsFor({
+      platform: process.platform,
+      wantsOverlay: this.wantsOverlay(),
+      menuBarPinned: this.menuBarPinned(),
+      overlayHeight: this.overlayHeight(),
+      symbolColor: colours.symbol,
+    });
+  }
+
+  /** Reserves the macOS top strip above the rail and sidebar for the traffic lights. */
+  private attachMacTitleBarInset(window: BrowserWindow): void {
+    if (process.platform !== 'darwin' || !this.wantsOverlay()) return;
+    window.webContents.on('dom-ready', () => {
+      if (window.isDestroyed()) return;
+      if (!shouldInjectMacTitleBarCss(process.platform, this.wantsOverlay(), window.webContents.getURL(), this.options.origin)) return;
+      void window.webContents.insertCSS(MAC_TITLE_BAR_CSS).catch(() => {});
+    });
   }
 
   /** The menu bar rows pages draw, in CSS pixels, per window: the controls sit in that row while it's there. */
@@ -408,6 +411,7 @@ export class WindowManager extends EventEmitter<{
     this.windows.set(window.id, managed);
     if (!warm) {
       this.options.attachGuards(window);
+      this.attachMacTitleBarInset(window);
       this.showWhenPainted(managed, inactive);
     }
 
@@ -808,6 +812,7 @@ export class WindowManager extends EventEmitter<{
     if (this.spare || this.quitting || this.windows.size === 0) return;
     const window = new BrowserWindow({ ...this.windowOptions('composer'), ...DEFAULT_SIZE.composer });
     this.options.attachGuards(window);
+    this.attachMacTitleBarInset(window);
     window.webContents.on('did-change-theme-color', (_event, colour) => this.options.theme.setFromPageColour(colour));
     const limit = setTimeout(() => {
       this.spareUnsupported = true;
