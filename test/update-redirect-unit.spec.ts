@@ -259,9 +259,8 @@ test.describe("electron-updater's differential download, with the guard on", () 
     firstHop = `https://github.com/neworg/desktop/releases/download/v1.2.0/${INSTALLER}`;
     aborted.length = 0;
     const result = await differential('away');
-    // The range request whose redirect was refused is aborted, not left open (the downloader has
-    // already pointed its options at the redirect's target, so that is the place it shows).
-    expect(aborted).toEqual([`github.com/neworg/desktop/releases/download/v1.2.0/${INSTALLER}`]);
+    // The range request whose redirect was refused is aborted, not left open.
+    expect(aborted).toEqual([`github.com/bulwarkmail/desktop/releases/download/v1.2.0/${INSTALLER}`]);
     expect(result.pending).toBeUndefined();
     expect(manifestRefused(result.error), String(result.error)).toBe(true);
     expect(hits.some((hit) => hit.startsWith('github.com/neworg/'))).toBe(false);
