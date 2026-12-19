@@ -41,6 +41,7 @@ import path from 'node:path';
 import { app, BrowserWindow, session as electronSession, type Session } from 'electron';
 import { APP_ORIGIN } from '../../server/protocol';
 import { APP_PARTITION, instancePartition } from '../app-session';
+import { savedUnwrapGrants } from '../keystore-grants';
 import { isLinkPath, removeOwn } from '../remove-tree';
 import type { StateFile } from '../state';
 import { isAsideName, legacyOwner, partitionFolder, removeAsideFolders, settlePendingRemovals, urlOfOrigin, wipeCovers, type PendingRemoval, type WipeReason, type WipeScope } from '../wipe-scope';
@@ -266,6 +267,7 @@ function forgetShellRecords(state: StateFile, origin: string | null): void {
   }
   data.overlayByOrigin = origin === null ? {} : Object.fromEntries(Object.entries(data.overlayByOrigin ?? {}).filter(([owner]) => owner !== origin));
   if (data.keystoreOrigins) data.keystoreOrigins = data.keystoreOrigins.filter((owner) => !wipeCovers(origin, owner));
+  savedUnwrapGrants(state).remove((owner) => wipeCovers(origin, owner));
   if (data.recentFilesOrigins) data.recentFilesOrigins = data.recentFilesOrigins.filter((owner) => !wipeCovers(origin, owner));
   if (data.importJobs) data.importJobs = data.importJobs.filter((job) => !wipeCovers(origin, job.origin));
   if (data.filesDriveConsent) data.filesDriveConsent = data.filesDriveConsent.filter((entry) => !wipeCovers(origin, entry.origin));

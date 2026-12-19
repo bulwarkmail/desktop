@@ -58,7 +58,7 @@ import { requestGate } from '../request-gate';
 import type { StateFile } from '../state';
 import { keystorePolicyChanged, setKeystoreOffPolicy } from '../keystore-policy';
 import { native } from '../native';
-import { setKeystoreAllowedOrigins } from './keystore';
+import { setKeystorePolicies } from './keystore';
 import { clearStoreFiles, runLocalWipe } from './local-wipe';
 import type { Feature, FeatureContext } from '.';
 import { showMessageBox } from '../message-box';
@@ -383,9 +383,16 @@ export const policiesFeature: Feature = {
   name: 'policies',
   modes: ['standalone', 'instance'],
   setup(ctx) {
-    setKeystoreAllowedOrigins(() => policies.snapshot.KeystoreAllowedOrigins.value);
+    setKeystorePolicies(() => policies.snapshot.KeystoreAllowedOrigins.value, () => policies.snapshot.KeystoreUnwrapGrant.value === 'always');
     setKeystoreOffPolicy(() => !policies.snapshot.KeystoreEnabled.value || policies.snapshot.PluginsMode.value === 'off');
-    policies.on('changed', () => keystorePolicyChanged());
+    policies.on('changed', (next, previous) => {
+      if (next.KeystoreEnabled.value !== previous.KeystoreEnabled.value ||
+          next.KeystoreUnwrapGrant.value !== previous.KeystoreUnwrapGrant.value ||
+          next.PluginsMode.value !== previous.PluginsMode.value ||
+          JSON.stringify(next.KeystoreAllowedOrigins.value) !== JSON.stringify(previous.KeystoreAllowedOrigins.value)) {
+        keystorePolicyChanged();
+      }
+    });
     policies.attachState(ctx.state);
     // Sent while the preload runs, so the page never sees a moment without values. A
     // sync message always needs an answer, also for a sender that gets nothing.

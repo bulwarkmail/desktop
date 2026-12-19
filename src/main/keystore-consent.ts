@@ -2,11 +2,12 @@
  * Who may use the OS keystore, decided in main. The plugin host's checks in the webmail
  * are no boundary: script in a same-origin frame reaches the bridge through `parent`,
  * and main can't tell its calls from the host's (ipc.ts). So every call asks here, by
- * origin, certificate and class of use, and the answer lives in memory.
+ * origin, certificate and class of use, with session grants in memory.
  *
  * Signing asks every time, and takes only the CMS signed attributes (keystore-signed-attrs.ts).
  * A yes for unwrapping holds until 15 minutes pass without a use, or the screen or the app
- * locks, or the account changes.
+ * locks, or the account changes. With the managed policy, an explicit Always allow
+ * instead holds across sessions for that origin and certificate.
  *
  * No Electron in this file: the native dialog and the settings come in as functions, so
  * a plain Node test reaches all of it.
@@ -17,13 +18,13 @@ import type { NativeCertificate, NativeHelper } from './native-loader';
 import { signedAttributesDigest } from './keystore-signed-attrs';
 
 export type KeyUse = 'sign' | 'unwrap';
-export type ConsentAnswer = 'session' | 'once' | 'deny';
+export type ConsentAnswer = 'session' | 'always' | 'once' | 'deny';
 
-/** What the dialog has to say. `first-use` is the one question stored across restarts. */
+/** What the dialog has to say. Only an eligible unwrap can offer Always allow. */
 export type ConsentQuestion =
   | { kind: 'first-use'; origin: string }
   | { kind: 'list'; origin: string }
-  | { kind: KeyUse; origin: string; certificate: string; issuer: string; notAfter: number; perOperation: boolean; overRate: boolean };
+  | { kind: KeyUse; origin: string; certificate: string; issuer: string; notAfter: number; perOperation: boolean; overRate: boolean; always?: boolean };
 
 export interface InstanceAccess {
   /** Policy or a stored yes lets this origin use the keystore at all. */
@@ -35,7 +36,18 @@ export interface InstanceAccess {
 
 export type AccessState = 'app' | 'policy' | 'stored' | 'off';
 
+export interface SavedUnwrapGrants {
+  has(origin: string, id?: string): boolean;
+  store(origin: string, id: string): void;
+  remove(matches: (origin: string, id: string) => boolean): void;
+}
+
 export interface ConsentOptions {
+  saved?: SavedUnwrapGrants;
+  /** Check stored choices for all servers, even in standalone mode. */
+  canKeep?: (origin: string) => boolean;
+  /** Only a forced KeystoreUnwrapGrant of always offers a lasting choice. */
+  rememberUnwrap?: () => boolean;
   /** The native dialog. Never rejects: a failure to ask is a no. */
   ask: (question: ConsentQuestion, window: unknown) => Promise<ConsentAnswer>;
   /** Null in standalone: the app's own origin needs no first-use question. */
@@ -97,9 +109,20 @@ export class KeystoreConsent {
   /** Goes up each time grants clear: an answer from before that counts for nothing. */
   private generation = 0;
   private readonly now: () => number;
+  private remember = false;
 
   constructor(private readonly options: ConsentOptions) {
     this.now = options.now ?? Date.now;
+    this.policyChanged();
+  }
+
+  /** Don't let a dialog outlive the policy that decided its buttons. */
+  policyChanged(): void {
+    const off = this.options.off?.() === true;
+    const remember = !off && !!this.options.saved && this.options.rememberUnwrap?.() === true;
+    this.clearGrants();
+    this.remember = remember;
+    this.options.saved?.remove((origin) => !remember || this.options.canKeep?.(origin) === false);
   }
 
   /** One dialog on screen at a time, whoever asks. A question the wait made moot isn't shown. */
@@ -107,7 +130,8 @@ export class KeystoreConsent {
     const shown = this.dialogs
       .then((): ConsentAnswer | Promise<ConsentAnswer> => {
         if (generation !== this.generation) return 'deny';
-        if (granted()) return 'session';
+        // Another dialog already granted this use. Don't record a second choice.
+        if (granted()) return 'once';
         return this.options.ask(question, window);
       })
       .catch((): ConsentAnswer => 'deny');
@@ -119,8 +143,8 @@ export class KeystoreConsent {
    * The answer for a key, sharing a dialog already up for it. A shared 'once' belongs to
    * whoever opened the dialog, so everyone else goes round again.
    */
-  private async decide(key: string, question: ConsentQuestion, window: unknown, rules: { granted: () => boolean; refused: () => boolean; onDeny: () => void; onSession?: () => void }): Promise<void> {
-    const { granted, refused, onDeny, onSession } = rules;
+  private async decide(key: string, question: ConsentQuestion, window: unknown, rules: { granted: () => boolean; refused: () => boolean; onDeny: () => void; onGrant?: (answer: 'session' | 'always') => void }): Promise<void> {
+    const { granted, refused, onDeny, onGrant } = rules;
     if (this.waiting >= MAX_WAITING) throw new Error('keystore:locked');
     this.waiting += 1;
     const generation = this.generation;
@@ -149,7 +173,7 @@ export class KeystoreConsent {
           throw denied();
         }
         // Here and not with the caller: a question for another message may be next in line.
-        if (answer === 'session') onSession?.();
+        if (answer !== 'once') onGrant?.(answer);
         return;
       }
     } finally {
@@ -161,7 +185,7 @@ export class KeystoreConsent {
   private checkOpen(origin: string): void {
     if (this.options.off?.()) {
       // Turning it back on shouldn't bring back what was allowed before.
-      this.clearGrants();
+      this.policyChanged();
       throw new Error('keystore:unsupported');
     }
     if (!isHttps(origin)) throw new Error('keystore:unsupported');
@@ -171,8 +195,11 @@ export class KeystoreConsent {
   accessState(origin: string): AccessState {
     if (this.options.off?.() || !isHttps(origin)) return 'off';
     const { instance } = this.options;
-    if (!instance) return 'app';
-    if (instance.allowedByPolicy(origin)) return 'policy';
+    if (!instance || instance.allowedByPolicy(origin)) {
+      // Settings shows Take back for a stored choice. Revoking it leaves policy access intact.
+      if (this.remember && this.options.saved?.has(origin)) return 'stored';
+      return instance ? 'policy' : 'app';
+    }
     return instance.isStored(origin) ? 'stored' : 'off';
   }
 
@@ -207,7 +234,7 @@ export class KeystoreConsent {
       granted: () => this.listGrants.has(key),
       refused: () => this.refusals.has(key),
       onDeny: () => this.refusals.add(key),
-      onSession: () => this.listGrants.add(key),
+      onGrant: () => this.listGrants.add(key),
     });
     this.checkOpen(origin);
   }
@@ -220,7 +247,8 @@ export class KeystoreConsent {
     return recent.length >= RATE_CAP_PER_MINUTE;
   }
 
-  private unwrapGranted(key: string, origin: string): boolean {
+  private unwrapGranted(key: string, origin: string, id: string): boolean {
+    if (this.remember && this.options.saved?.has(origin, id)) return !this.overRate(origin);
     const last = this.unwrapGrants.get(key);
     if (last === undefined) return false;
     if (this.now() - last > UNWRAP_GRANT_IDLE_MS) {
@@ -262,24 +290,34 @@ export class KeystoreConsent {
     const perOperation = certificate.askEachUse;
     const refused = () => this.messageRefusals.has(messageKey) || this.isPaused(key);
     // Signing never has a grant: each send asks.
-    const granted = () => use === 'unwrap' && !perOperation && this.unwrapGranted(key, origin);
+    const granted = () => use === 'unwrap' && !perOperation && this.unwrapGranted(key, origin, certificate.id);
     if (refused()) throw denied();
     if (options.quiet && !granted()) throw new Error('keystore:ask-first');
     const overRate = use === 'unwrap' && this.overRate(origin);
-    const question: ConsentQuestion = { kind: use, origin, certificate: certificate.subject, issuer: certificate.issuer, notAfter: certificate.notAfter, perOperation, overRate };
+    const always = use === 'unwrap' && !perOperation && this.remember;
+    const question: ConsentQuestion = { kind: use, origin, certificate: certificate.subject, issuer: certificate.issuer, notAfter: certificate.notAfter, perOperation, overRate, ...(always && { always }) };
     const uses = `${origin}|unwrap`;
     await this.decide(messageKey, question, window, {
       granted,
       refused,
       onDeny: () => {
-        if (use === 'unwrap') this.refuseMessage(messageKey);
+        if (use === 'unwrap') {
+          this.refuseMessage(messageKey);
+          if (overRate && this.remember) this.forgetUnwrap(origin, certificate.id);
+        }
         this.noteDenial(key);
       },
-      onSession: () => {
+      onGrant: (answer) => {
         if (use !== 'unwrap' || perOperation) return;
+        this.checkOpen(origin);
         // A fresh yes starts the count again, or the next call would ask straight away.
         if (overRate) this.uses.delete(uses);
-        this.unwrapGrants.set(key, this.now());
+        if (answer === 'always') {
+          if (!always || this.accessState(origin) === 'off') throw denied();
+          this.options.saved!.store(origin, certificate.id);
+        } else {
+          this.unwrapGrants.set(key, this.now());
+        }
       },
     });
     this.checkOpen(origin);
@@ -290,6 +328,11 @@ export class KeystoreConsent {
     const counted = this.uses.get(uses) ?? [];
     counted.push(this.now());
     this.uses.set(uses, counted);
+  }
+
+  private forgetUnwrap(origin: string, id: string): void {
+    this.unwrapGrants.delete(`unwrap|${origin}|${id}`);
+    this.options.saved?.remove((site, fingerprint) => site === origin && fingerprint === id);
   }
 
   /** The OS's PIN prompt said no, or the operation went through. */
@@ -304,7 +347,7 @@ export class KeystoreConsent {
     if (count < CANCELS_TO_DENY) return;
     this.cancels.delete(key);
     // So a loop of PIN dialogs has to come past the consent dialog again.
-    this.unwrapGrants.delete(key);
+    if (use === 'unwrap') this.forgetUnwrap(origin, id);
     if (use === 'unwrap' && message) this.refuseMessage(`${key}|${message}`);
     this.noteDenial(key);
   }
@@ -318,8 +361,9 @@ export class KeystoreConsent {
 
   /** Takes back the stored yes and this session's grants. Only ever narrows, so any caller may. */
   revoke(origin: string): void {
-    this.options.instance?.forget(origin);
     this.clearGrants();
+    this.options.instance?.forget(origin);
+    this.options.saved?.remove((site) => site === origin);
   }
 }
 

@@ -328,6 +328,12 @@ Limits: these settings stop people from changing them inside the app. The app is
 
 Which `WipeOfflineData` values were acted on is kept in the user's own profile, since the app has nowhere else to write. Someone who edits that file can skip a wipe they know is coming. This is on purpose: the wipe cleans up a device, and a person who can read their own profile already has the data.
 
+**Permission to decrypt mail.** By default (`KeystoreUnwrapGrant=15m`), each use starts the 15 minutes over. To offer **Always allow** in place of **Allow for 15 minutes**, force `KeystoreUnwrapGrant` to `always`. A recommendation has no effect. The user still chooses whether to allow decryption. **Allow once** still covers just one use.
+
+**Always allow** saves the site's HTTPS origin and the certificate fingerprint in the profile. Any account or plugin on that origin can use the grant after a screen lock or restart. The app lock blocks all use while locked. The app asks to list certificates each session. Signing and certificates that require consent for every use always prompt. The rate limit and OS prompts still apply. Denying a rate warning or cancelling two OS prompts in a row clears the saved grant for that certificate.
+
+Choose **Take back** under **Settings > Privacy & security > Certificates on this computer** to clear the site's grants. Access set by `KeystoreAllowedOrigins` stays in effect. The app clears grants for sites that lose access. It clears all saved decryption grants when the administrator removes `KeystoreUnwrapGrant`, switches back to `15m` or disables the keystore.
+
 A production build refuses switches that would script the page or move its traffic (`src/main/switch-guard.ts`), with or without a policy, and restarts itself without them. The same goes for the environment Electron, Node and Chromium read before any of its code runs, such as `ELECTRON_DISABLE_SANDBOX` and `NODE_OPTIONS`.
 
 Tests use a stand-in root under `HKCU\Software\BulwarkTest\Policies`, only in a test build (`node build.mjs --test`, which `npm test` does). `scripts/after-pack.cjs` refuses to package one.

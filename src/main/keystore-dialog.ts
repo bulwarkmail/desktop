@@ -66,7 +66,7 @@ export function keystoreDialog(question: ConsentQuestion, text: KeystoreText, st
   return {
     message: fillKeystoreText(signing ? text.signTitle : text.unwrapTitle, { who }),
     detail,
-    answers: once ? ['once', 'deny'] : ['session', 'once', 'deny'],
-    buttons: once ? [text.allowOnce, text.deny] : [text.allowTimed, text.allowOnce, text.deny],
+    answers: once ? ['once', 'deny'] : [question.always ? 'always' : 'session', 'once', 'deny'],
+    buttons: once ? [text.allowOnce, text.deny] : [question.always ? text.allowAlways : text.allowTimed, text.allowOnce, text.deny],
   };
 }
