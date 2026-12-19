@@ -330,9 +330,11 @@ Which `WipeOfflineData` values were acted on is kept in the user's own profile, 
 
 **Permission to decrypt mail.** By default (`KeystoreUnwrapGrant=15m`), each use starts the 15 minutes over. To offer **Always allow** in place of **Allow for 15 minutes**, force `KeystoreUnwrapGrant` to `always`. A recommendation has no effect. The user still chooses whether to allow decryption. **Allow once** still covers just one use.
 
-**Always allow** saves the site's HTTPS origin and the certificate fingerprint in the profile. Any account or plugin on that origin can use the grant after a screen lock or restart. The app lock blocks all use while locked. The app asks to list certificates each session. Signing and certificates that require consent for every use always prompt. The rate limit and OS prompts still apply. Denying a rate warning or cancelling two OS prompts in a row clears the saved grant for that certificate.
+**Always allow** saves the site's HTTPS origin and the certificate fingerprint in the profile. The grant survives screen locks, restarts and sign-out. Any account or plugin on that origin can use it for the same certificate. The app lock blocks all use while locked. The app asks to list certificates each session. Signing and certificates that require consent for every use always prompt. The rate limit and OS prompts still apply. Denying a rate warning or cancelling two OS prompts in a row clears the saved grant for that certificate.
 
 Choose **Take back** under **Settings > Privacy & security > Certificates on this computer** to clear the site's grants. Access set by `KeystoreAllowedOrigins` stays in effect. The app clears grants for sites that lose access. It clears all saved decryption grants when the administrator removes `KeystoreUnwrapGrant`, switches back to `15m` or disables the keystore.
+
+If **Take back** cannot save the change, the app stops using the grant immediately. Retry before quitting. If the profile still cannot be saved, the grant on disk can take effect again after a restart.
 
 A production build refuses switches that would script the page or move its traffic (`src/main/switch-guard.ts`), with or without a policy, and restarts itself without them. The same goes for the environment Electron, Node and Chromium read before any of its code runs, such as `ELECTRON_DISABLE_SANDBOX` and `NODE_OPTIONS`.
 

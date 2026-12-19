@@ -20,7 +20,7 @@ import { appLockGate } from '../app-lock-gate';
 import { createKeystoreGate, KeystoreConsent, originInList, type ConsentAnswer, type ConsentQuestion, type InstanceAccess, type UseOptions } from '../keystore-consent';
 import { savedUnwrapGrants } from '../keystore-grants';
 import { keystoreDialog } from '../keystore-dialog';
-import { keystoreOffByPolicy, onKeystorePolicyChanged } from '../keystore-policy';
+import { keystoreAllowedOrigins, keystoreOffByPolicy, onKeystorePolicyChanged, rememberUnwrap } from '../keystore-policy';
 import { keystoreTextFor } from '../keystore-strings';
 import { native } from '../native';
 import { keystoreErrorCode } from '../native-loader';
@@ -29,15 +29,6 @@ import { uiLanguageNow } from '../strings';
 import type { Feature } from './index';
 import { addWipeStep, wipeUnderWay } from './local-wipe';
 import { showMessageBox } from '../message-box';
-
-// Only features/policies.ts supplies these. Neither comes from the page.
-let allowedByPolicy: () => readonly unknown[] = () => [];
-let rememberUnwrap: () => boolean = () => false;
-
-export function setKeystorePolicies(origins: () => readonly unknown[], remember: () => boolean): void {
-  allowedByPolicy = origins;
-  rememberUnwrap = remember;
-}
 
 async function answer<T>(run: () => Promise<T>): Promise<KeystoreResult<T>> {
   try {
@@ -76,7 +67,7 @@ async function askInDialog(question: ConsentQuestion, window: unknown, standalon
 function instanceAccess(state: StateFile): InstanceAccess {
   const stored = () => state.data.keystoreOrigins ?? [];
   return {
-    allowedByPolicy: (origin) => originInList(allowedByPolicy(), origin),
+    allowedByPolicy: (origin) => originInList(keystoreAllowedOrigins(), origin),
     isStored: (origin) => stored().includes(origin),
     store: (origin) => {
       state.data.keystoreOrigins = [...stored(), origin];
@@ -120,7 +111,7 @@ export const keystoreFeature: Feature = {
     ctx.handle(CHANNEL.keystoreDecrypt, (event, window, id, data, scheme, options) => answer(() => gate.decrypt(originOf(event), id, data, scheme, window, handleOf(window), useOptions(options))));
     ctx.handle(CHANNEL.keystoreAgree, (event, window, id, peer, options) => answer(() => gate.agree(originOf(event), id, peer, window, handleOf(window), useOptions(options))));
     ctx.handle(CHANNEL.keystoreAccess, (event) => consent.accessState(originOf(event)));
-    ctx.handle(CHANNEL.keystoreRevoke, (event) => consent.revoke(originOf(event)));
+    ctx.handle(CHANNEL.keystoreRevoke, (event) => answer(async () => consent.revoke(originOf(event))));
     // Sign-out and account switches end session grants. Stored choices belong to the origin.
     ctx.handle(CHANNEL.keystoreClearGrants, () => consent.clearGrants());
   },

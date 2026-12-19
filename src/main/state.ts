@@ -148,7 +148,13 @@ const EMPTY: ShellState = { approvedServers: [], corsOrigins: [], windowBounds: 
 
 export class StateFile {
   private timer: NodeJS.Timeout | null = null;
+  private writes = 0;
   readonly data: ShellState;
+
+  /** Every successful save writes the whole profile, including any pending removals. */
+  get revision(): number {
+    return this.writes;
+  }
 
   constructor(private readonly file: string) {
     let loaded: Partial<ShellState> = {};
@@ -174,5 +180,6 @@ export class StateFile {
     const temp = `${this.file}.${process.pid}.tmp`;
     writeFileSync(temp, JSON.stringify(this.data, null, 2));
     renameSync(temp, this.file);
+    this.writes += 1;
   }
 }

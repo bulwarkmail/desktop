@@ -5,22 +5,36 @@
  * page that already has the member stays open.
  */
 
-let readOff: () => boolean = () => false;
+interface KeystorePolicy {
+  off: boolean;
+  origins: readonly unknown[];
+  rememberUnwrap: boolean;
+}
+
+// Until the first successful read there is no policy decision, even about the default.
+let policy: KeystorePolicy | undefined;
 const listeners = new Set<() => void>();
 
-/** Set by features/policies.ts: KeystoreEnabled forced off, or PluginsMode off. */
-export function setKeystoreOffPolicy(read: () => boolean): void {
-  readOff = read;
+/** Publish all three settings together so a listener never sees a partial update. */
+export function setKeystorePolicies(next: KeystorePolicy | undefined): void {
+  if (JSON.stringify(next) === JSON.stringify(policy)) return;
+  policy = next;
+  for (const listener of listeners) listener();
 }
 
 export function keystoreOffByPolicy(): boolean {
-  return readOff();
+  return policy?.off ?? true;
 }
 
-export function onKeystorePolicyChanged(listener: () => void): void {
+export function keystoreAllowedOrigins(): readonly unknown[] {
+  return policy?.origins ?? [];
+}
+
+export function rememberUnwrap(): boolean | undefined {
+  return policy?.rememberUnwrap;
+}
+
+export function onKeystorePolicyChanged(listener: () => void): () => void {
   listeners.add(listener);
-}
-
-export function keystorePolicyChanged(): void {
-  for (const listener of listeners) listener();
+  return () => listeners.delete(listener);
 }

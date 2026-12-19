@@ -37,17 +37,19 @@ export interface InstanceAccess {
 export type AccessState = 'app' | 'policy' | 'stored' | 'off';
 
 export interface SavedUnwrapGrants {
-  has(origin: string, id?: string): boolean;
+  hasOrigin(origin: string): boolean;
+  has(origin: string, id: string): boolean;
   store(origin: string, id: string): void;
-  remove(matches: (origin: string, id: string) => boolean): void;
+  /** Always removes from memory. False means this still needs saving to disk. */
+  remove(matches: (origin: string, id: string) => boolean): boolean;
 }
 
 export interface ConsentOptions {
   saved?: SavedUnwrapGrants;
   /** Check stored choices for all servers, even in standalone mode. */
   canKeep?: (origin: string) => boolean;
-  /** Only a forced KeystoreUnwrapGrant of always offers a lasting choice. */
-  rememberUnwrap?: () => boolean;
+  /** Only a forced KeystoreUnwrapGrant of always offers a lasting choice. Undefined until policy is known. */
+  rememberUnwrap?: () => boolean | undefined;
   /** The native dialog. Never rejects: a failure to ask is a no. */
   ask: (question: ConsentQuestion, window: unknown) => Promise<ConsentAnswer>;
   /** Null in standalone: the app's own origin needs no first-use question. */
@@ -118,11 +120,12 @@ export class KeystoreConsent {
 
   /** Don't let a dialog outlive the policy that decided its buttons. */
   policyChanged(): void {
-    const off = this.options.off?.() === true;
-    const remember = !off && !!this.options.saved && this.options.rememberUnwrap?.() === true;
     this.clearGrants();
-    this.remember = remember;
-    this.options.saved?.remove((origin) => !remember || this.options.canKeep?.(origin) === false);
+    const policy = this.options.rememberUnwrap?.();
+    this.remember = policy === true && !!this.options.saved && !this.options.off?.();
+    // An unreadable policy must neither enable nor erase an earlier choice.
+    if (policy === undefined) return;
+    this.options.saved?.remove((origin) => !this.remember || this.options.canKeep?.(origin) === false);
   }
 
   /** One dialog on screen at a time, whoever asks. A question the wait made moot isn't shown. */
@@ -132,6 +135,8 @@ export class KeystoreConsent {
         if (generation !== this.generation) return 'deny';
         // Another dialog already granted this use. Don't record a second choice.
         if (granted()) return 'once';
+        // Other messages can reach the limit while this question waits its turn.
+        if (question.kind === 'unwrap') question.overRate = this.overRate(question.origin);
         return this.options.ask(question, window);
       })
       .catch((): ConsentAnswer => 'deny');
@@ -197,7 +202,7 @@ export class KeystoreConsent {
     const { instance } = this.options;
     if (!instance || instance.allowedByPolicy(origin)) {
       // Settings shows Take back for a stored choice. Revoking it leaves policy access intact.
-      if (this.remember && this.options.saved?.has(origin)) return 'stored';
+      if (this.remember && this.options.saved?.hasOrigin(origin)) return 'stored';
       return instance ? 'policy' : 'app';
     }
     return instance.isStored(origin) ? 'stored' : 'off';
@@ -217,6 +222,8 @@ export class KeystoreConsent {
     this.checkOpen(origin);
     if (this.accessState(origin) === 'off') {
       this.options.instance!.store(origin);
+      // First use lets the site list certificates. It never renews an old decryption grant.
+      this.options.saved?.remove((site) => site === origin);
       return true;
     }
     return false;
@@ -293,9 +300,8 @@ export class KeystoreConsent {
     const granted = () => use === 'unwrap' && !perOperation && this.unwrapGranted(key, origin, certificate.id);
     if (refused()) throw denied();
     if (options.quiet && !granted()) throw new Error('keystore:ask-first');
-    const overRate = use === 'unwrap' && this.overRate(origin);
     const always = use === 'unwrap' && !perOperation && this.remember;
-    const question: ConsentQuestion = { kind: use, origin, certificate: certificate.subject, issuer: certificate.issuer, notAfter: certificate.notAfter, perOperation, overRate, ...(always && { always }) };
+    const question: ConsentQuestion = { kind: use, origin, certificate: certificate.subject, issuer: certificate.issuer, notAfter: certificate.notAfter, perOperation, overRate: false, ...(always && { always }) };
     const uses = `${origin}|unwrap`;
     await this.decide(messageKey, question, window, {
       granted,
@@ -303,21 +309,21 @@ export class KeystoreConsent {
       onDeny: () => {
         if (use === 'unwrap') {
           this.refuseMessage(messageKey);
-          if (overRate && this.remember) this.forgetUnwrap(origin, certificate.id);
+          if (this.options.saved?.has(origin, certificate.id)) this.forgetUnwrap(origin, certificate.id);
         }
         this.noteDenial(key);
       },
       onGrant: (answer) => {
         if (use !== 'unwrap' || perOperation) return;
         this.checkOpen(origin);
-        // A fresh yes starts the count again, or the next call would ask straight away.
-        if (overRate) this.uses.delete(uses);
         if (answer === 'always') {
           if (!always || this.accessState(origin) === 'off') throw denied();
           this.options.saved!.store(origin, certificate.id);
         } else {
           this.unwrapGrants.set(key, this.now());
         }
+        // Reset only after a successful grant, including its write to disk.
+        if (question.overRate) this.uses.delete(uses);
       },
     });
     this.checkOpen(origin);
@@ -362,8 +368,15 @@ export class KeystoreConsent {
   /** Takes back the stored yes and this session's grants. Only ever narrows, so any caller may. */
   revoke(origin: string): void {
     this.clearGrants();
-    this.options.instance?.forget(origin);
-    this.options.saved?.remove((site) => site === origin);
+    // Try both, even if forgetting the site's access fails. Report only the keystore code.
+    let failed = false;
+    try {
+      this.options.instance?.forget(origin);
+    } catch {
+      failed = true;
+    }
+    const saved = this.options.saved?.remove((site) => site === origin);
+    if (failed || saved === false) throw new Error('keystore:failed');
   }
 }
 

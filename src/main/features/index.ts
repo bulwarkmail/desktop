@@ -62,7 +62,6 @@ export interface Feature {
 }
 
 // The lock first: whatever comes after reads it as it starts.
-// Policies before the keystore: it reads the managed grant lifetime on startup.
 // Folders before the drive: the drive's roots use the folders feature's disk channels.
 export const FEATURES: Feature[] = [appLockFeature, policiesFeature, updaterFeature, osIntegration, contextMenuFeature, windowInputFeature, dialogsFeature, printFeature, keystoreFeature, privacyFeature, importFeature, clientCertificatesFeature, browserSignInFeature, devToolsFeature, filesFoldersFeature, filesDriveFeature];
 

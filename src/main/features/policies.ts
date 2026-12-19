@@ -56,9 +56,8 @@ import {
 import { standaloneAllowed, type PolicySourceProblem } from '../policy-start';
 import { requestGate } from '../request-gate';
 import type { StateFile } from '../state';
-import { keystorePolicyChanged, setKeystoreOffPolicy } from '../keystore-policy';
+import { setKeystorePolicies } from '../keystore-policy';
 import { native } from '../native';
-import { setKeystorePolicies } from './keystore';
 import { clearStoreFiles, runLocalWipe } from './local-wipe';
 import type { Feature, FeatureContext } from '.';
 import { showMessageBox } from '../message-box';
@@ -193,6 +192,7 @@ export class PolicyManager extends EventEmitter<PolicyEvents> {
         if (first || process.platform === 'linux') {
           const changed = this.problem?.reason !== read.reason;
           this.problem = { policy: policySourceName(process.platform), reason: read.reason };
+          setKeystorePolicies(undefined);
           if (changed && !first) this.emit('changed', this.snapshot, previous);
         }
         return;
@@ -207,6 +207,11 @@ export class PolicyManager extends EventEmitter<PolicyEvents> {
           console.warn(`The policy ${key} can't be used as set (${reason}${raw ? `: ${raw}` : ''}). The stricter setting applies.`);
         }
       }
+      setKeystorePolicies({
+        off: !next.KeystoreEnabled.value || next.PluginsMode.value === 'off',
+        origins: next.KeystoreAllowedOrigins.value,
+        rememberUnwrap: next.KeystoreUnwrapGrant.value === 'always',
+      });
       if (first) return;
       if (!same || hadProblem) this.emit('changed', this.snapshot, previous);
     })().finally(() => {
@@ -383,16 +388,6 @@ export const policiesFeature: Feature = {
   name: 'policies',
   modes: ['standalone', 'instance'],
   setup(ctx) {
-    setKeystorePolicies(() => policies.snapshot.KeystoreAllowedOrigins.value, () => policies.snapshot.KeystoreUnwrapGrant.value === 'always');
-    setKeystoreOffPolicy(() => !policies.snapshot.KeystoreEnabled.value || policies.snapshot.PluginsMode.value === 'off');
-    policies.on('changed', (next, previous) => {
-      if (next.KeystoreEnabled.value !== previous.KeystoreEnabled.value ||
-          next.KeystoreUnwrapGrant.value !== previous.KeystoreUnwrapGrant.value ||
-          next.PluginsMode.value !== previous.PluginsMode.value ||
-          JSON.stringify(next.KeystoreAllowedOrigins.value) !== JSON.stringify(previous.KeystoreAllowedOrigins.value)) {
-        keystorePolicyChanged();
-      }
-    });
     policies.attachState(ctx.state);
     // Sent while the preload runs, so the page never sees a moment without values. A
     // sync message always needs an answer, also for a sender that gets nothing.
