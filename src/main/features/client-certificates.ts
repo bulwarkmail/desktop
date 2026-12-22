@@ -36,6 +36,7 @@ import type { StateFile } from '../state';
 import { fill, strings } from '../strings';
 import { wipeCovers } from '../wipe-scope';
 import { addWipeStep } from './local-wipe';
+import { keystoreSignedOut } from './keystore';
 import { policies } from './policies';
 import type { Feature, FeatureContext } from '.';
 import { showMessageBox } from '../message-box';
@@ -358,7 +359,8 @@ class ClientAuth {
 
     // Only narrows, so any page may. One account's sign-out leaves the network alone: others are
     // using it, and an account switch or a global search must not sign anyone out or ask again.
-    ctx.handle(CHANNEL.certificatesClearChoices, (_event, _window, scope) => {
+    ctx.handle(CHANNEL.certificatesClearChoices, (event, _window, scope) => {
+      keystoreSignedOut(new URL(event.senderFrame!.url).origin);
       const { account: gone, last } = (scope ?? {}) as { account?: unknown; last?: unknown };
       if (last === true) this.clearAll?.();
       else if (typeof gone === 'string') chooser.forgetAccount(accountTag(gone));

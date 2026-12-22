@@ -10,6 +10,7 @@ import { StateFile } from '../src/main/state';
 const SITE = 'https://mail.example.org';
 const OTHER = SITE + ':8443';
 const CERT = { id: 'a'.repeat(64), subject: 'CN=Alice', issuer: 'CN=CA', notAfter: 1_900_000_000_000, askEachUse: false };
+const KEY = 'sealing-key-of-this-test';
 const quiet = { quiet: true };
 let dir: string;
 test.beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), 'bw-grants-')); });
@@ -29,7 +30,7 @@ function start(answer: ConsentAnswer = 'always', options: Partial<ConsentOptions
   const consent = new KeystoreConsent({
     ask: async (question) => { asked.push(question); return answer; },
     instance: { allowedByPolicy: () => true, isStored: () => false, store: () => {}, forget: () => {} },
-    saved: savedUnwrapGrants(state),
+    saved: savedUnwrapGrants(state, () => KEY),
     rememberUnwrap: () => true,
     now: () => time,
     ...options,
@@ -50,7 +51,7 @@ test('Always allow survives idle, lock and restart, only for this site and certi
   await first.consent.forUse(SITE, CERT, 'unwrap', null, quiet);
 
   const { consent, state, asked } = start('once');
-  expect(state.data.keystoreUnwrapGrants).toEqual([{ origin: SITE, id: CERT.id }]);
+  expect(state.data.keystoreUnwrapGrants).toMatchObject([{ origin: SITE, id: CERT.id }]);
   await consent.forUse(SITE, CERT, 'unwrap', null, quiet);
   await expect(consent.forUse(OTHER, CERT, 'unwrap', null, quiet)).rejects.toThrow('keystore:ask-first');
   await expect(consent.forUse(SITE, { ...CERT, id: 'b'.repeat(64) }, 'unwrap', null, quiet)).rejects.toThrow('keystore:ask-first');
@@ -62,7 +63,7 @@ test('Always allow survives idle, lock and restart, only for this site and certi
   expect(asked.map((q) => q.kind)).toEqual(['sign', 'unwrap', 'sign', 'unwrap']);
 });
 
-test('sign-out clears the list grant but another account on this origin can use the same certificate', async () => {
+test('an account switch clears the list grant but another account on this origin can use the same certificate', async () => {
   const { consent } = start('always', { ask: async (q) => q.kind === 'list' ? 'session' : 'always' });
   await consent.forList(SITE, null);
   await consent.forUse(SITE, CERT, 'unwrap', null);
@@ -71,6 +72,30 @@ test('sign-out clears the list grant but another account on this origin can use 
   await consent.forList(SITE, null);
   await consent.forUse(SITE, CERT, 'unwrap', null, quiet);
   await expect(consent.forUse(OTHER, CERT, 'unwrap', null, quiet)).rejects.toThrow('keystore:ask-first');
+});
+
+test('a sign-out clears the saved grants of that site only', async () => {
+  const first = start();
+  await first.consent.forUse(SITE, CERT, 'unwrap', null);
+  await first.consent.forUse(OTHER, CERT, 'unwrap', null);
+  first.consent.signedOut(SITE);
+
+  const { consent } = start();
+  await expect(consent.forUse(SITE, CERT, 'unwrap', null, quiet)).rejects.toThrow('keystore:ask-first');
+  await consent.forUse(OTHER, CERT, 'unwrap', null, quiet);
+});
+
+test('a grant written into the profile from outside, or moved to another site, counts for nothing', async () => {
+  const first = start();
+  await first.consent.forUse(SITE, CERT, 'unwrap', null);
+  const { mac } = first.state.data.keystoreUnwrapGrants![0];
+  first.state.data.keystoreUnwrapGrants = [{ origin: OTHER, id: CERT.id, mac }, { origin: SITE, id: 'b'.repeat(64), mac }, { origin: SITE, id: CERT.id, mac: '0'.repeat(64) }];
+  first.state.save();
+
+  const { consent } = start();
+  for (const [origin, id] of [[OTHER, CERT.id], [SITE, 'b'.repeat(64)], [SITE, CERT.id]]) {
+    await expect(consent.forUse(origin, { ...CERT, id }, 'unwrap', null, quiet)).rejects.toThrow('keystore:ask-first');
+  }
 });
 
 test('Take back clears this site on disk and leaves policy access and other sites alone', async () => {
@@ -138,7 +163,7 @@ test('removing a managed origin invalidates its dialog and its saved grants', as
   consent.policyChanged();
   answer('always');
   await expect(pending).rejects.toThrow('keystore:cancelled');
-  expect(start().state.data.keystoreUnwrapGrants).toEqual([{ origin: OTHER, id: CERT.id }]);
+  expect(start().state.data.keystoreUnwrapGrants).toMatchObject([{ origin: OTHER, id: CERT.id }]);
 });
 
 test('Deny at the rate limit takes back Always allow, even for a different message after restart', async () => {
@@ -172,7 +197,7 @@ test('a wipe filters the grants without writing ahead of the other records', asy
   expect(start().state.data.keystoreUnwrapGrants).toHaveLength(2);
   await expect(consent.forUse(SITE, CERT, 'unwrap', null, quiet)).rejects.toThrow('keystore:ask-first');
   state.save();
-  expect(start().state.data.keystoreUnwrapGrants).toEqual([{ origin: OTHER, id: CERT.id }]);
+  expect(start().state.data.keystoreUnwrapGrants).toMatchObject([{ origin: OTHER, id: CERT.id }]);
   wipeUnwrapGrants(state.data, null);
   state.save();
   expect(start().state.data.keystoreUnwrapGrants).toEqual([]);
@@ -182,8 +207,8 @@ test('queued messages share one Always allow without acquiring a separate timed 
   const { consent, state, asked } = start();
   await Promise.all(['one', 'two'].map((message) => consent.forUse(SITE, CERT, 'unwrap', null, { message })));
   expect(asked).toHaveLength(1);
-  expect(state.data.keystoreUnwrapGrants).toEqual([{ origin: SITE, id: CERT.id }]);
-  savedUnwrapGrants(state).remove(() => true);
+  expect(state.data.keystoreUnwrapGrants).toMatchObject([{ origin: SITE, id: CERT.id }]);
+  savedUnwrapGrants(state, () => KEY).remove(() => true);
   await expect(consent.forUse(SITE, CERT, 'unwrap', null, quiet)).rejects.toThrow('keystore:ask-first');
 });
 
@@ -249,7 +274,7 @@ test('a later profile save finishes a failed revocation without another Take bac
 });
 
 test('neither a missing certificate ID nor a pending Settings retry authorizes use', () => {
-  const grants = savedUnwrapGrants(new StateFile(path.join(dir, 'shell-state.json')));
+  const grants = savedUnwrapGrants(new StateFile(path.join(dir, 'shell-state.json')), () => KEY);
   grants.store(SITE, CERT.id);
   expect(grants.hasOrigin(SITE)).toBe(true);
   expect(grants.has(SITE, undefined as unknown as string)).toBe(false);
@@ -289,7 +314,7 @@ test('a queued dialog checks the rate again before showing it and Deny revokes t
   await first;
   await expect(second).rejects.toThrow('keystore:cancelled');
   expect(questions).toMatchObject([{ overRate: false }, { overRate: true }]);
-  expect(start().state.data.keystoreUnwrapGrants).toEqual([{ origin: SITE, id: other.id }]);
+  expect(start().state.data.keystoreUnwrapGrants).toMatchObject([{ origin: SITE, id: other.id }]);
 });
 
 test('a failed Always allow does not reset the rate limit for other certificates', async () => {

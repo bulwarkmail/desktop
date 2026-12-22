@@ -13,7 +13,8 @@
  * senderAllowed refusing a frame, before anything here runs.
  */
 
-import { BrowserWindow, powerMonitor, type IpcMainInvokeEvent } from 'electron';
+import path from 'node:path';
+import { app, BrowserWindow, powerMonitor, safeStorage, type IpcMainInvokeEvent } from 'electron';
 import { APP_ORIGIN } from '../../server/protocol';
 import { CHANNEL, type KeystoreResult } from '../../shared/bridge';
 import { appLockGate } from '../app-lock-gate';
@@ -24,6 +25,8 @@ import { keystoreAllowedOrigins, keystoreOffByPolicy, onKeystorePolicyChanged, r
 import { keystoreTextFor } from '../keystore-strings';
 import { native } from '../native';
 import { keystoreErrorCode } from '../native-loader';
+import { KEYS_FOLDER } from '../key-on-disk';
+import { randomSecret, SecretStore } from '../secrets';
 import type { StateFile } from '../state';
 import { uiLanguageNow } from '../strings';
 import type { Feature } from './index';
@@ -80,6 +83,25 @@ function instanceAccess(state: StateFile): InstanceAccess {
   };
 }
 
+/**
+ * What saved grants are sealed with. Null where only Chromium's well-known key would protect it
+ * (Linux without a secret service): anyone could seal a grant there, so none is offered.
+ */
+async function grantKey(): Promise<string | null> {
+  if (!(await safeStorage.isAsyncEncryptionAvailable())) return null;
+  if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') return null;
+  const secrets = new SecretStore(path.join(app.getPath('userData'), KEYS_FOLDER));
+  // One that can't be read takes the grants sealed with it along: the user is asked again.
+  return (await secrets.getOrReplace('keystore-grants', () => randomSecret())).value;
+}
+
+let onSignOut: (origin: string) => void = () => {};
+
+/** The page signed an account out, on its own origin. Not called for an account switch. */
+export function keystoreSignedOut(origin: string): void {
+  onSignOut(origin);
+}
+
 export const keystoreFeature: Feature = {
   name: 'keystore',
   modes: ['standalone', 'instance'],
@@ -87,17 +109,40 @@ export const keystoreFeature: Feature = {
     const { keystore } = native();
     const standalone = ctx.mode !== 'instance';
     const access = instanceAccess(ctx.state);
+    let sealingKey: string | null = null;
     const consent = new KeystoreConsent({
       ask: (question, window) => askInDialog(question, window, standalone),
       instance: standalone ? null : access,
       canKeep: (origin) => origin === APP_ORIGIN || access.allowedByPolicy(origin) || access.isStored(origin),
-      saved: savedUnwrapGrants(ctx.state),
-      rememberUnwrap,
+      saved: savedUnwrapGrants(ctx.state, () => sealingKey),
+      // Until the key is read it's as with a policy that isn't known yet: nothing offered, nothing erased.
+      rememberUnwrap: () => (rememberUnwrap() && sealingKey === null ? undefined : rememberUnwrap()),
       // Nothing passes while locked. A lock ends the session grants.
       locked: () => appLockGate.locked || wipeUnderWay(),
       off: keystoreOffByPolicy,
     });
-    onKeystorePolicyChanged(() => consent.policyChanged());
+    onSignOut = (origin) => consent.signedOut(origin);
+    let reading = false;
+    // Read only once a policy needs it: on macOS that can ask the user.
+    const readKey = () => {
+      if (!keystore.available || reading || !rememberUnwrap()) return;
+      reading = true;
+      grantKey()
+        .then((key) => {
+          if (key === null) {
+            console.warn('KeystoreUnwrapGrant=always has no effect: this computer has no secret service to protect the grants.');
+            return;
+          }
+          sealingKey = key;
+          consent.policyChanged();
+        })
+        .catch((error) => console.warn('The key for saved decryption grants could not be read.', error));
+    };
+    onKeystorePolicyChanged(() => {
+      consent.policyChanged();
+      readKey();
+    });
+    readKey();
     if (!keystore.available) return;
     const gate = createKeystoreGate(keystore, consent);
     addWipeStep(async () => consent.clearGrants());
@@ -112,7 +157,8 @@ export const keystoreFeature: Feature = {
     ctx.handle(CHANNEL.keystoreAgree, (event, window, id, peer, options) => answer(() => gate.agree(originOf(event), id, peer, window, handleOf(window), useOptions(options))));
     ctx.handle(CHANNEL.keystoreAccess, (event) => consent.accessState(originOf(event)));
     ctx.handle(CHANNEL.keystoreRevoke, (event) => answer(async () => consent.revoke(originOf(event))));
-    // Sign-out and account switches end session grants. Stored choices belong to the origin.
+    // Sign-out and account switches end session grants. Saved ones go at a sign-out only, which
+    // the page reports by dropping its client certificates (client-certificates.ts).
     ctx.handle(CHANNEL.keystoreClearGrants, () => consent.clearGrants());
   },
 };

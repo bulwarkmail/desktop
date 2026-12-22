@@ -7,7 +7,7 @@
  * Signing asks every time, and takes only the CMS signed attributes (keystore-signed-attrs.ts).
  * A yes for unwrapping holds until 15 minutes pass without a use, or the screen or the app
  * locks, or the account changes. With the managed policy, an explicit Always allow
- * instead holds across sessions for that origin and certificate.
+ * instead holds across sessions for that origin and certificate, until a sign-out there.
  *
  * No Electron in this file: the native dialog and the settings come in as functions, so
  * a plain Node test reaches all of it.
@@ -363,6 +363,16 @@ export class KeystoreConsent {
     this.generation += 1;
     this.listGrants.clear();
     this.unwrapGrants.clear();
+  }
+
+  /**
+   * Someone signed out on this origin: the next person here gets asked. An account switch only
+   * calls clearGrants. A removal that can't be saved holds until the app quits, and goes with
+   * the profile's next save.
+   */
+  signedOut(origin: string): void {
+    this.clearGrants();
+    this.options.saved?.remove((site) => site === origin);
   }
 
   /** Takes back the stored yes and this session's grants. Only ever narrows, so any caller may. */
