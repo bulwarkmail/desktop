@@ -39,6 +39,15 @@ test('unwrapping offers 15 minutes, not a session, unless the key asks each time
   expect(each.detail).toContain(en.perOperation);
 });
 
+test('Always allow replaces only the timed unwrap choice', () => {
+  const grant = keystoreDialog(use('unwrap', { always: true }), en, false, 'en');
+  expect(grant.buttons).toEqual(['Always allow', 'Allow once', 'Deny']);
+  expect(grant.answers).toEqual(['always', 'once', 'deny']);
+  for (const question of [use('sign', { always: true }), use('unwrap', { always: true, perOperation: true })]) {
+    expect(keystoreDialog(question, en, false, 'en').buttons).toEqual([en.allowOnce, en.deny]);
+  }
+});
+
 test('the signing text no longer says it could sign anything, as main checks what it signs', () => {
   expect(en.signDetail).not.toMatch(/anything/);
   expect(keystoreDialog(use('sign'), en, false, 'en').detail).toContain(en.signDetail);
@@ -94,7 +103,7 @@ test('every language has every text, with the placeholders English has', () => {
 
 test('nothing is left in English outside English', () => {
   for (const locale of LOCALES.filter((name) => name !== 'en')) {
-    for (const key of ['allowTimed', 'allowOnce', 'signTitle', 'signDetail', 'unwrapDetail', 'perOperation', 'permission'] as const) {
+    for (const key of ['allowTimed', 'allowAlways', 'allowOnce', 'signTitle', 'signDetail', 'unwrapDetail', 'perOperation', 'permission'] as const) {
       expect(KEYSTORE_TEXT[locale][key], `${locale}.${key}`).not.toBe(en[key]);
     }
   }

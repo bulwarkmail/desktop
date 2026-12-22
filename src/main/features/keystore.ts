@@ -14,25 +14,21 @@
  */
 
 import { BrowserWindow, powerMonitor, type IpcMainInvokeEvent } from 'electron';
+import { APP_ORIGIN } from '../../server/protocol';
 import { CHANNEL, type KeystoreResult } from '../../shared/bridge';
 import { appLockGate } from '../app-lock-gate';
 import { createKeystoreGate, KeystoreConsent, originInList, type ConsentAnswer, type ConsentQuestion, type InstanceAccess, type UseOptions } from '../keystore-consent';
+import { savedUnwrapGrants } from '../keystore-grants';
 import { keystoreDialog } from '../keystore-dialog';
-import { keystoreOffByPolicy, onKeystorePolicyChanged } from '../keystore-policy';
+import { keystoreAllowedOrigins, keystoreOffByPolicy, onKeystorePolicyChanged, rememberUnwrap } from '../keystore-policy';
 import { keystoreTextFor } from '../keystore-strings';
 import { native } from '../native';
 import { keystoreErrorCode } from '../native-loader';
 import type { StateFile } from '../state';
 import { uiLanguageNow } from '../strings';
 import type { Feature } from './index';
+import { addWipeStep, wipeUnderWay } from './local-wipe';
 import { showMessageBox } from '../message-box';
-
-/** KeystoreAllowedOrigins from OS policy, read at each use. Set by features/policies.ts. */
-let allowedByPolicy: () => readonly unknown[] = () => [];
-
-export function setKeystoreAllowedOrigins(read: () => readonly unknown[]): void {
-  allowedByPolicy = read;
-}
 
 async function answer<T>(run: () => Promise<T>): Promise<KeystoreResult<T>> {
   try {
@@ -71,7 +67,7 @@ async function askInDialog(question: ConsentQuestion, window: unknown, standalon
 function instanceAccess(state: StateFile): InstanceAccess {
   const stored = () => state.data.keystoreOrigins ?? [];
   return {
-    allowedByPolicy: (origin) => originInList(allowedByPolicy(), origin),
+    allowedByPolicy: (origin) => originInList(keystoreAllowedOrigins(), origin),
     isStored: (origin) => stored().includes(origin),
     store: (origin) => {
       state.data.keystoreOrigins = [...stored(), origin];
@@ -89,22 +85,25 @@ export const keystoreFeature: Feature = {
   modes: ['standalone', 'instance'],
   setup(ctx) {
     const { keystore } = native();
-    if (!keystore.available) return;
     const standalone = ctx.mode !== 'instance';
+    const access = instanceAccess(ctx.state);
     const consent = new KeystoreConsent({
       ask: (question, window) => askInDialog(question, window, standalone),
-      instance: standalone ? null : instanceAccess(ctx.state),
-      // Refused while locked, and the lock takes what was allowed before it.
-      locked: () => appLockGate.locked,
+      instance: standalone ? null : access,
+      canKeep: (origin) => origin === APP_ORIGIN || access.allowedByPolicy(origin) || access.isStored(origin),
+      saved: savedUnwrapGrants(ctx.state),
+      rememberUnwrap,
+      // Nothing passes while locked. A lock ends the session grants.
+      locked: () => appLockGate.locked || wipeUnderWay(),
       off: keystoreOffByPolicy,
     });
+    onKeystorePolicyChanged(() => consent.policyChanged());
+    if (!keystore.available) return;
     const gate = createKeystoreGate(keystore, consent);
+    addWipeStep(async () => consent.clearGrants());
     powerMonitor.on('lock-screen', () => consent.clearGrants());
     appLockGate.on('locked', (locked) => {
       if (locked) consent.clearGrants();
-    });
-    onKeystorePolicyChanged(() => {
-      if (keystoreOffByPolicy()) consent.clearGrants();
     });
 
     ctx.handle(CHANNEL.keystoreList, (event, window, options) => answer(() => gate.list(originOf(event), window, useOptions(options))));
@@ -112,9 +111,8 @@ export const keystoreFeature: Feature = {
     ctx.handle(CHANNEL.keystoreDecrypt, (event, window, id, data, scheme, options) => answer(() => gate.decrypt(originOf(event), id, data, scheme, window, handleOf(window), useOptions(options))));
     ctx.handle(CHANNEL.keystoreAgree, (event, window, id, peer, options) => answer(() => gate.agree(originOf(event), id, peer, window, handleOf(window), useOptions(options))));
     ctx.handle(CHANNEL.keystoreAccess, (event) => consent.accessState(originOf(event)));
-    ctx.handle(CHANNEL.keystoreRevoke, (event) => consent.revoke(originOf(event)));
-    // At sign-out and account switch, so the next account gets asked. Only narrows: refusals
-    // and an instance's stored yes stay, so any page may call it and none gains by it.
+    ctx.handle(CHANNEL.keystoreRevoke, (event) => answer(async () => consent.revoke(originOf(event))));
+    // Sign-out and account switches end session grants. Stored choices belong to the origin.
     ctx.handle(CHANNEL.keystoreClearGrants, () => consent.clearGrants());
   },
 };

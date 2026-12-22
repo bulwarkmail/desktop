@@ -119,6 +119,8 @@ export interface ShellState {
   keyLossTold?: string;
   /** Instances the user said may use the OS keystore. Revocable in the webmail's settings. */
   keystoreOrigins?: string[];
+  /** Always allow in the decrypt dialog. Only the exact origin and certificate fingerprint. */
+  keystoreUnwrapGrants?: { origin: string; id: string }[];
   /** Origins the user said may see the files they opened recently (features/os-recent.ts). Gone at a wipe. */
   recentFilesOrigins?: string[];
   /** The browser sign-in page's port per mail server, so what a password manager saved keeps matching. */
@@ -146,7 +148,13 @@ const EMPTY: ShellState = { approvedServers: [], corsOrigins: [], windowBounds: 
 
 export class StateFile {
   private timer: NodeJS.Timeout | null = null;
+  private writes = 0;
   readonly data: ShellState;
+
+  /** Every successful save writes the whole profile, including any pending removals. */
+  get revision(): number {
+    return this.writes;
+  }
 
   constructor(private readonly file: string) {
     let loaded: Partial<ShellState> = {};
@@ -172,5 +180,6 @@ export class StateFile {
     const temp = `${this.file}.${process.pid}.tmp`;
     writeFileSync(temp, JSON.stringify(this.data, null, 2));
     renameSync(temp, this.file);
+    this.writes += 1;
   }
 }

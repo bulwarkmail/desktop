@@ -554,7 +554,7 @@ if (allowedOrigin && /^https?:$/.test(window.location.protocol) && window.locati
           agree: (id: string, peerPublicKey: Uint8Array, options?: KeystoreUseOptions) =>
             keystoreAnswer<Uint8Array>(ipcRenderer.invoke(CHANNEL.keystoreAgree, id, peerPublicKey, options)),
           accessState: (): Promise<KeystoreAccessState> => ipcRenderer.invoke(CHANNEL.keystoreAccess),
-          revokeAccess: (): Promise<void> => ipcRenderer.invoke(CHANNEL.keystoreRevoke),
+          revokeAccess: () => keystoreAnswer<void>(ipcRenderer.invoke(CHANNEL.keystoreRevoke)),
           clearGrants: (): Promise<void> => ipcRenderer.invoke(CHANNEL.keystoreClearGrants),
         },
       }

@@ -768,6 +768,16 @@ test.describe('values that make no sense', () => {
   });
 });
 
+test('only a forced KeystoreUnwrapGrant can offer Always allow', () => {
+  expect(snapshot().KeystoreUnwrapGrant.value).toBe('15m');
+  expect(snapshot({ KeystoreUnwrapGrant: '15m' }).KeystoreUnwrapGrant).toMatchObject({ value: '15m', locked: true });
+  expect(snapshot({ KeystoreUnwrapGrant: 'forever' }).KeystoreUnwrapGrant).toMatchObject({ value: '15m', invalid: 'unknown_value' });
+  expect(snapshot({}, { KeystoreUnwrapGrant: 'always' }).KeystoreUnwrapGrant).toMatchObject({ value: '15m', locked: false });
+  const forced = snapshot({ KeystoreUnwrapGrant: 'always' });
+  expect(forced.KeystoreUnwrapGrant).toMatchObject({ value: 'always', locked: true });
+  expect(pagePolicySnapshot(forced).KeystoreUnwrapGrant.value).toBe('15m');
+});
+
 test.describe('what a recommendation can do', () => {
   test('nothing, where there is no user\'s choice to sit under', () => {
     for (const key of ['AppLockRequired', 'TelemetryAllowed', 'CrashReportsAllowed', 'AutoUpdate'] as const) {
