@@ -268,7 +268,10 @@ jobs:
   macos:
     name: macOS (universal)
     needs: prepare
-    runs-on: macos-latest
+    # The repository variable MACOS_RUNNER picks another image when GitHub has no arm64 Mac
+    # free, without a push, which would publish a beta. `macos-26-intel` builds the same
+    # universal app: both halves are compiled for their own architecture on either machine.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
     # Apple's notarization usually answers in minutes, but can take an hour or more, the
     # first submissions of a team especially.
     timeout-minutes: 180
