@@ -140,7 +140,7 @@ test.describe('the packaged app', () => {
         '$found | ForEach-Object { $_.Current.Name } | Where-Object { $_ }',
       ].join('; ');
       const names = () => spawnSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8' }).stdout;
-      await expect.poll(names, { timeout: 40_000, intervals: [1000] }).toMatch(/Welcome to Bulwark|Willkommen bei Bulwark/);
+      await expect.poll(names, { timeout: 40_000, intervals: [1000] }).toMatch(/How do you want to use Bulwark|Wie möchten Sie Bulwark nutzen/);
     } finally {
       child.kill();
       spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore' });
