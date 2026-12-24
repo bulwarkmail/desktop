@@ -171,18 +171,57 @@ test('an app that was set up before asks nothing, whoever signs in', async () =>
   await expect(dialog(page)).toHaveCount(0);
 });
 
-test('a webmail that doesn\'t know the pages: the mail as always, and nobody is asked after an update', async () => {
-  test.skip(!INSTANCE, 'needs BULWARK_TEST_INSTANCE');
-  const { app, profile } = await start('first-old', { args: ['--bulwark-test-first-run', `--instance=${INSTANCE}`] });
+// BULWARK_TEST_OLD_INSTANCE: a server with a webmail from before the pages, such as 1.25.1.
+test('an older webmail doesn\'t know the pages: the mail as always, and the next start has nothing left to ask', async () => {
+  const old = process.env.BULWARK_TEST_OLD_INSTANCE ?? '';
+  test.skip(!old, 'needs BULWARK_TEST_OLD_INSTANCE');
+  const { app, page: first, profile } = await start('first-old');
+  await chooseConnection(first, 'server');
+  await first.fill('#url', old);
+  await first.click('#server-continue');
+  await first.click('#privacy-continue');
   const page = await mailWindow(app);
-  // An older webmail doesn't look for this part of the bridge. The page here is held off it.
-  await page.context().route('**/*first-run*', (route) => route.abort());
-  await answerSettings(app, page, 'none');
-  expect(await page.evaluate(() => (window as unknown as { bulwarkDesktop: { version: number; firstRun: { due(): Promise<boolean> } } }).bulwarkDesktop.firstRun.due())).toBe(true);
-  expect(await page.evaluate(() => (window as unknown as { bulwarkDesktop: { version: number } }).bulwarkDesktop.version)).toBe(1);
+  expect(state(profile).firstRun).toBe(true);
   await signInAt(page);
-  // The first sign-in ends it for the next start, whether or not the page asked.
-  await expect.poll(() => state(profile).firstRun, { timeout: 45_000 }).toBeUndefined();
+  await expect(mailList(page)).toBeVisible({ timeout: 45_000 });
+  await page.waitForTimeout(6000);
+  await expect(dialog(page)).toHaveCount(0);
+  await page.screenshot({ path: path.join(SCREENSHOTS, 'first-run-old-webmail.png') });
+  // The update of that server months later asks nobody who has used the app since.
+  await expect.poll(() => state(profile).firstRun).toBeUndefined();
+});
+
+// POLICY: what /etc/bulwark/policies.json holds, written as root before the run. One case per run.
+test.describe('under the organisation\'s policy', () => {
+  const policy = JSON.parse(process.env.POLICY || '{}') as Record<string, unknown>;
+  const has = (key: string) => key in policy;
+
+  test('a server it sets opens at once, with no page before it', async () => {
+    test.skip(!has('InstanceUrl') || has('AllowStandalone'), 'needs POLICY with InstanceUrl');
+    const { app } = await start('first-policy');
+    const page = await mailWindow(app);
+    await page.locator('#username').waitFor({ timeout: 60_000 });
+    expect(app.windows()).toHaveLength(1);
+  });
+
+  test('without the app on its own, the address is the first page', async () => {
+    test.skip(!has('AllowStandalone') || has('InstanceUrl'), 'needs POLICY with AllowStandalone');
+    const { page } = await start('first-policy');
+    await expect(page.locator('#server-title')).toBeFocused();
+    await expect(page.locator('#server .step')).toHaveText('Step 1 of 2');
+    await expect(page.locator('#server-back')).toHaveCount(0);
+    await page.screenshot({ path: path.join(SCREENSHOTS, 'first-run-policy-server-only.png') });
+  });
+
+  test('a server it sets beside the app on its own: the choice when asked for, without an address to type', async () => {
+    test.skip(!has('AllowStandalone') || !has('InstanceUrl'), 'needs POLICY with both');
+    const { app, page } = await start('first-policy', { state: { askConnection: true, previousConnection: { mode: 'standalone' }, privacy: { asked: true } } });
+    await expect(page.locator('#choose-alone')).toBeChecked();
+    await page.check('#choose-server');
+    await page.click('#choice-continue');
+    const mail = await mailWindow(app);
+    expect(new URL(mail.url()).origin).toBe(new URL(String(policy.InstanceUrl)).origin);
+  });
 });
 
 test.describe('the choice, when the connection is changed', () => {
