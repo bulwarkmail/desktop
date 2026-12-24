@@ -22,7 +22,7 @@
 
 import { app, BrowserWindow, Menu, shell, type MenuItem, type MenuItemConstructorOptions } from 'electron';
 import { CHANNEL, type MenuBarEntry, type MenuBarEvent, type MenuBarItem, type MenuBarMenu, type MenuBarReport, type MenuState } from '../shared/bridge';
-import { assignMnemonics, barItemsOf, closeIsForPage, enabledWhileLocked, findBarItem, holdsOsMenuLine, pageBarMayRun, tidySeparators, windowMenuNames, type BarSourceItem } from './menu-text';
+import { assignMnemonics, barItemsOf, closeIsForPage, enabledWhileLocked, findBarItem, holdsOsMenuLine, pageBarMayRun, pageShowsTabs, tidySeparators, windowMenuNames, type BarSourceItem } from './menu-text';
 import { strings } from './strings';
 import { noteUserGesture, takePick } from './user-gesture';
 import type { WelcomePage } from './policy-start';
@@ -81,7 +81,7 @@ export function sectionOf(state: MenuState | undefined): AppSection {
 
 /** What decides which menus and lines there are, so a change means a new menu. */
 export function menuShapeOf(state: MenuState | undefined): string {
-  return `${sectionOf(state)}|${state?.['compose.send'] !== undefined}|${state?.['shortcuts.singleKeys'] === false}|${starredNow(state)}`;
+  return `${sectionOf(state)}|${state?.['compose.send'] !== undefined}|${state?.['shortcuts.singleKeys'] === false}|${starredNow(state)}|${pageShowsTabs(state)}`;
 }
 
 /** The message (or every one selected) is starred: Message > Star says "Remove star" (desktop-p3-14). */
@@ -301,6 +301,11 @@ export class MenuController {
     void window.webContents.executeJavaScript('0', true).catch(() => {}).finally(() => {
       if (!window.isDestroyed()) window.webContents.send(CHANNEL.menuCommand, id);
     });
+  }
+
+  private showsTabs(): boolean {
+    const window = this.target('tabs.reopen');
+    return pageShowsTabs(window ? this.stateByWindow.get(window) : undefined);
   }
 
   /** The tab in front, in a page that has several. Otherwise the window, as its close button does. */
@@ -642,6 +647,13 @@ export class MenuController {
           accelerator: mac ? 'Cmd+`' : 'Ctrl+`',
           click: () => windows?.cycle(1),
         },
+        // Only in a page that shows tabs: it reports these, and any other page has no use for them.
+        ...(this.showsTabs() ? [
+          { type: 'separator' } as MenuItemConstructorOptions,
+          this.command('tabs.next', text.menuNextTab, { accelerator: 'Ctrl+Tab' }),
+          this.command('tabs.previous', text.menuPreviousTab, { accelerator: 'Ctrl+Shift+Tab' }),
+          this.command('tabs.reopen', text.menuReopenTab, { accelerator: 'CmdOrCtrl+Shift+T' }),
+        ] : []),
         ...(mac ? [{ type: 'separator' } as MenuItemConstructorOptions, { role: 'front' } as MenuItemConstructorOptions] : []),
         ...this.windowEntries(),
       ],

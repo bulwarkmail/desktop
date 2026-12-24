@@ -22,9 +22,20 @@ export function showShortcutBuiltIn(platform: string): string {
 /** What switching it on gave before: the composer's Bcc key. */
 const OLD_SHOW_SHORTCUT = 'CommandOrControl+Shift+B';
 
-/** Stored settings as they apply now: the old built-in key, which nobody picked, becomes the new one. */
-export function currentOsSettings<T extends { showShortcut?: string | null }>(stored: T, platform: string): T {
-  return stored.showShortcut === OLD_SHOW_SHORTCUT ? { ...stored, showShortcut: showShortcutBuiltIn(platform) } : stored;
+/**
+ * Stored settings as they apply now: the old built-in key, which nobody picked, becomes the
+ * new one. So does Ctrl+Shift+T, which could be picked until the app's own menu got it
+ * (Reopen closed tab): as a global key it would never reach that menu.
+ */
+export function currentOsSettings<T extends { showShortcut?: string | null; quickComposeShortcut?: string | null }>(stored: T, platform: string): T {
+  const now = { ...stored };
+  if (stored.showShortcut === OLD_SHOW_SHORTCUT || isReopenTabKey(stored.showShortcut, platform)) now.showShortcut = showShortcutBuiltIn(platform);
+  if (isReopenTabKey(stored.quickComposeShortcut, platform)) now.quickComposeShortcut = quickComposeBuiltIn(platform);
+  return now;
+}
+
+function isReopenTabKey(value: string | null | undefined, platform: string): boolean {
+  return !!value && namedShortcut(value, platform) === REOPEN_TAB_KEY;
 }
 /** Same as HANDOFF_MAX_BYTES in the webmail: it wouldn't take more. */
 export const MAX_LAUNCH_FILE_BYTES = 100 * 1024 * 1024;
@@ -89,11 +100,12 @@ const SHORTCUT_MODIFIERS: Record<string, string> = {
 const RESERVED_SHORTCUTS = new Set(['cmd+shift+A', 'cmd+shift+C', 'cmd+shift+V', 'cmd+shift+X', 'cmd+shift+Z']);
 /**
  * The app's own keys with two modifiers: the composer's (Cc, Bcc, schedule send) and the
- * menus' (new message, new window, Save as PDF, reply all, forward). A global key is taken
+ * menus' (new message, new window, Save as PDF, reply all, forward, reopen closed tab). A global key is taken
  * before any window sees it, so one of these would stop working in Bulwark itself.
  * Same list as APP_KEYS in the webmail's lib/desktop/shortcut-keys.ts.
  */
-const APP_KEYS = new Set(['cmd+shift+B', 'cmd+shift+C', 'cmd+shift+ENTER', 'cmd+shift+M', 'cmd+shift+N', 'cmd+shift+S', 'cmd+shift+R', 'cmd+shift+F']);
+const REOPEN_TAB_KEY = 'cmd+shift+T';
+const APP_KEYS = new Set(['cmd+shift+B', 'cmd+shift+C', 'cmd+shift+ENTER', 'cmd+shift+M', 'cmd+shift+N', 'cmd+shift+S', 'cmd+shift+R', 'cmd+shift+F', REOPEN_TAB_KEY]);
 const RESERVED_ON_MAC = new Set([
   'cmd+shift+3', 'cmd+shift+4', 'cmd+shift+5', 'cmd+shift+Q',
   'cmd+ctrl+Q', 'cmd+ctrl+F',
@@ -107,22 +119,28 @@ const RESERVED_ON_MAC = new Set([
  * It also keeps a page from storing what Electron's register throws on at every start.
  */
 export function isAccelerator(value: unknown, platform: string = process.platform): value is string {
-  if (typeof value !== 'string' || value.length > 64) return false;
+  if (typeof value !== 'string') return false;
+  const named = namedShortcut(value, platform);
+  return !!named && !RESERVED_SHORTCUTS.has(named) && !APP_KEYS.has(named) && !(platform === 'darwin' && RESERVED_ON_MAC.has(named));
+}
+
+/** A shortcut in the form the lists above have, however it is written. Null for one that can't be a global key. */
+function namedShortcut(value: string, platform: string): string | null {
+  if (value.length > 64) return null;
   const parts = value.split('+');
   const key = parts.pop() ?? '';
-  if (!SHORTCUT_KEY.test(key)) return false;
+  if (!SHORTCUT_KEY.test(key)) return null;
   const mac = platform === 'darwin';
   const modifiers: string[] = [];
   for (const part of parts) {
     const name = SHORTCUT_MODIFIERS[part.toLowerCase()];
-    if (!name) return false;
+    if (!name) return null;
     // Off a Mac, Ctrl and CommandOrControl are one key.
     modifiers.push(name === 'ctrl' && !mac ? 'cmd' : name);
   }
   const distinct = new Set(modifiers);
-  if (distinct.size !== modifiers.length || distinct.size < 2 || !(distinct.has('cmd') || distinct.has('ctrl'))) return false;
-  const named = `${[...distinct].sort().join('+')}+${key.toUpperCase()}`;
-  return !RESERVED_SHORTCUTS.has(named) && !APP_KEYS.has(named) && !(mac && RESERVED_ON_MAC.has(named));
+  if (distinct.size !== modifiers.length || distinct.size < 2 || !(distinct.has('cmd') || distinct.has('ctrl'))) return null;
+  return `${[...distinct].sort().join('+')}+${key.toUpperCase()}`;
 }
 
 /** What a page may change: known keys of the right type, nothing else. */

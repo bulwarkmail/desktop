@@ -230,6 +230,11 @@ export function closeIsForPage(state: Record<string, unknown> | undefined, locke
   return entry === true;
 }
 
+/** A page with tabs says whether a closed one can come back, also while there is none to bring back. */
+export function pageShowsTabs(state: Record<string, unknown> | undefined): boolean {
+  return state?.['tabs.reopen'] !== undefined;
+}
+
 const WINDOW_NAME_MAX = 50;
 
 /**

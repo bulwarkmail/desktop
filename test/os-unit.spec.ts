@@ -318,6 +318,15 @@ test.describe('the keys a page may hold for every app', () => {
     expect(showShortcutBuiltIn('darwin')).toBe('CommandOrControl+Alt+B');
   });
 
+  test('Ctrl+Shift+T is the app\'s own now: it can\'t be picked, and one picked before moves to the built-in key', () => {
+    expect(cleanSettingsPatch({ showShortcut: 'CommandOrControl+Shift+T' })).toEqual({});
+    for (const keys of ['CommandOrControl+Shift+T', 'Shift+Ctrl+t']) {
+      expect(currentOsSettings({ showShortcut: keys, quickComposeShortcut: keys }, 'linux')).toEqual({ showShortcut: 'CommandOrControl+Alt+B', quickComposeShortcut: quickComposeBuiltIn('linux') });
+    }
+    // Off, or another key: as it was.
+    expect(currentOsSettings({ showShortcut: null, quickComposeShortcut: 'CommandOrControl+Alt+T' }, 'win32')).toEqual({ showShortcut: null, quickComposeShortcut: 'CommandOrControl+Alt+T' });
+  });
+
   test('the old built-in Ctrl+Shift+B, stored by switching it on, becomes the new one; a key someone chose stays', () => {
     expect(currentOsSettings({ showShortcut: 'CommandOrControl+Shift+B' }, 'win32')).toEqual({ showShortcut: 'CommandOrControl+Alt+F11' });
     expect(currentOsSettings({ showShortcut: 'CommandOrControl+Shift+B' }, 'linux')).toEqual({ showShortcut: 'CommandOrControl+Alt+B' });
