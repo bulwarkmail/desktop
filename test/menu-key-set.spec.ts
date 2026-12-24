@@ -8,6 +8,8 @@ import { fakeOsIntegration, launchStandalone, removeProfile, requireAccount, sig
  */
 
 const SERVER = (STALWARTS.find((server) => server.label === process.env.BULWARK_TEST_SERVER) ?? STALWARTS[0]).url;
+/** BULWARK_TEST_ARGS, a JSON list, adds switches: for a server on a throwaway certificate. */
+const ARGS = JSON.parse(process.env.BULWARK_TEST_ARGS || '[]') as string[];
 const IDS = ['message.forward', 'message.archive', 'edit.search', 'file.open', 'go.mail', 'go.nextMessage'];
 
 const keys = (app: ElectronApplication): Promise<Record<string, string | null>> => app.evaluate(({ Menu }, ids) => {
@@ -19,8 +21,8 @@ const keys = (app: ElectronApplication): Promise<Record<string, string | null>> 
 async function useKeys(page: Page, keySet: 'bulwark' | 'thunderbird'): Promise<void> {
   await page.addInitScript((value) => {
     const stored = localStorage.getItem('settings-storage');
-    if (!stored) return;
-    const all = JSON.parse(stored);
+    // Nothing is stored until a setting changes.
+    const all = stored ? JSON.parse(stored) : { state: {}, version: 18 };
     all.state.keySet = value;
     localStorage.setItem('settings-storage', JSON.stringify(all));
   }, keySet);
@@ -36,7 +38,7 @@ test.describe('the menu follows the set of keys', () => {
   test.beforeAll(async () => {
     requireAccount();
     profile = tempProfile('menu-key-set');
-    ({ app, page } = await launchStandalone(profile));
+    ({ app, page } = await launchStandalone(profile, ...ARGS));
     await fakeOsIntegration(app);
     await signIn(page, SERVER);
   });

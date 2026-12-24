@@ -10,7 +10,8 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const MAIN = path.join(ROOT, 'dist', 'main.mjs');
 
 export const APP_ORIGIN = 'https://app.bulwark.localhost';
-export const STALWARTS = [
+// BULWARK_TEST_STALWART: a mail server of one's own, instead of the two test servers.
+export const STALWARTS = process.env.BULWARK_TEST_STALWART ? [{ label: 'own', url: process.env.BULWARK_TEST_STALWART }] : [
   { label: '1.0', url: 'https://stalwart-1.internal.bulwarkmail.org' },
   { label: '0.16', url: 'https://stalwart.internal.bulwarkmail.org' },
 ];
