@@ -6,8 +6,8 @@ import { firstPageUrl, isNoJmapDomain, parseWelcomeAddress, parseWelcomeEmail, w
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const STRINGS = JSON.parse(readFileSync(path.join(ROOT, 'src/pages/welcome-strings.json'), 'utf8')) as Record<string, Record<string, string>>;
-// The webmail's 30 languages: the first-run page is the first thing anyone sees.
-const LANGUAGES = ['ar', 'ca', 'cs', 'da', 'de', 'en', 'es', 'et', 'fa', 'fr', 'he', 'hu', 'it', 'ja', 'ko', 'lv', 'mn', 'nb', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'th', 'tr', 'uk', 'vi', 'zh', 'zh-TW'];
+// The webmail's 34 languages: the first-run page is the first thing anyone sees.
+const LANGUAGES = ['ar', 'ca', 'cs', 'da', 'de', 'el', 'en', 'es', 'et', 'fa', 'fr', 'he', 'hu', 'it', 'ja', 'ko', 'lv', 'mn', 'nb', 'nl', 'nn', 'pl', 'pt', 'ro', 'ru', 'sk', 'sl', 'sv', 'th', 'tr', 'uk', 'vi', 'zh', 'zh-TW'];
 
 test.describe('the first-run address field', () => {
   test('takes a bare host and adds https', () => {
@@ -83,18 +83,16 @@ test.describe('the first-run strings', () => {
       expect(Object.keys(STRINGS[language]).sort(), language).toEqual(keys);
       for (const key of keys) {
         expect(STRINGS[language][key].trim(), `${language}.${key}`).not.toBe('');
-        if (language !== 'en' && !['connect', 'back'].includes(key) && STRINGS[language][key] === STRINGS.en[key]) throw new Error(`${language}.${key} is the English text`);
+        if (language !== 'en' && key !== 'back' && STRINGS[language][key] === STRINGS.en[key]) throw new Error(`${language}.${key} is the English text`);
       }
     }
   });
 
   test('say what works, in plain words', () => {
-    // The first screen asks for an email address, in plain words: no protocol or server names.
-    expect(STRINGS.en.intro).toBe('Sign in with your email address.');
-    expect(STRINGS.en.orgLink).toBe('My organisation gave me a Bulwark web address');
+    // The choice is made without knowing what an instance, standalone or JMAP is.
     for (const language of LANGUAGES)
-      for (const key of ['title', 'intro', 'emailLabel', 'continueLabel', 'orgLink']) expect(STRINGS[language][key], `${language}.${key}`).not.toMatch(/JMAP|Stalwart|Fastmail/);
-    expect(STRINGS.en.instanceTitle).toBe("Connect to your organisation's Bulwark");
+      for (const key of ['choiceTitle', 'serverChoice', 'serverChoiceText', 'aloneChoice', 'aloneChoiceText', 'serverLead', 'urlLabel', 'intro', 'emailLabel']) expect(STRINGS[language][key], `${language}.${key}`).not.toMatch(/JMAP|Stalwart|Fastmail|standalone|\binstance\b/i);
+    for (const language of LANGUAGES) expect(STRINGS[language].step, language).toMatch(/\{n\}.*\{total\}|\{total\}.*\{n\}/);
     // Gmail, Outlook.com and iCloud: what doesn't work, what does, and nothing about protocols.
     expect(STRINGS.en.noJmap).toBe("Bulwark can't sign in to Gmail, Outlook.com or iCloud yet. It works with mail services such as Fastmail and with Stalwart mail servers.");
     for (const language of LANGUAGES)
@@ -114,6 +112,7 @@ test.describe('the first-run strings', () => {
     expect(pick(['zh-Hant-HK'])).toBe('zh-TW');
     expect(pick(['zh-CN'])).toBe('zh');
     expect(pick(['no'])).toBe('nb');
+    expect(pick(['nn-NO'])).toBe('nn');
     expect(pick(['pt-BR'])).toBe('pt');
     expect(pick(['xx', 'it-IT'])).toBe('it');
     expect(pick(['xx'])).toBe('en');
@@ -127,7 +126,7 @@ test.describe('the built first-run page', () => {
     const html = readFileSync(built, 'utf8');
     const script = /<script>([\s\S]*)<\/script>/.exec(html)![1];
     expect(script).not.toContain('__WELCOME_STRINGS__');
-    expect(script).toContain('Sign in with your email address.');
+    expect(script).toContain('How do you want to use Bulwark?');
     const hash = createHash('sha256').update(script).digest('base64');
     expect(html).toContain(`script-src 'sha256-${hash}'`);
   });

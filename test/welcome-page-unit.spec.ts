@@ -20,11 +20,10 @@ function builtPage(): string {
 }
 
 interface Options {
-  /** What main answers to the email step. */
-  emailAnswer?: { ok: boolean; error?: string; next?: string };
-  dark?: boolean | null;
-  /** The step main asks for: 'org' after "Use my organisation's Bulwark instead". */
-  page?: 'org';
+  /** What main answers to a choice. */
+  answer?: { ok: boolean; error?: string; next?: string };
+  /** Of what main tells the page: the rest is a first run with everything open. */
+  options?: Record<string, unknown>;
 }
 
 async function open(page: Page, options: Options = {}): Promise<void> {
@@ -32,32 +31,93 @@ async function open(page: Page, options: Options = {}): Promise<void> {
     const calls: unknown[] = [];
     (window as unknown as { calls: unknown[] }).calls = calls;
     (window as unknown as { bulwarkWelcome: unknown }).bulwarkWelcome = {
-      options: { allowStandalone: true, instanceUrl: null, urlLocked: false, page: opts.page ?? null, askTelemetry: true, askCrashReports: true, dark: opts.dark ?? null },
+      options: { allowStandalone: true, mode: 'instance', instanceUrl: null, urlLocked: false, page: null, askTelemetry: true, askCrashReports: true, ...opts.options },
       choose: async (choice: unknown) => {
         calls.push(['choose', choice]);
-        return opts.emailAnswer ?? { ok: true, next: 'privacy' };
+        return opts.answer ?? { ok: true, next: 'privacy' };
       },
-      answerPrivacy: async () => ({ ok: true }),
+      answerPrivacy: async (answers: unknown) => {
+        calls.push(['answerPrivacy', answers]);
+        return { ok: true };
+      },
       openLink: (name: string) => calls.push(['openLink', name]),
-      fit: (height: number) => calls.push(['fit', height]),
     };
   }, options);
+  await page.setViewportSize({ width: 600, height: 600 });
   await page.goto(`data:text/html;charset=utf-8;base64,${Buffer.from(builtPage()).toString('base64')}`);
-  await page.locator(options.page === 'org' ? '#url' : '#email').waitFor();
+  await page.locator('form:visible').waitFor();
 }
 
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { calls: unknown[] }).calls);
+const shown = (page: Page) => page.locator('form:visible').getAttribute('id');
+const step = (page: Page) => page.locator('form:visible .step').textContent();
 
 test.use({ locale: 'en-US' });
 
-test.describe('the first-run page', () => {
+test.describe('the first-run pages', () => {
+  test('ask for the choice first, with a server chosen, and Enter goes on to its address', async ({ page }) => {
+    await open(page);
+    expect(await shown(page)).toBe('choice');
+    await expect(page.locator('#choice-title')).toHaveText(text.choiceTitle);
+    await expect(page.locator('#choice-title')).toBeFocused();
+    await expect(page.locator('#choose-server')).toBeChecked();
+    expect(await step(page)).toBe('Step 1 of 3');
+    await page.keyboard.press('Enter');
+    expect(await shown(page)).toBe('server');
+    await expect(page.locator('#server-title')).toBeFocused();
+    expect(await step(page)).toBe('Step 2 of 3');
+    // Typing goes into the field without a click on it first.
+    await page.keyboard.type('mail.example.org');
+    await expect(page.locator('#url')).toHaveValue('mail.example.org');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#privacy-title')).toBeFocused();
+    expect(await step(page)).toBe('Step 3 of 3');
+    await page.keyboard.press('Enter');
+    expect(await calls(page)).toEqual([['choose', { mode: 'instance', url: 'mail.example.org' }], ['answerPrivacy', { telemetry: false, crashReports: false }]]);
+  });
+
+  test('the arrows reach the other choice, and Enter on it goes to the email address', async ({ page }) => {
+    await open(page);
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('#choose-server')).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('#choose-alone')).toBeChecked();
+    await page.keyboard.press('Enter');
+    expect(await shown(page)).toBe('account');
+    await page.keyboard.type('sam@example.org');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#privacy')).toBeVisible();
+    expect(await calls(page)).toEqual([['choose', { mode: 'standalone', email: 'sam@example.org' }]]);
+  });
+
+  test('Back works on every page and keeps what was typed and ticked', async ({ page }) => {
+    await open(page);
+    await page.click('#choice-continue');
+    await page.fill('#url', 'mail.example.org');
+    await page.click('#server-continue');
+    await page.check('#telemetry');
+    await page.click('#privacy-back');
+    expect(await shown(page)).toBe('server');
+    await expect(page.locator('#url')).toHaveValue('mail.example.org');
+    await page.click('#server-back');
+    await page.check('#choose-alone');
+    await page.click('#choice-continue');
+    await page.fill('#email', 'sam@example.org');
+    await page.click('#account-continue');
+    await expect(page.locator('#telemetry')).toBeChecked();
+    await page.click('#privacy-back');
+    await expect(page.locator('#email')).toHaveValue('sam@example.org');
+    await page.click('#account-back');
+    await expect(page.locator('#choose-alone')).toBeChecked();
+  });
+
   test('Gmail and the like: what works, and a Learn more that names a page, never an address', async ({ page }) => {
-    await open(page, { emailAnswer: { ok: false, error: 'no_jmap' } });
+    await open(page, { answer: { ok: false, error: 'no_jmap' }, options: { mode: 'standalone' } });
+    await page.click('#choice-continue');
     await page.fill('#email', 'sam@gmail.com');
-    await page.click('#standalone');
+    await page.click('#account-continue');
     await expect(page.locator('#email-error-text')).toHaveText(text.noJmap);
-    await expect(page.locator('#email-error')).not.toContainText('JMAP');
-    await expect(page.locator('#email-error-link')).toHaveText(text.learnMore);
+    await expect(page.locator('#email')).toBeFocused();
     await page.click('#email-error-link');
     expect(await calls(page)).toContainEqual(['openLink', 'providers']);
     // Not a dead end: the field takes another address, and the line goes.
@@ -66,97 +126,75 @@ test.describe('the first-run page', () => {
     await expect(page.locator('#email')).not.toHaveAttribute('aria-invalid', 'true');
   });
 
-  test("opens on the web address step when the user asked for their organisation's Bulwark (desktop#5)", async ({ page }) => {
-    await open(page, { page: 'org' });
-    await expect(page.locator('#url')).toBeVisible();
-    await expect(page.locator('#url')).toBeFocused();
-    await expect(page.locator('#email')).toBeHidden();
-    // Back still leads to the email step.
-    await page.click('#org-back');
-    await expect(page.locator('#email')).toBeVisible();
-  });
-
-  test('opens on the email step otherwise', async ({ page }) => {
-    await open(page);
-    await expect(page.locator('#email')).toBeVisible();
-    await expect(page.locator('#url')).toBeHidden();
-  });
-
-  test('a web address in the email field leads to the organisation step, with it filled in', async ({ page }) => {
-    await open(page, { emailAnswer: { ok: false, error: 'web_address' } });
+  test("a web address in the email field leads to the server's page, with it filled in", async ({ page }) => {
+    await open(page, { answer: { ok: false, error: 'web_address' }, options: { mode: 'standalone' } });
+    await page.click('#choice-continue');
     await page.fill('#email', 'mail.example.com');
-    await page.click('#standalone');
+    await page.click('#account-continue');
     await expect(page.locator('#email-error-text')).toHaveText(text.webAddress);
-    await expect(page.locator('#email-error-link')).toHaveText(text.webAddressLink);
     await page.click('#email-error-link');
-    await expect(page.locator('#url')).toBeVisible();
     await expect(page.locator('#url')).toHaveValue('mail.example.com');
-    await expect(page.locator('#url')).toBeFocused();
-    // Back: the old line under Email is gone.
-    await page.click('#org-back');
-    await expect(page.locator('#email')).toBeVisible();
+    await page.click('#server-back');
+    await expect(page.locator('#choose-server')).toBeChecked();
+    // The old line under Email is gone.
+    await page.check('#choose-alone');
+    await page.click('#choice-continue');
     await expect(page.locator('#email-error')).toBeHidden();
-    await expect(page.locator('#email')).not.toHaveAttribute('aria-invalid', 'true');
   });
 
-  test('looks like the sign-in page: logo, a primary Continue and Connect, an outline Back, and "Bulwark" as the title throughout', async ({ page }) => {
+  test('leave out what is answered already', async ({ page }) => {
+    // Only a server is allowed: its address is the first page, with nothing to go back to.
+    await open(page, { options: { allowStandalone: false } });
+    expect(await shown(page)).toBe('server');
+    await expect(page.locator('#server-back')).toHaveCount(0);
+    expect(await step(page)).toBe('Step 1 of 2');
+  });
+
+  test('a server the organisation set needs no address, and one page alone counts no steps', async ({ page }) => {
+    await open(page, { answer: { ok: true }, options: { urlLocked: true, instanceUrl: 'https://mail.example.org/', askTelemetry: false, askCrashReports: false } });
+    expect(await step(page)).toBe('');
+    await page.check('#choose-alone');
+    expect(await step(page)).toBe('Step 1 of 2');
+    await page.check('#choose-server');
+    await page.click('#choice-continue');
+    expect(await calls(page)).toEqual([['choose', { mode: 'instance', url: 'https://mail.example.org/' }]]);
+  });
+
+  test("open on what is set now, and on the web address for \"Use my organisation's Bulwark instead\"", async ({ page }) => {
+    await open(page, { options: { mode: 'standalone' } });
+    await expect(page.locator('#choose-alone')).toBeChecked();
+    await page.goto('about:blank');
+    await open(page, { options: { page: 'org', instanceUrl: 'https://mail.example.org/' } });
+    expect(await shown(page)).toBe('server');
+    await expect(page.locator('#url')).toHaveValue('https://mail.example.org/');
+    await page.click('#server-back');
+    expect(await shown(page)).toBe('choice');
+  });
+
+  test('stay whole at twice the text size: nothing sticks out sideways, and the buttons are in reach', async ({ page }) => {
     await open(page);
-    await expect(page.locator('.card svg.logo')).toHaveAttribute('aria-label', 'Bulwark');
-    await expect(page).toHaveTitle('Bulwark');
-    await expect(page.locator('#standalone')).toHaveClass(/\bprimary\b/);
-    const primary = await page.locator('#standalone').evaluate((el) => getComputedStyle(el).backgroundColor);
-    expect(primary).toBe('rgb(24, 90, 234)');
-    await page.click('#instance');
-    await expect(page).toHaveTitle('Bulwark');
-    await expect(page.locator('#connect')).toHaveClass(/\bprimary\b/);
-    await expect(page.locator('#org-back')).toHaveClass(/\bsecondary\b/);
-    await page.click('#org-back');
-    await page.fill('#email', 'sam@example.org');
-    await page.click('#standalone');
-    await page.locator('#privacy.open').waitFor();
-    await expect(page).toHaveTitle('Bulwark');
-    await expect(page.locator('#continue')).toHaveClass(/\bprimary\b/);
-    await expect(page.locator('#back')).toHaveClass(/\bsecondary\b/);
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    for (const next of ['#choice-continue', '#server-continue', '#privacy-continue']) {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), next).toBe(true);
+      await expect(page.locator(next)).toBeInViewport({ ratio: 1 });
+      if (next === '#server-continue') await page.fill('#url', 'mail.example.org');
+      await page.click(next);
+    }
   });
+});
 
-  test('asks main for the height of its card, so the window has no empty half', async ({ page }) => {
-    await open(page);
-    await expect.poll(async () => (await calls(page)).filter((call) => (call as unknown[])[0] === 'fit').length).toBeGreaterThan(0);
-    const card = await page.locator('#card').evaluate((el) => el.getBoundingClientRect().height);
-    const fits = (await calls(page)).filter((call) => (call as unknown[])[0] === 'fit').map((call) => (call as [string, number])[1]);
-    expect(fits.at(-1)).toBe(Math.ceil(card) + 48);
-  });
-
-  test('dark as the app was last, whatever the system says', async ({ page }) => {
-    await open(page, { dark: true });
-    await expect(page.locator('html')).toHaveClass(/\bdark\b/);
-    await page.emulateMedia({ colorScheme: 'light' });
-    await expect(page.locator('html')).toHaveClass(/\bdark\b/);
-    expect(await page.locator('#standalone').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(250, 250, 250)');
-  });
-
-  test('light as the app was last, whatever the system says', async ({ page }) => {
-    await page.emulateMedia({ colorScheme: 'dark' });
-    await open(page, { dark: false });
-    await expect(page.locator('html')).not.toHaveClass(/dark/);
-  });
-
-  test('follows the system while open when the app has no theme yet', async ({ page }) => {
-    await page.emulateMedia({ colorScheme: 'light' });
-    await open(page, { dark: null });
-    await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
-    await page.emulateMedia({ colorScheme: 'dark' });
-    await expect(page.locator('html')).toHaveClass(/\bdark\b/);
-  });
-
-  test('going to the organisation step and back clears the old line under Email', async ({ page }) => {
-    await open(page, { emailAnswer: { ok: false, error: 'email_invalid' } });
-    await page.fill('#email', 'sam');
-    await page.click('#standalone');
-    await expect(page.locator('#email-error-text')).toHaveText(text.emailInvalid);
-    await page.click('#instance');
-    await page.click('#org-back');
-    await expect(page.locator('#email-error')).toBeHidden();
-    await expect(page.locator('#email')).not.toHaveAttribute('aria-invalid', 'true');
-  });
+test.describe('the first-run pages in every language', () => {
+  for (const code of Object.keys(STRINGS)) {
+    test(`${code}: fit the window without scrolling`, async ({ browser }) => {
+      const context = await browser.newContext({ locale: code });
+      const page = await context.newPage();
+      await open(page);
+      await expect(page.locator('html')).toHaveAttribute('lang', code);
+      for (const next of ['#choice-continue', '#server-continue', null]) {
+        expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight), `${next}`).toBeLessThanOrEqual(0);
+        if (next) await page.click(next);
+      }
+      await context.close();
+    });
+  }
 });

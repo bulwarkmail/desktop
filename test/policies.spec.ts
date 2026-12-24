@@ -351,7 +351,8 @@ test.describe('AllowStandalone 0', () => {
     const started = await start(root, { state: { mode: 'standalone', approvedServers: [{ origin: 'https://lan.example', approvedAt: 1 }] } });
     const { app, page: window } = started;
     expect(await hasServer(app)).toBe(false);
-    await expect(window.locator('#standalone')).toBeHidden();
+    await expect(window.locator('#choice')).toBeHidden();
+    await expect(window.locator('#server-back')).toHaveCount(0);
     await expect(window.locator('#url')).toBeVisible();
     const refused = await window.evaluate(() => (window as unknown as { bulwarkWelcome: { choose(c: object): Promise<unknown> } }).bulwarkWelcome.choose({ mode: 'standalone' }));
     expect(refused).toEqual({ ok: false, error: 'invalid_choice' });

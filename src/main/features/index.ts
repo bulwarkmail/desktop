@@ -32,6 +32,7 @@ import { clientCertificatesFeature } from './client-certificates';
 import { devToolsFeature } from './dev-tools';
 import { filesDriveFeature } from './files-drive';
 import { filesFoldersFeature } from './files-folders';
+import { firstRunFeature } from './first-run';
 
 export interface FeatureContext {
   mode: Mode;
@@ -63,7 +64,7 @@ export interface Feature {
 
 // The lock first: whatever comes after reads it as it starts.
 // Folders before the drive: the drive's roots use the folders feature's disk channels.
-export const FEATURES: Feature[] = [appLockFeature, policiesFeature, updaterFeature, osIntegration, contextMenuFeature, windowInputFeature, dialogsFeature, printFeature, keystoreFeature, privacyFeature, importFeature, clientCertificatesFeature, browserSignInFeature, devToolsFeature, filesFoldersFeature, filesDriveFeature];
+export const FEATURES: Feature[] = [appLockFeature, policiesFeature, updaterFeature, osIntegration, contextMenuFeature, windowInputFeature, dialogsFeature, printFeature, keystoreFeature, privacyFeature, importFeature, clientCertificatesFeature, browserSignInFeature, devToolsFeature, filesFoldersFeature, filesDriveFeature, firstRunFeature];
 
 export function setupFeatures(ctx: FeatureContext): void {
   for (const feature of FEATURES) {

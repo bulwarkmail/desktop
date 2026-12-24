@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { hasCollector, loadCollectorValidator } from './collector';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { generateCertificate } from '../src/main/cert';
-import { APP_ORIGIN, ENT_PASSWORD, fakeOsIntegration, launch, prompts, removeProfile, SCREENSHOTS, shownPage, signIn, STALWARTS, tempProfile } from './helpers';
+import { APP_ORIGIN, chooseConnection, ENT_PASSWORD, fakeOsIntegration, launch, prompts, removeProfile, SCREENSHOTS, shownPage, signIn, STALWARTS, tempProfile } from './helpers';
 
 /**
  * Telemetry and crash reports, on the real app, watching a real socket: a local collector
@@ -403,19 +403,23 @@ test.describe('the first run', () => {
   }
 
   async function chooseInstance(page: Page): Promise<void> {
-    await page.locator('#instance').click();
+    await chooseConnection(page, 'server');
     await page.locator('#url').fill(instanceUrl);
-    await page.locator('#connect').click();
+    await page.locator('#server-continue').click();
   }
 
   test('asks with both boxes empty, nothing leaves before Continue, and empty means off', async () => {
     const profile = tempProfile('privacy');
     const { app, page } = await startFresh(profile);
     await chooseInstance(page);
-    await page.locator('#privacy.open').waitFor();
+    await page.locator('#privacy').waitFor();
     await expect(page.locator('#telemetry')).not.toBeChecked();
     await expect(page.locator('#crash')).not.toBeChecked();
     // It says what goes, in plain words, before anyone agrees.
+    await expect(page.locator('#crash-short')).toContainText('text from your mail');
+    await page.click('#telemetry-more');
+    await page.click('#crash-more');
+    await expect(page.locator('#crash-text')).toBeVisible();
     await expect(page.locator('#crash-text')).toContainText('a random ID');
     await expect(page.locator('#crash-text')).toContainText('text of your mail');
     for (const words of ['a random ID', "the app's version numbers", 'how long the app has been running', 'how many plugins and themes']) {
@@ -424,7 +428,7 @@ test.describe('the first run', () => {
     await page.screenshot({ path: path.join(SCREENSHOTS, 'desktop-telemetry-first-run.png') });
     await sleep(1000);
     expect(hits).toEqual([]);
-    await page.locator('#continue').click();
+    await page.locator('#privacy-continue').click();
     await expect.poll(() => app.windows().some((w) => !w.isClosed() && w.url().startsWith(instanceUrl)), { timeout: 30_000 }).toBe(true);
     await sleep(1500);
     expect(hits).toEqual([]);
@@ -436,9 +440,9 @@ test.describe('the first run', () => {
     const profile = tempProfile('privacy');
     const { app, page } = await startFresh(profile);
     await chooseInstance(page);
-    await page.locator('#privacy.open').waitFor();
+    await page.locator('#privacy').waitFor();
     await page.locator('#telemetry').check();
-    await page.locator('#continue').click();
+    await page.locator('#privacy-continue').click();
     await expect.poll(() => app.windows().some((w) => !w.isClosed() && w.url().startsWith(instanceUrl)), { timeout: 30_000 }).toBe(true);
     await expect.poll(() => heartbeats().length, { timeout: 15_000 }).toBeGreaterThan(0);
     expect(storedPrivacy(profile)).toMatchObject({ asked: true, telemetry: true, crashReports: false });
@@ -448,7 +452,7 @@ test.describe('the first run', () => {
     const profile = tempProfile('privacy');
     const { page } = await startFresh(profile);
     await chooseInstance(page);
-    await page.locator('#privacy.open').waitFor();
+    await page.locator('#privacy').waitFor();
     const state = existsSync(path.join(profile, 'shell-state.json')) ? JSON.parse(readFileSync(path.join(profile, 'shell-state.json'), 'utf8')) as { mode?: string } : {};
     expect(state.mode).toBeUndefined();
   });
@@ -459,7 +463,7 @@ test.describe('the first run', () => {
     const profile = tempProfile('privacy');
     const first = await startFresh(profile);
     await chooseInstance(first.page);
-    await first.page.locator('#privacy.open').waitFor();
+    await first.page.locator('#privacy').waitFor();
     expect(await first.page.locator('#telemetry').count()).toBe(0);
     expect(await first.page.locator('#crash').count()).toBe(1);
     await first.app.close();

@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { LOAD_ERROR_TEXT } from '../src/main/load-error';
-import { launch, removeProfile, SCREENSHOTS, shownPage, tempProfile } from './helpers';
+import { chooseConnection, launch, removeProfile, SCREENSHOTS, shownPage, tempProfile } from './helpers';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const STRINGS = JSON.parse(readFileSync(path.join(ROOT, 'src/pages/welcome-strings.json'), 'utf8')) as Record<string, Record<string, string>>;
@@ -17,7 +17,7 @@ test('the first run checks an organisation address before it takes it', async ()
   const app = await launch(profile);
   try {
     const page = await shownPage(app);
-    await page.locator('#email').waitFor();
+    await page.locator('#choice').waitFor();
 
     // Its menu has only what works with no mail window: no Settings…, no New message.
     const menu = await app.evaluate(({ Menu }) => {
@@ -36,33 +36,34 @@ test('the first run checks an organisation address before it takes it', async ()
     expect(menu).toEqual(expect.arrayContaining(['role:about', 'role:quit', 'role:undo', 'role:redo', 'role:cut', 'role:copy', 'role:paste', 'role:selectall']));
     expect(menu.length).toBeLessThanOrEqual(process.platform === 'darwin' ? 9 : 8);
 
-    await page.click('#instance');
-    await expect(page.locator('#org-back')).toBeVisible();
+    await chooseConnection(page, 'server');
 
     await page.fill('#url', NOWHERE);
-    await page.click('#connect');
-    await expect(page.locator('#error')).toHaveText(text.unreachable, { timeout: 15_000 });
+    await page.click('#server-continue');
+    await expect(page.locator('#url-error')).toHaveText(text.unreachable, { timeout: 15_000 });
     await expect(page.locator('#url')).toHaveAttribute('aria-invalid', 'true');
     await expect(page.locator('#privacy')).toBeHidden();
     // It stays on the address step, with Back.
-    await expect(page.locator('#org')).toBeVisible();
-    await expect(page.locator('#org-back')).toBeVisible();
+    await expect(page.locator('#server')).toBeVisible();
+    await expect(page.locator('#server-back')).toBeVisible();
     await page.screenshot({ path: path.join(SCREENSHOTS, 'after-desk-05-address-unreachable-en.png') });
 
     await page.fill('#url', NOT_BULWARK);
-    await page.click('#connect');
-    await expect(page.locator('#error')).toHaveText(text.notBulwark, { timeout: 15_000 });
+    await page.click('#server-continue');
+    await expect(page.locator('#url-error')).toHaveText(text.notBulwark, { timeout: 15_000 });
     await expect(page.locator('#privacy')).toBeHidden();
 
-    // Back goes to the email address, and the link leads here again.
-    await page.click('#org-back');
-    await expect(page.locator('#email')).toBeVisible();
-    await page.click('#instance');
+    // Back goes to the choice, and what was typed is still there on the way here again.
+    await page.click('#server-back');
+    await expect(page.locator('#choose-server')).toBeChecked();
+    await page.click('#choice-continue');
+    await expect(page.locator('#url')).toHaveValue(NOT_BULWARK);
+    await expect(page.locator('#url-error')).toBeHidden();
 
     await page.fill('#url', BULWARK);
-    await page.click('#connect');
-    await page.locator('#privacy.open').waitFor({ timeout: 15_000 });
-    await expect(page.locator('#error')).toBeEmpty();
+    await page.click('#server-continue');
+    await page.locator('#privacy').waitFor({ timeout: 15_000 });
+    await expect(page.locator('#url-error')).toBeEmpty();
   } finally {
     await app.close();
     removeProfile(profile);

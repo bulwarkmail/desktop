@@ -118,7 +118,7 @@ test.describe('a hard kill during the first run', () => {
       await runThenKill(profile, afterMs);
       const app = await launch(profile);
       const page = await shownPage(app);
-      await page.locator('#standalone').waitFor();
+      await page.locator('#choice').waitFor();
       await app.close();
       removeProfile(profile);
     });

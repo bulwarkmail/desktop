@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, screen, session as electronSession, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, session as electronSession, shell } from 'electron';
 import { APP_HOST, APP_ORIGIN, type InitMessage } from '../server/protocol';
 import { CHANNEL, type Mode } from '../shared/bridge';
 import { jmapServerAllowed, parseInstanceUrl } from '../shared/policy-schema';
@@ -53,6 +53,7 @@ import { ServerRegistry } from './servers';
 import { StateFile } from './state';
 import { strings, uiLanguageNow, unsentDetail } from './strings';
 import { checkInstance } from './instance-check';
+import { noteFirstRun } from './features/first-run';
 import { useWelcomeMenu } from './welcome-menu';
 import { changeConnectionUrl, loadErrorPage, noteLoadErrorPage, retryTarget, showsLoadError } from './load-error';
 import { leaveLaunchFolder } from './launch-folder';
@@ -636,25 +637,25 @@ async function bootInstance(instanceUrl: string, theme: ThemeController): Promis
   windows.open({ type: 'main', url: takeResumeUrl(stateFile, 'instance', origin, Date.now()) ?? instanceUrl });
 }
 
-/** The first-run window's width; its height follows the page's card. */
-const WELCOME_WIDTH = 520;
+/** The first-run window, the same on every page. A small screen gets less, and the page scrolls. */
+const WELCOME_SIZE = { width: 600, height: 600 };
 
 /** The address typed on the first screen, for the sign-in page. Kept in memory only. */
 let welcomeEmail: string | null = null;
 
-/** The first run asks which of the two the user wants. A forced InstanceUrl skips this. */
+/** The first run asks which of the two the user wants, starting from what is set now. A forced InstanceUrl skips this. */
 function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { kind: 'welcome' }>): void {
-  const colours = theme.colours();
   const questions = privacy.firstRunQuestions();
+  const { workAreaSize } = screen.getPrimaryDisplay();
   const window = new BrowserWindow({
-    width: WELCOME_WIDTH,
-    // Until the page says how tall its card is (welcomeFit).
-    height: 560,
+    width: Math.min(WELCOME_SIZE.width, workAreaSize.width),
+    height: Math.min(WELCOME_SIZE.height, workAreaSize.height - 60),
     useContentSize: true,
     resizable: false,
     show: false,
     autoHideMenuBar: true,
-    backgroundColor: colours.background,
+    // As the system is, like the title bar around it. The page's own backgrounds.
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#ffffff',
     title: 'Bulwark',
     webPreferences: {
       preload: WELCOME_PRELOAD,
@@ -663,34 +664,12 @@ function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { 
       nodeIntegration: false,
       devTools,
       // Encoded: quotes don't survive Chromium's command line on Windows.
-      // dark: as the app was last; null follows the system (nothing from the app yet).
-      additionalArguments: [`--bulwark-welcome=${encodeURIComponent(JSON.stringify({ allowStandalone: decision.allowStandalone, instanceUrl: decision.instanceUrl, urlLocked: decision.urlLocked, page: decision.page ?? null, askTelemetry: questions.telemetry, askCrashReports: questions.crashReports, dark: stateFile.data.theme ? colours.dark : null }))}`],
+      additionalArguments: [`--bulwark-welcome=${encodeURIComponent(JSON.stringify({ allowStandalone: decision.allowStandalone, mode: decision.mode, instanceUrl: decision.instanceUrl, urlLocked: decision.urlLocked, page: decision.page ?? null, askTelemetry: questions.telemetry, askCrashReports: questions.crashReports }))}`],
     },
   });
-  // Shown once it has its height, so it doesn't jump. A page that never says shows anyway.
-  let shown = false;
-  const showOnce = () => {
-    if (shown || window.isDestroyed()) return;
-    shown = true;
-    window.show();
-  };
-  window.once('ready-to-show', () => setTimeout(showOnce, 1000));
-  // "Bulwark" on every step: the page's headings name the steps.
+  window.once('ready-to-show', () => window.show());
+  // "Bulwark" on every page: their headings name them.
   window.on('page-title-updated', (event) => event.preventDefault());
-  ipcMain.removeAllListeners(CHANNEL.welcomeFit);
-  ipcMain.on(CHANNEL.welcomeFit, (event, height: unknown) => {
-    if (event.sender !== window.webContents || !event.senderFrame?.url.startsWith('data:')) return;
-    if (typeof height !== 'number' || !Number.isFinite(height)) return;
-    const area = screen.getDisplayMatching(window.getBounds()).workArea;
-    const fitted = Math.round(Math.min(Math.max(height, 320), area.height - 60));
-    const [, current] = window.getContentSize();
-    if (fitted !== current) window.setContentSize(WELCOME_WIDTH, fitted);
-    if (!shown) {
-      window.center();
-      showOnce();
-    }
-  });
-  window.once('closed', () => ipcMain.removeAllListeners(CHANNEL.welcomeFit));
   useWelcomeMenu(window, () => menu?.rebuild());
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -738,6 +717,7 @@ function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { 
       if (instanceUrl) stateFile.data.instanceUrl = instanceUrl;
       stateFile.data.askConnection = undefined;
       stateFile.data.askConnectionPage = undefined;
+      stateFile.data.previousConnection = undefined;
       stateFile.save();
       ipcMain.removeHandler(CHANNEL.welcomeChoose);
       ipcMain.removeHandler(CHANNEL.welcomePrivacy);
@@ -758,12 +738,18 @@ function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { 
   void window.loadURL(`data:text/html;charset=utf-8;base64,${readFileSync(WELCOME_PAGE).toString('base64')}`);
 }
 
+/** A development switch chose the connection, so nobody was asked. */
+function startedBySwitch(): boolean {
+  return __BULWARK_TEST_BUILD__ && DEV && (argValue('instance') !== undefined || process.argv.includes('--standalone'));
+}
+
 function startDecision(): StartDecision {
   return decideStart(policies.snapshot, policies.problem, {
     mode: stateFile.data.mode,
     instanceUrl: stateFile.data.instanceUrl,
     askConnection: stateFile.data.askConnection,
     askPage: stateFile.data.askConnectionPage,
+    previous: stateFile.data.previousConnection,
     devInstance: __BULWARK_TEST_BUILD__ && DEV ? argValue('instance') : null,
     devStandalone: __BULWARK_TEST_BUILD__ && DEV && process.argv.includes('--standalone'),
   });
@@ -792,6 +778,7 @@ async function boot(theme: ThemeController): Promise<void> {
   // First, before any window has a database open, and whatever comes next.
   await policies.settleLocalData();
   const decision = startDecision();
+  noteFirstRun(stateFile, !startedBySwitch() || process.argv.includes('--bulwark-test-first-run'));
   bootedKey = restartKey(decision, policies.snapshot);
   bootedDecision = decision;
   menu?.allowSwitchingMode(decision.canSwitch ? askThenSwitchMode : undefined, switchMode);
@@ -887,6 +874,8 @@ let switching = false;
 let offering = false;
 /** The welcome step the restart opens on, when the page asked for one. */
 let switchPage: WelcomePage | undefined;
+/** The user had what the server kept here removed: its address isn't kept either. */
+let serverRemoved = false;
 
 function switchMode(page?: WelcomePage): void {
   if (offering) return;
@@ -921,6 +910,7 @@ async function offerToRemoveServer(): Promise<void> {
   const parent = windowManager?.mainWindow() ?? null;
   const { response } = await showMessageBox(parent && !parent.isDestroyed() ? parent : null, options);
   if (response !== 0) return;
+  serverRemoved = true;
   const failed = await wipeForConnectionChange(run.session, run.origin, stateFile);
   if (failed.length > 0) console.warn(`Removing what ${run.origin} kept on this device left: ${failed.join(', ')}`);
 }
@@ -936,6 +926,10 @@ function askThenSwitchMode(): void {
 
 /** What the next start reads to ask for a connection, however it's started. */
 function saveSwitch(): void {
+  // Where the app was, also when a policy recommended it and nothing was stored.
+  const left = bootedDecision;
+  if (left?.kind === 'standalone') stateFile.data.previousConnection = { mode: 'standalone' };
+  else if (left?.kind === 'instance') stateFile.data.previousConnection = { mode: 'instance', ...(serverRemoved ? {} : { instanceUrl: left.url }) };
   stateFile.data.mode = undefined;
   stateFile.data.instanceUrl = undefined;
   stateFile.data.askConnection = true;

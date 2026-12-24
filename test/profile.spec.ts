@@ -2,28 +2,29 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { _electron as electron, expect, test, type Page } from '@playwright/test';
-import { fakeOsIntegration, launch, launchStandalone, opened, prompts, removeProfile, SCREENSHOTS, shownPage, tempProfile, waitForLogin } from './helpers';
+import { chooseConnection, fakeOsIntegration, launch, launchStandalone, opened, prompts, removeProfile, SCREENSHOTS, shownPage, tempProfile, waitForLogin } from './helpers';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
 test.describe('the first run', () => {
-  test('asks for an email address or a Bulwark address, refuses a bad one, and remembers the choice', async () => {
+  test('asks how to connect, refuses a bad one, and remembers the choice', async () => {
     const profile = tempProfile('welcome');
     let app = await launch(profile);
     let page = await shownPage(app);
-    await page.locator('#standalone').waitFor();
+    await page.locator('#choice').waitFor();
     await page.screenshot({ path: path.join(SCREENSHOTS, 'desktop-welcome.png') });
 
-    await page.click('#instance');
+    await chooseConnection(page, 'server');
     await page.fill('#url', 'http://mail.example.org');
-    await page.click('#connect');
-    await expect(page.locator('#error')).not.toBeEmpty();
+    await page.click('#server-continue');
+    await expect(page.locator('#url-error')).not.toBeEmpty();
 
-    await page.click('#org-back');
+    await page.click('#server-back');
+    await chooseConnection(page, 'account');
     await page.fill('#email', 'sam@example.org');
-    await page.click('#standalone');
+    await page.click('#account-continue');
     // The second question: both boxes stay empty.
-    await page.click('#continue');
+    await page.click('#privacy-continue');
     await expect.poll(async () => {
       const urls = await Promise.all(app.windows().filter((p) => !p.isClosed()).map((p) => p.url()));
       return urls.some((url) => url.startsWith('https://app.bulwark.localhost'));

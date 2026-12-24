@@ -11,7 +11,7 @@ function pickLanguage(languages) {
     const exact = codes.find((code) => code.toLowerCase() === tag);
     if (exact) return exact;
     if (/^zh-(?:tw|hk|mo|hant)/.test(tag)) return 'zh-TW';
-    if (/^(?:no|nn)(?:-|$)/.test(tag)) return 'nb';
+    if (/^no(?:-|$)/.test(tag)) return 'nb';
     const base = codes.find((code) => code.toLowerCase() === tag.split('-')[0]);
     if (base) return base;
   }
@@ -24,153 +24,169 @@ document.documentElement.lang = language;
 document.documentElement.dir = RTL.includes(language) ? 'rtl' : 'ltr';
 
 const byId = (id) => document.getElementById(id);
-const fill = { 'privacy-title': 'privacyTitle', 'privacy-intro': 'privacyIntro', 'telemetry-label': 'telemetryLabel', 'telemetry-text': 'telemetryText', 'crash-label': 'crashLabel', 'crash-text': 'crashText', continue: 'continueLabel', back: 'back', title: 'title', intro: 'intro', 'email-label': 'emailLabel', standalone: 'continueLabel', instance: 'orgLink', 'instance-title': 'instanceTitle', 'instance-text': 'instanceText', 'url-label': 'urlLabel', 'org-back': 'back', connect: 'connect' };
+const fill = {
+  'choice-title': 'choiceTitle', 'server-label': 'serverChoice', 'server-text': 'serverChoiceText', 'alone-label': 'aloneChoice', 'alone-text': 'aloneChoiceText',
+  'server-title': 'serverChoice', 'server-lead': 'serverLead', 'url-label': 'urlLabel',
+  'account-title': 'aloneChoice', 'account-lead': 'intro', 'email-label': 'emailLabel',
+  'privacy-title': 'privacyTitle', 'privacy-intro': 'privacyIntro',
+  'telemetry-label': 'telemetryLabel', 'telemetry-short': 'telemetryShort', 'telemetry-more': 'details', 'telemetry-text': 'telemetryText',
+  'crash-label': 'crashLabel', 'crash-short': 'crashShort', 'crash-more': 'details', 'crash-text': 'crashText',
+};
 for (const [id, key] of Object.entries(fill)) byId(id).textContent = text[key];
-// The window's title stays "Bulwark" on every step: the headings name the steps.
+for (const button of document.querySelectorAll('footer .primary')) button.textContent = text.continueLabel;
+for (const button of document.querySelectorAll('footer .secondary')) button.textContent = text.back;
+// The window's title stays "Bulwark" on every page: the headings name the pages.
 
-const { allowStandalone, instanceUrl, urlLocked, page, askTelemetry, askCrashReports, dark } = window.bulwarkWelcome.options;
-
-// Light or dark as the app was last, else as the system is, following it while open.
-const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
-function applyTheme() {
-  document.documentElement.classList.toggle('dark', dark === true || (dark !== false && systemDark.matches));
-}
-applyTheme();
-requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.add('ready')));
-if (typeof dark !== 'boolean') systemDark.addEventListener('change', applyTheme);
-
-// The window takes the card's height (and the page's margin), so no half of it stays empty.
-new ResizeObserver(() => window.bulwarkWelcome.fit?.(Math.ceil(byId('card').getBoundingClientRect().height) + 48)).observe(byId('card'));
-const ERRORS = { policy: 'policy', insecure: 'insecure', email: 'email', no_jmap: 'noJmap', unreachable: 'unreachable', not_bulwark: 'notBulwark', email_invalid: 'emailInvalid', web_address: 'webAddress' };
-/** The latest choice sent to main: an earlier answer arriving late is ignored. */
-let request = 0;
+const { allowStandalone, mode, instanceUrl, urlLocked, page, askTelemetry, askCrashReports } = window.bulwarkWelcome.options;
 
 if (!askTelemetry) byId('telemetry-row').remove();
 if (!askCrashReports) byId('crash-row').remove();
+byId(allowStandalone && mode === 'standalone' ? 'choose-alone' : 'choose-server').checked = true;
+if (instanceUrl) byId('url').value = instanceUrl;
+if (urlLocked) byId('url').readOnly = true;
+// Nothing to choose, so the first page has nothing before it.
+if (!allowStandalone) byId('server-back').remove();
 
-/**
- * Two screens before the privacy step: the email address, and the organisation's Bulwark
- * address behind a link. Without the first (a policy), the second has no Back.
- */
-let screen = 'connection';
-function setHidden(id, hidden) {
-  const element = byId(id);
-  if (element) element.hidden = hidden;
+/** What the choice leads to. A server the organisation set has no page: there is nothing to type. */
+function pages() {
+  const alone = byId('choose-alone').checked;
+  return [
+    ...(allowStandalone ? ['choice'] : []),
+    ...(alone ? ['account'] : urlLocked ? [] : ['server']),
+    ...(askTelemetry || askCrashReports ? ['privacy'] : []),
+  ];
+}
+const FIELDS = { server: 'url', account: 'email' };
+let shown = '';
+
+function countSteps() {
+  const all = pages();
+  const step = byId(shown).querySelector('.step');
+  step.textContent = all.length > 1 && all.includes(shown) ? text.step.replace('{n}', all.indexOf(shown) + 1).replace('{total}', all.length) : '';
 }
 function show(name) {
-  // A line under a field is about what was typed on that step, not the next time it shows.
-  if (name !== screen) {
-    setError('email', null);
-    setError('url', null);
+  // A line under a field is about what was typed then, not the next time the page shows.
+  if (name !== shown) for (const field of Object.values(FIELDS)) setError(field, null);
+  shown = name;
+  for (const form of document.forms) form.hidden = form.id !== name;
+  countSteps();
+  window.scrollTo(0, 0);
+  // Screen readers say the heading; the keys below go where they are meant from there.
+  byId(name).querySelector('h1').focus();
+}
+byId('choice').addEventListener('change', countSteps);
+
+// From the heading: Enter goes on, typing goes into the page's field, the arrows to the options.
+document.addEventListener('keydown', (event) => {
+  if (event.target !== document.body && event.target.tagName !== 'H1') return;
+  const field = FIELDS[shown] && byId(FIELDS[shown]);
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    byId(shown).requestSubmit();
+  } else if (shown === 'choice' && /^Arrow(?:Up|Down)$/.test(event.key)) {
+    event.preventDefault();
+    byId('choice').querySelector('input:checked').focus();
+  } else if (field && event.key.length === 1 && event.key !== ' ' && !event.altKey && ((!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() === 'v')) {
+    // What was typed before is selected, so a new address takes its place.
+    field.focus();
+    field.select();
   }
-  screen = name;
-  setHidden('connection', name !== 'connection');
-  setHidden('org', name !== 'org');
-  byId(name === 'org' ? 'url' : 'email').focus();
-}
-
-/** The mode is chosen: the second question, if there is one. Main says. */
-function next(result) {
-  if (result.next !== 'privacy') return;
-  setHidden('connection', true);
-  setHidden('org', true);
-  byId('privacy').classList.add('open');
-  byId('continue').focus();
-}
-
-// Back to where the choice was made. Choosing again there asks main again, which replaces the earlier choice.
-byId('back').addEventListener('click', () => {
-  byId('privacy').classList.remove('open');
-  show(screen);
 });
 
-byId('privacy').addEventListener('submit', (event) => {
-  event.preventDefault();
-  void window.bulwarkWelcome.answerPrivacy({
-    telemetry: byId('telemetry')?.checked === true,
-    crashReports: byId('crash')?.checked === true,
-  });
-});
-
-/** Each field's line under it. */
-const ERROR_BOX = { email: 'email-error', url: 'error' };
+const ERRORS = { policy: 'policy', insecure: 'insecure', email: 'email', no_jmap: 'noJmap', unreachable: 'unreachable', not_bulwark: 'notBulwark', email_invalid: 'emailInvalid', web_address: 'webAddress' };
 /** What an error offers next to its text: Gmail and the like get where to read what works. */
 const ERROR_LINKS = {
   noJmap: { label: 'learnMore', run: () => window.bulwarkWelcome.openLink('providers') },
-  // A web address in the email field: the organisation's step, with it filled in.
+  // A web address in the email field: the server's page, with it filled in.
   webAddress: {
-    label: 'webAddressLink',
+    label: 'serverChoice',
     run: () => {
       if (!urlLocked) byId('url').value = byId('email').value.trim();
-      show('org');
+      byId('choose-server').checked = true;
+      show(urlLocked ? 'choice' : 'server');
     },
   },
 };
 
 /** The line under a field, with its link if it has one. Null clears it. */
 function setError(field, key) {
-  const box = ERROR_BOX[field];
-  // Without the email step (a policy), its field isn't there.
-  if (!byId(box)) return;
-  byId(`${box}-text`).textContent = key ? text[key] : '';
+  byId(`${field}-error-text`).textContent = key ? text[key] : '';
   const link = key ? ERROR_LINKS[key] : undefined;
-  const button = byId(`${box}-link`);
+  const button = byId(`${field}-error-link`);
   button.hidden = !link;
   button.textContent = link ? text[link.label] : '';
-  button.onclick = link ? () => link.run(field) : null;
-  byId(box).hidden = !key;
+  button.onclick = link ? link.run : null;
+  byId(`${field}-error`).hidden = !key;
   if (key) byId(field).setAttribute('aria-invalid', 'true');
   else byId(field).removeAttribute('aria-invalid');
 }
+for (const field of Object.values(FIELDS)) byId(field).addEventListener('input', () => setError(field, null));
 
-/** An answer from main: the text under the field, or on to the next step. */
-function answer(result, field) {
-  if (!result.ok) {
-    setError(field, ERRORS[result.error] ?? 'invalid');
-    byId(field).focus();
-  } else next(result);
-}
+/** The latest choice sent to main: an earlier answer arriving late is ignored. */
+let request = 0;
 
-for (const field of ['email', 'url']) byId(field).addEventListener('input', () => setError(field, null));
-
-if (instanceUrl) byId('url').value = instanceUrl;
-if (urlLocked) byId('url').readOnly = true;
-
-if (allowStandalone) {
-  byId('email-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    setError('email', null);
-    const mine = ++request;
-    const result = await window.bulwarkWelcome.choose({ mode: 'standalone', email: byId('email').value });
-    if (mine === request) answer(result, 'email');
-  });
-  byId('instance').addEventListener('click', () => show('org'));
-  byId('org-back').addEventListener('click', () => {
-    request += 1;
-    byId('status').textContent = '';
-    show('connection');
-  });
-  // 'org': "Use my organisation's Bulwark instead" brought the user here.
-  show(instanceUrl || page === 'org' ? 'org' : 'connection');
-} else {
-  byId('connection').remove();
-  byId('org-back').remove();
-  show('org');
-}
-
-byId('form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if (byId('connect').disabled) return;
-  setError('url', null);
+/** Sends the choice to main, which checks it. The page after it, or why not. */
+async function choose(choice, form) {
+  const button = byId(form).querySelector('.primary');
+  if (button.disabled) return;
+  const field = choice.mode === 'instance' ? 'url' : 'email';
+  setError(field, null);
   const mine = ++request;
-  // Main asks the server first, for up to five seconds.
-  byId('status').textContent = text.checking;
-  byId('connect').disabled = true;
-  const result = await window.bulwarkWelcome.choose({ mode: 'instance', url: byId('url').value }).finally(() => {
-    byId('connect').disabled = false;
+  // Main asks a server first, for up to five seconds.
+  if (form === 'server') byId('status').textContent = text.checking;
+  button.disabled = true;
+  let result = { ok: false };
+  try {
+    result = await window.bulwarkWelcome.choose(choice);
+  } finally {
     if (mine === request) byId('status').textContent = '';
-  });
+    // Without another page the app opens now, and this window goes.
+    if (!result.ok || result.next) button.disabled = false;
+  }
   // The user went back meanwhile, or chose the other way.
   if (mine !== request || result.error === 'superseded') return;
-  answer(result, 'url');
+  if (result.ok) {
+    if (result.next === 'privacy') show('privacy');
+    return;
+  }
+  if (form === 'choice') show('server');
+  setError(field, ERRORS[result.error] ?? 'invalid');
+  byId(field).focus();
+}
+
+byId('choice').addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (byId('choose-alone').checked) show('account');
+  else if (urlLocked) void choose({ mode: 'instance', url: byId('url').value }, 'choice');
+  else show('server');
 });
+byId('server').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void choose({ mode: 'instance', url: byId('url').value }, 'server');
+});
+byId('account').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void choose({ mode: 'standalone', email: byId('email').value }, 'account');
+});
+byId('privacy').addEventListener('submit', (event) => {
+  event.preventDefault();
+  byId('privacy-continue').disabled = true;
+  void window.bulwarkWelcome.answerPrivacy({
+    telemetry: byId('telemetry')?.checked === true,
+    crashReports: byId('crash')?.checked === true,
+  });
+});
+
+for (const id of ['server-back', 'account-back']) {
+  byId(id)?.addEventListener('click', () => {
+    // An answer on its way is for a page that's gone.
+    request += 1;
+    byId('status').textContent = '';
+    show('choice');
+  });
+}
+// Choosing again there asks main again, which replaces the earlier choice.
+byId('privacy-back').addEventListener('click', () => show(pages().at(-2) ?? 'choice'));
+
+// 'org': "Use my organisation's Bulwark instead" is a choice made already.
+show(allowStandalone && (page !== 'org' || urlLocked) ? 'choice' : 'server');

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { fakeOsIntegration, launch, opened, removeProfile, SCREENSHOTS, shownPage, tempProfile, waitForLogin } from './helpers';
+import { chooseConnection, fakeOsIntegration, launch, opened, removeProfile, SCREENSHOTS, shownPage, tempProfile, waitForLogin } from './helpers';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const STRINGS = JSON.parse(readFileSync(path.join(ROOT, 'src/pages/welcome-strings.json'), 'utf8')) as Record<string, Record<string, string>>;
@@ -9,36 +9,9 @@ const STRINGS = JSON.parse(readFileSync(path.join(ROOT, 'src/pages/welcome-strin
 // The system language as Chromium is told it, and the page's language it should pick.
 const LANGUAGES: Array<[string, string]> = [['en-US', 'en'], ['de-DE', 'de'], ['fr-FR', 'fr'], ['ar', 'ar']];
 
-test.describe('the first run looks like Bulwark', () => {
-  for (const theme of ['light', 'dark'] as const) {
-    test(`in ${theme}: the window is as tall as its card, nothing scrolls, and the title is Bulwark`, async () => {
-      const profile = tempProfile(`welcome-look-${theme}`);
-      const app = await launch(profile);
-      try {
-        const page = await shownPage(app);
-        await page.locator('#email').waitFor();
-        // Playwright pins pages to light, so the system's scheme is emulated here; the page follows it while open.
-        await page.emulateMedia({ colorScheme: theme });
-        await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
-        // Within a few pixels: the window's size is in whole device pixels.
-        await expect.poll(() => page.evaluate(() => Math.abs(window.innerHeight - (document.getElementById('card')!.getBoundingClientRect().height + 48)))).toBeLessThanOrEqual(4);
-        expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
-        expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toBe('Bulwark');
-        await page.screenshot({ path: path.join(SCREENSHOTS, `desktop-p3-welcome-${theme}.png`) });
-        await page.click('#instance');
-        await expect.poll(() => page.evaluate(() => Math.abs(window.innerHeight - (document.getElementById('card')!.getBoundingClientRect().height + 48)))).toBeLessThanOrEqual(4);
-        await page.screenshot({ path: path.join(SCREENSHOTS, `desktop-p3-welcome-org-${theme}.png`) });
-      } finally {
-        await app.close();
-        removeProfile(profile);
-      }
-    });
-  }
-});
-
 test.describe('the first run, as people see it', () => {
   for (const [lang, code] of LANGUAGES) {
-    test(`in ${lang}: asks for an email address first, explains a wrong address, and the steps have Back`, async () => {
+    test(`in ${lang}: the choice, both ways on, and why an address is wrong, in one window that keeps its size`, async () => {
       const text = STRINGS[code];
       const profile = tempProfile(`welcome-${code}`);
       // Last --lang wins over the helper's en-US.
@@ -47,77 +20,60 @@ test.describe('the first run, as people see it', () => {
         // Learn more goes to a list here, never to a browser.
         await fakeOsIntegration(app);
         const page = await shownPage(app);
-        await page.locator('#email').waitFor();
+        const bounds = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds());
+        const before = await bounds();
         await expect(page.locator('html')).toHaveAttribute('lang', code);
         await expect(page.locator('html')).toHaveAttribute('dir', ['ar', 'fa', 'he'].includes(code) ? 'rtl' : 'ltr');
-        await expect(page.locator('#intro')).toHaveText(text.intro);
-        await expect(page.locator('#email')).toBeFocused();
-        await expect(page.locator('#instance')).toHaveText(text.orgLink);
-        await expect(page.locator('#url')).toBeHidden();
-        await expect(page.locator('body')).not.toContainText(/JMAP|Stalwart|Fastmail/);
-        await page.screenshot({ path: path.join(SCREENSHOTS, `after-desk-01-first-run-${code}.png`) });
+        await expect(page.locator('#choice-title')).toHaveText(text.choiceTitle);
+        await expect(page.locator('#choice-title')).toBeFocused();
+        await expect(page.locator('#choose-server')).toBeChecked();
+        await expect(page.locator('body')).not.toContainText(/JMAP|Stalwart|Fastmail/, { useInnerText: true });
+        await page.screenshot({ path: path.join(SCREENSHOTS, `welcome-1-choice-${code}.png`) });
 
-        // The email field: Gmail and the like get the note, a web address a hint.
+        await chooseConnection(page, 'server');
+        // No browser bubble: a plain text field, and the app's own words.
+        await expect(page.locator('#url')).toHaveAttribute('type', 'text');
+        for (const [typed, error] of [['sam@gmail.com', text.noJmap], ['sam@example.org', text.email], ['http://mail.example.org', text.insecure]]) {
+          await page.fill('#url', typed);
+          await expect(page.locator('#url-error')).toBeHidden();
+          await page.click('#server-continue');
+          await expect(page.locator('#url-error-text')).toHaveText(error);
+          await expect(page.locator('#url')).toHaveAttribute('aria-invalid', 'true');
+        }
+        await page.screenshot({ path: path.join(SCREENSHOTS, `welcome-2-server-${code}.png`) });
+        await page.click('#server-back');
+
+        await chooseConnection(page, 'account');
         await page.fill('#email', 'sam@gmail.com');
-        await page.click('#standalone');
+        await page.click('#account-continue');
         await expect(page.locator('#email-error-text')).toHaveText(text.noJmap);
-        await expect(page.locator('#email')).toHaveAttribute('aria-invalid', 'true');
         await page.click('#email-error-link');
         await expect.poll(() => opened(app)).toEqual(['https://bulwarkmail.org/docs/getting-started/introduction']);
         await page.fill('#email', 'sam');
-        await expect(page.locator('#email-error')).toBeHidden();
-        await page.click('#standalone');
+        await page.click('#account-continue');
         await expect(page.locator('#email-error-text')).toHaveText(text.emailInvalid);
-        // A web address there: the organisation step is offered, with it filled in, and Back clears the line.
+        await page.screenshot({ path: path.join(SCREENSHOTS, `welcome-2-account-${code}.png`) });
+        // A web address there leads to the server's page, with it filled in.
         await page.fill('#email', 'mail.example.com');
-        await page.click('#standalone');
-        await expect(page.locator('#email-error-text')).toHaveText(text.webAddress);
+        await page.click('#account-continue');
         await page.click('#email-error-link');
         await expect(page.locator('#url')).toHaveValue('mail.example.com');
-        await page.click('#org-back');
-        await expect(page.locator('#email-error')).toBeHidden();
-        await page.fill('#email', '');
+        await page.click('#server-back');
 
-        // The organisation's address is a step of its own, with Back.
-        await page.click('#instance');
-        await expect(page.locator('#instance-title')).toHaveText(text.instanceTitle);
-        await expect(page.locator('#url')).toBeFocused();
-        expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toBe('Bulwark');
-        await expect(page.locator('#email')).toBeHidden();
-        // No browser bubble: a plain text field, and the app's own words.
-        await expect(page.locator('#url')).toHaveAttribute('type', 'text');
-        await page.fill('#url', 'sam@gmail.com');
-        await page.click('#connect');
-        await expect(page.locator('#error-text')).toHaveText(text.noJmap);
-        await expect(page.locator('#url')).toHaveAttribute('aria-invalid', 'true');
-        await page.screenshot({ path: path.join(SCREENSHOTS, `after-desk-02-address-gmail-${code}.png`) });
-        await page.fill('#url', 'sam@example.org');
-        await page.click('#connect');
-        await expect(page.locator('#error-text')).toHaveText(text.email);
-        await page.fill('#url', 'http://mail.example.org');
-        await expect(page.locator('#error')).toBeHidden();
-        await page.click('#connect');
-        await expect(page.locator('#error-text')).toHaveText(text.insecure);
-        await page.screenshot({ path: path.join(SCREENSHOTS, `after-desk-03-address-http-${code}.png`) });
-
-        await page.click('#org-back');
-        await expect(page.locator('#email')).toBeVisible();
-        await expect(page.locator('#url')).toBeHidden();
+        await chooseConnection(page, 'account');
         await page.fill('#email', 'sam@example.org');
-        await page.click('#standalone');
-        await page.locator('#privacy.open').waitFor();
-        await expect(page.locator('#privacy-intro')).toHaveText(text.privacyIntro);
+        await page.click('#account-continue');
+        await page.locator('#privacy').waitFor();
         await expect(page.locator('#telemetry-text')).not.toContainText('Node');
-        await page.screenshot({ path: path.join(SCREENSHOTS, `after-desk-04-privacy-${code}.png`), fullPage: true });
-        await page.click('#back');
-        await expect(page.locator('#privacy')).toBeHidden();
-        await expect(page.locator('#email')).toBeVisible();
-        // The headings name the steps; the window stays "Bulwark", as the taskbar shows it.
-        await expect(page).toHaveTitle('Bulwark');
+        await page.screenshot({ path: path.join(SCREENSHOTS, `welcome-3-privacy-${code}.png`) });
+        await page.click('#privacy-back');
+        await expect(page.locator('#email')).toHaveValue('sam@example.org');
+        // Choosing again still reaches the last page.
+        await page.click('#account-continue');
+        await page.locator('#privacy').waitFor();
+        // The headings name the pages; the window stays "Bulwark", as the taskbar shows it, and where it is.
         expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()))).toEqual(['Bulwark']);
-        // Choosing again still reaches the second question.
-        await page.click('#standalone');
-        await page.locator('#privacy.open').waitFor();
+        expect(await bounds()).toEqual(before);
       } finally {
         await app.close();
         removeProfile(profile);
@@ -134,11 +90,10 @@ test('the address typed on the first screen is on the sign-in page, with the car
   const app = await launch(profile);
   try {
     const first = await shownPage(app);
-    await first.locator('#email').waitFor();
+    await chooseConnection(first, 'account');
     await first.fill('#email', 'alice@example.org');
-    await first.click('#standalone');
-    await first.locator('#privacy.open').waitFor();
-    await first.click('#continue');
+    await first.click('#account-continue');
+    await first.click('#privacy-continue');
     await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.webContents.getURL()).find((url) => url.includes('/login')) ?? ''), { timeout: 90_000 })
       .toContain('login_hint=alice%40example.org');
     const page = app.windows().find((w) => w.url().includes('/login')) ?? (await shownPage(app));

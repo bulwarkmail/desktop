@@ -101,6 +101,10 @@ export interface ShellState {
   askConnection?: boolean;
   /** And on which step: "Use my organisation's Bulwark instead" asks for the web address. */
   askConnectionPage?: 'org';
+  /** What was in use when it was chosen, so the first screen shows it. Gone with the answer. */
+  previousConnection?: { mode: Mode; instanceUrl?: string };
+  /** Nobody has signed in here yet: the webmail may ask how the app should look (features/first-run.ts). */
+  firstRun?: boolean;
   /** WipeOfflineData values already acted on, so each deletes once, across restarts. */
   policyWipes?: string[];
   /** Every partition this profile has used: the policy's wipe covers them all, a server's wipe its own. */
@@ -150,6 +154,8 @@ export class StateFile {
   private timer: NodeJS.Timeout | null = null;
   private writes = 0;
   readonly data: ShellState;
+  /** This profile had no state file: the app was never started with it. */
+  readonly fresh: boolean;
 
   /** Every successful save writes the whole profile, including any pending removals. */
   get revision(): number {
@@ -158,11 +164,14 @@ export class StateFile {
 
   constructor(private readonly file: string) {
     let loaded: Partial<ShellState> = {};
+    let fresh = false;
     try {
       loaded = JSON.parse(readFileSync(file, 'utf8'));
-    } catch {
+    } catch (error) {
       // First run, or a damaged file: start clean. None of this is precious.
+      fresh = (error as NodeJS.ErrnoException).code === 'ENOENT';
     }
+    this.fresh = fresh;
     this.data = { ...EMPTY, ...loaded };
   }
 

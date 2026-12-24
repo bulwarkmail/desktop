@@ -505,6 +505,16 @@ test.describe('what the app opens with', () => {
     expect(decideStart(snapshot(), null, { askPage: 'org' })).not.toHaveProperty('page');
   });
 
+  test('the choice starts at a server for somebody new, and after "Change connection" where the app was', () => {
+    const at = { mode: 'instance' as const, instanceUrl: 'https://mine.example/' };
+    expect(decideStart(snapshot(), null, {})).toMatchObject({ mode: 'instance', instanceUrl: null });
+    expect(decideStart(snapshot(), null, { askConnection: true, previous: { mode: 'standalone' } })).toMatchObject({ mode: 'standalone', instanceUrl: null });
+    expect(decideStart(snapshot({}, { InstanceUrl: INSTANCE }), null, { askConnection: true, previous: at })).toMatchObject({ mode: 'instance', instanceUrl: 'https://mine.example/' });
+    // What the organisation set stays, and what it took away isn't offered.
+    expect(decideStart(snapshot({ InstanceUrl: INSTANCE, AllowStandalone: 1 }), null, { askConnection: true, previous: at })).toMatchObject({ instanceUrl: INSTANCE, urlLocked: true });
+    expect(decideStart(snapshot({ AllowStandalone: 0 }), null, { askConnection: true, previous: { mode: 'standalone' } })).toMatchObject({ allowStandalone: false, mode: 'instance' });
+  });
+
   each([
     ['http://mail.example.com', 'insecure'],
     ['file:///c:/evil', 'scheme'],
@@ -561,7 +571,7 @@ test.describe('what the app opens with', () => {
     const on = (url: string) => ({ kind: 'instance' as const, url, forced: true, canSwitch: false });
     const chosen = { kind: 'instance' as const, url: INSTANCE, forced: false, canSwitch: true };
     const standalone = { kind: 'standalone' as const, canSwitch: true };
-    const welcome = { kind: 'welcome' as const, allowStandalone: false, instanceUrl: null, urlLocked: false, canSwitch: false as const };
+    const welcome = { kind: 'welcome' as const, allowStandalone: false, mode: 'instance' as const, instanceUrl: null, urlLocked: false, canSwitch: false as const };
     const error = { kind: 'policy-error' as const, policy: 'InstanceUrl', reason: 'scheme', canSwitch: false as const };
     const none = snapshot();
     expect(connectionMustChange(on('https://a.example/'), on('https://b.example/'), none)).toBe(true);
@@ -576,7 +586,7 @@ test.describe('what the app opens with', () => {
 
   test('a server nobody forced has to stay allowed, or "Later" runs out', () => {
     const at = (url: string) => ({ kind: 'instance' as const, url, forced: false, canSwitch: true });
-    const welcome = { kind: 'welcome' as const, allowStandalone: true, instanceUrl: null, urlLocked: false, canSwitch: false as const };
+    const welcome = { kind: 'welcome' as const, allowStandalone: true, mode: 'instance' as const, instanceUrl: null, urlLocked: false, canSwitch: false as const };
     const offTheList = snapshot({ AllowedJmapServers: ['https://other.example.com'] });
     expect(connectionMustChange(at('https://chosen.example.com/'), welcome, offTheList)).toBe(true);
     expect(connectionMustChange(at('https://chosen.example.com/'), decideStart(offTheList, null, { mode: 'instance', instanceUrl: 'https://chosen.example.com/' }), offTheList)).toBe(true);

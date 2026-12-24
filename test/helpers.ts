@@ -34,6 +34,13 @@ export function removeProfile(dir: string): void {
   }
 }
 
+/** From the first run's choice to the page of one way: the server's web address, or the email address. */
+export async function chooseConnection(page: Page, way: 'server' | 'account'): Promise<void> {
+  await page.locator(way === 'server' ? '#choose-server' : '#choose-alone').check();
+  await page.click('#choice-continue');
+  await page.locator(way === 'server' ? '#url' : '#email').waitFor();
+}
+
 export interface Launched {
   app: ElectronApplication;
   page: Page;

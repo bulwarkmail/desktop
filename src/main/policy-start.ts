@@ -14,18 +14,26 @@ export interface StartChoice {
   askConnection?: boolean;
   /** The step that choice opens on: "Use my organisation's Bulwark instead" wants the web address one. */
   askPage?: WelcomePage;
+  /** What was in use when it was chosen: the choice starts from there. */
+  previous?: PreviousConnection;
   /** Development switches. They come after anything forced, like any other choice. */
   devInstance?: string | null;
   devStandalone?: boolean;
 }
 
-/** A first step of the welcome page other than the default: the organisation's web address. */
+/** What the app was connected to. No address for a server the user had removed from this device. */
+export interface PreviousConnection {
+  mode: Mode;
+  instanceUrl?: string;
+}
+
+/** A first step of the welcome page other than the default: the server's web address. */
 export type WelcomePage = 'org';
 
 export type StartDecision =
   | { kind: 'instance'; url: string; forced: boolean; canSwitch: boolean }
   | { kind: 'standalone'; canSwitch: boolean }
-  | { kind: 'welcome'; allowStandalone: boolean; instanceUrl: string | null; urlLocked: boolean; canSwitch: false; page?: WelcomePage }
+  | { kind: 'welcome'; allowStandalone: boolean; mode: Mode; instanceUrl: string | null; urlLocked: boolean; canSwitch: false; page?: WelcomePage }
   | { kind: 'policy-error'; policy: string; reason: string; raw?: string; canSwitch: false };
 
 /** Direct connections are on unless a policy says otherwise; a forced server turns them off by itself. */
@@ -72,7 +80,7 @@ export function decideStart(snapshot: PolicySnapshot, problem: PolicySourceProbl
   if (forcedUrl) {
     if (allowStandalone) {
       if (choice.devStandalone || choice.mode === 'standalone') return { kind: 'standalone', canSwitch: true };
-      if (choice.askConnection) return { kind: 'welcome', allowStandalone: true, instanceUrl: forcedUrl, urlLocked: true, canSwitch: false, ...askedPage(choice) };
+      if (choice.askConnection) return { kind: 'welcome', allowStandalone: true, mode: previousMode(choice), instanceUrl: forcedUrl, urlLocked: true, canSwitch: false, ...askedPage(choice) };
     }
     return { kind: 'instance', url: forcedUrl, forced: true, canSwitch: allowStandalone };
   }
@@ -88,7 +96,13 @@ export function decideStart(snapshot: PolicySnapshot, problem: PolicySourceProbl
   }
   const recommended = valid(InstanceUrl.value);
   if (recommended && !choice.askConnection) return { kind: 'instance', url: recommended, forced: false, canSwitch: true };
-  return { kind: 'welcome', allowStandalone, instanceUrl: recommended, urlLocked: false, canSwitch: false, ...askedPage(choice) };
+  const previous = choice.askConnection ? choice.previous?.instanceUrl : undefined;
+  return { kind: 'welcome', allowStandalone, mode: allowStandalone ? previousMode(choice) : 'instance', instanceUrl: previous ?? recommended, urlLocked: false, canSwitch: false, ...askedPage(choice) };
+}
+
+/** A Bulwark server is what most people have, so a first run starts there. */
+function previousMode(choice: StartChoice): Mode {
+  return choice.askConnection && choice.previous?.mode === 'standalone' ? 'standalone' : 'instance';
 }
 
 /** Only the question the user asked for opens on another step; a first run starts at the top. */

@@ -452,6 +452,12 @@ if (allowedOrigin && /^https?:$/.test(window.location.protocol) && window.locati
       write: (id: string, index: number, data: Uint8Array): Promise<boolean> => ipcRenderer.invoke(CHANNEL.saveAsWrite, id, index, data),
       end: (id: string): Promise<SaveAsResult> => ipcRenderer.invoke(CHANNEL.saveAsEnd, id),
     },
+    firstRun: {
+      /** The app is new here and nobody was signed in before this run: the page may ask how it should look. */
+      due: (): Promise<boolean> => ipcRenderer.invoke(CHANNEL.firstRunDue),
+      /** It has asked, or has nothing to ask. */
+      done: () => ipcRenderer.send(CHANNEL.firstRunDone),
+    },
     recentFiles: {
       /** Main wants a click or key press of its own for each: a script alone gets `gesture`. */
       list: (): Promise<RecentFilesResult> => ipcRenderer.invoke(CHANNEL.recentFilesList),
