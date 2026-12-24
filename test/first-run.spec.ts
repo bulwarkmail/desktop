@@ -14,6 +14,8 @@ const running: { app: ElectronApplication; profile: string }[] = [];
 test.beforeAll(() => mkdirSync(SCREENSHOTS, { recursive: true }));
 test.afterEach(async () => {
   for (const { app, profile } of running.splice(0)) {
+    // A page's last save would wait for a route whose test is over, and the quit for the save.
+    await app.context().unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
     await app.close().catch(() => {});
     removeProfile(profile);
   }
@@ -39,10 +41,26 @@ async function mailWindow(app: ElectronApplication): Promise<Page> {
 }
 
 /** What the server says about the account's stored settings: `none` is somebody new, `some` somebody who isn't. */
-async function answerSettings(app: ElectronApplication, page: Page, has: 'none' | 'some'): Promise<void> {
+async function answerSettings(page: Page, has: 'none' | 'some'): Promise<void> {
   await page.context().route('**/api/settings', (route) => route.request().method() === 'GET'
     ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ settings: has === 'some' ? { fontSize: 'medium', settingStamps: {} } : null }) })
     : route.fulfill({ status: 200, contentType: 'application/json', body: '{"success":true}' }));
+  if (has === 'some') return;
+  // The account's mailbox can hold settings too (the mobile app's): a server that offers no place
+  // for them has none. From inside the page, as a route doesn't see the mail server's answers here.
+  await page.addInitScript(() => {
+    const ask = window.fetch;
+    window.fetch = async (input, init) => {
+      const response = await ask(input, init);
+      const url = input instanceof Request ? input.url : String(input);
+      if (!/\/(?:jmap\/session|\.well-known\/jmap)/.test(url) || !response.ok) return response;
+      const text = (await response.text()).replaceAll('urn:ietf:params:jmap:metadata', 'urn:example:none');
+      const changed = new Response(text, { status: response.status, headers: response.headers });
+      Object.defineProperty(changed, 'url', { value: response.url });
+      return changed;
+    };
+  });
+  await page.reload();
 }
 
 async function signInAt(page: Page): Promise<void> {
@@ -68,7 +86,7 @@ const mailList = (page: Page) => page.locator('[data-tour="email-list"]').first(
 async function shots(page: Page, name: string): Promise<void> {
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
-    await page.waitForTimeout(350);
+    await page.waitForTimeout(1000);
     await page.screenshot({ path: path.join(SCREENSHOTS, `first-run-${name}-${colorScheme}.png`) });
   }
   await page.emulateMedia({ colorScheme: 'light' });
@@ -92,7 +110,7 @@ test('with a Bulwark server: the choice, its address, the sign-in, light or dark
   await first.click('#privacy-continue');
 
   const page = await mailWindow(app);
-  await answerSettings(app, page, 'none');
+  await answerSettings(page, 'none');
   await signInAt(page);
   await expect(dialog(page)).toBeVisible({ timeout: 45_000 });
   // Nothing else greets meanwhile.
@@ -108,6 +126,12 @@ test('with a Bulwark server: the choice, its address, the sign-in, light or dark
   await expect(dialog(page).locator('input[value="default"]')).toBeChecked();
   expect(Math.abs((await dialog(page).boundingBox())!.height - height)).toBeLessThanOrEqual(1);
   await shots(page, '5-layout');
+  // Twice the text size: the options scroll, the buttons stay in reach.
+  await page.evaluate(() => document.documentElement.style.setProperty('--font-size-base', '200%'));
+  await expect(dialog(page).locator('button[type="submit"]')).toBeInViewport({ ratio: 1 });
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(SCREENSHOTS, 'first-run-5-layout-200-percent.png') });
+  await page.evaluate(() => document.documentElement.style.removeProperty('--font-size-base'));
   await dialog(page).locator('input[value="mountain-view"]').check();
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(SCREENSHOTS, 'first-run-5-layout-full-width.png') });
@@ -153,7 +177,7 @@ test('an account with its settings is asked about the layout alone', async () =>
   test.skip(!INSTANCE, 'needs BULWARK_TEST_INSTANCE');
   const { app } = await start('first-known', { args: ['--bulwark-test-first-run', `--instance=${INSTANCE}`] });
   const page = await mailWindow(app);
-  await answerSettings(app, page, 'some');
+  await answerSettings(page, 'some');
   await signInAt(page);
   await expect(dialog(page)).toBeVisible({ timeout: 45_000 });
   await expect(dialog(page).locator('input[value="tabs"]')).toBeVisible();
@@ -164,7 +188,7 @@ test('an app that was set up before asks nothing, whoever signs in', async () =>
   test.skip(!INSTANCE, 'needs BULWARK_TEST_INSTANCE');
   const { app } = await start('first-update', { state: { mode: 'instance', instanceUrl: `${INSTANCE}/`, privacy: { asked: true } } });
   const page = await mailWindow(app);
-  await answerSettings(app, page, 'none');
+  await answerSettings(page, 'none');
   await signInAt(page);
   await expect(mailList(page)).toBeVisible({ timeout: 45_000 });
   await page.waitForTimeout(6000);
