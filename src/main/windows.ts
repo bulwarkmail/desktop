@@ -984,6 +984,8 @@ export class WindowManager extends EventEmitter<{
   forgetSession(origin: string | null = null): void {
     const { state } = this.options;
     const others = (entries: SessionWindow[] | undefined) => (entries ?? []).filter((entry) => !urlOfOrigin(entry.url, origin));
+    // What the open windows named for next time as well, or the next write brings it back.
+    for (const managed of this.windows.values()) managed.restoreUrls = managed.restoreUrls?.filter((url) => !urlOfOrigin(url, origin));
     this.savedSession = others(this.savedSession);
     const left = others(state.data.session);
     if (left.length > 0) state.data.session = left;
