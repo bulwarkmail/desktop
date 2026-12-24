@@ -43,7 +43,7 @@ async function open(page: Page, options: Options = {}): Promise<void> {
       openLink: (name: string) => calls.push(['openLink', name]),
     };
   }, options);
-  await page.setViewportSize({ width: 600, height: 600 });
+  await page.setViewportSize({ width: 600, height: 640 });
   await page.goto(`data:text/html;charset=utf-8;base64,${Buffer.from(builtPage()).toString('base64')}`);
   await page.locator('form:visible').waitFor();
 }
@@ -177,6 +177,12 @@ test.describe('the first-run pages', () => {
     for (const next of ['#choice-continue', '#server-continue', '#privacy-continue']) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), next).toBe(true);
       await expect(page.locator(next)).toBeInViewport({ ratio: 1 });
+      // The middle scrolls, the window doesn't: the buttons stay where they are.
+      expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight), next).toBe(true);
+      const middle = page.locator('form:visible .page');
+      await middle.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await expect(page.locator(next)).toBeInViewport({ ratio: 1 });
+      await expect(middle.locator('label').last()).toBeInViewport();
       if (next === '#server-continue') await page.fill('#url', 'mail.example.org');
       await page.click(next);
     }
@@ -185,14 +191,18 @@ test.describe('the first-run pages', () => {
 
 test.describe('the first-run pages in every language', () => {
   for (const code of Object.keys(STRINGS)) {
-    test(`${code}: fit the window without scrolling`, async ({ browser }) => {
+    test(`${code}: fit the window with a line to spare, as fonts differ from system to system`, async ({ browser }) => {
       const context = await browser.newContext({ locale: code });
       const page = await context.newPage();
       await open(page);
       await expect(page.locator('html')).toHaveAttribute('lang', code);
-      for (const next of ['#choice-continue', '#server-continue', null]) {
-        expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight), `${next}`).toBeLessThanOrEqual(0);
-        if (next) await page.click(next);
+      for (const next of ['#choice-continue', '#server-continue', '#privacy-continue']) {
+        const left = await page.locator('form:visible .page').evaluate((el) => {
+          const last = el.lastElementChild!.getBoundingClientRect().bottom + parseFloat(getComputedStyle(el).paddingBottom);
+          return el.getBoundingClientRect().bottom - last;
+        });
+        expect(left, `room left above ${next}`).toBeGreaterThanOrEqual(21);
+        if (next !== '#privacy-continue') await page.click(next);
       }
       await context.close();
     });

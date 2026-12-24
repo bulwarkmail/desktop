@@ -70,7 +70,7 @@ function show(name) {
   shown = name;
   for (const form of document.forms) form.hidden = form.id !== name;
   countSteps();
-  window.scrollTo(0, 0);
+  byId(name).querySelector('.page').scrollTop = 0;
   // Screen readers say the heading; the keys below go where they are meant from there.
   byId(name).querySelector('h1').focus();
 }

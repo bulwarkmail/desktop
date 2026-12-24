@@ -11,10 +11,10 @@
       html, body { margin: 0; }
       body { font: 1rem/1.5 var(--font); color: var(--foreground); background: var(--background); user-select: none; cursor: default; -webkit-font-smoothing: antialiased; overflow-wrap: break-word; }
       [hidden] { display: none !important; }
-      /* Every page fills the window: its buttons stay in one place, also when a page is long enough to scroll. */
-      form { box-sizing: border-box; min-height: 100vh; display: flex; flex-direction: column; }
-      .page { flex: 1; padding: 2.25rem 2.5rem 1rem; }
-      .logo { display: block; width: 2.75rem; height: 2.75rem; margin-bottom: 1.25rem; fill: var(--logo); }
+      /* Every page fills the window, and only its middle scrolls when it has to: the buttons stay in one place, in view. */
+      form { box-sizing: border-box; height: 100vh; display: flex; flex-direction: column; }
+      .page { flex: 1; min-height: 0; overflow-y: auto; padding: 1.75rem 2.5rem .5rem; }
+      .logo { display: block; width: 2.75rem; height: 2.75rem; margin-bottom: 1rem; fill: var(--logo); }
       h1 { margin: 0; font-size: 1.5rem; line-height: 2rem; font-weight: 600; letter-spacing: -.015em; outline: none; }
       .lead { margin: .5rem 0 0; color: var(--muted-foreground); }
       fieldset { margin: 1.25rem -1rem 0; padding: 0; border: 0; min-width: 0; }
@@ -36,7 +36,7 @@
       .error { margin-top: .5rem; font-size: .9375rem; line-height: 1.4; color: var(--destructive); }
       .status { margin-top: .5rem; font-size: .9375rem; color: var(--muted-foreground); }
       .status:empty { display: none; }
-      .consent { display: flex; gap: .75rem; align-items: flex-start; margin-top: 1.25rem; }
+      .consent { display: flex; gap: .75rem; align-items: flex-start; margin-top: 1rem; }
       .consent input:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
       details { margin-top: .25rem; font-size: .9375rem; line-height: 1.4; color: var(--muted-foreground); }
       summary { width: fit-content; padding: .125rem 0; border-radius: .25rem; outline: none; }
@@ -44,7 +44,7 @@
       button { font: inherit; cursor: default; }
       .inline-link { display: inline; margin-inline-start: .25rem; padding: 0; border: 0; border-radius: 2px; background: transparent; color: inherit; font-weight: 500; text-decoration: underline; text-underline-offset: 3px; text-align: start; outline: none; }
       summary:focus-visible, .inline-link:focus-visible, .button:focus-visible { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring); }
-      footer { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: 1rem 2.5rem 1.75rem; background: var(--background); }
+      footer { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: 1rem 2.5rem 1.5rem; }
       .step { flex: 1; min-width: max-content; font-size: .875rem; color: var(--muted-foreground); }
       .button { min-width: 6.5rem; min-height: 2.75rem; padding: .5rem 1.25rem; border: 1px solid transparent; border-radius: .5rem; font-weight: 500; outline: none; }
       .primary { background: var(--primary); color: var(--primary-foreground); }

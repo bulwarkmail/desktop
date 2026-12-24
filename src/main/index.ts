@@ -638,7 +638,7 @@ async function bootInstance(instanceUrl: string, theme: ThemeController): Promis
 }
 
 /** The first-run window, the same on every page. A small screen gets less, and the page scrolls. */
-const WELCOME_SIZE = { width: 600, height: 600 };
+const WELCOME_SIZE = { width: 600, height: 640 };
 
 /** The address typed on the first screen, for the sign-in page. Kept in memory only. */
 let welcomeEmail: string | null = null;
