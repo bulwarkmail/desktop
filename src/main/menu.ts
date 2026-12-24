@@ -22,7 +22,7 @@
 
 import { app, BrowserWindow, Menu, shell, type MenuItem, type MenuItemConstructorOptions } from 'electron';
 import { CHANNEL, type MenuBarEntry, type MenuBarEvent, type MenuBarItem, type MenuBarMenu, type MenuBarReport, type MenuState } from '../shared/bridge';
-import { assignMnemonics, barItemsOf, enabledWhileLocked, findBarItem, holdsOsMenuLine, pageBarMayRun, tidySeparators, windowMenuNames, type BarSourceItem } from './menu-text';
+import { assignMnemonics, barItemsOf, closeIsForPage, enabledWhileLocked, findBarItem, holdsOsMenuLine, pageBarMayRun, tidySeparators, windowMenuNames, type BarSourceItem } from './menu-text';
 import { strings } from './strings';
 import { noteUserGesture, takePick } from './user-gesture';
 import type { WelcomePage } from './policy-start';
@@ -303,6 +303,12 @@ export class MenuController {
     });
   }
 
+  /** The tab in front, in a page that has several. Otherwise the window, as its close button does. */
+  private closeTabOrWindow(window: BrowserWindow): void {
+    if (this.target('file.close') === window && closeIsForPage(this.stateByWindow.get(window), this.locked)) this.dispatch('file.close');
+    else window.close();
+  }
+
   /** The focused window's part of the app, and whether a composer is in it. */
   private shape(): { section: AppSection; composing: boolean } {
     const window = this.target('message.reply');
@@ -453,7 +459,7 @@ export class MenuController {
         ...(hooks.switchMode ? [{ id: 'file.switchMode', label: text.menuSwitchMode, click: () => this.switchModeClicked() } as MenuItemConstructorOptions] : []),
         ...this.extras('file'),
         { type: 'separator' },
-        { id: 'file.close', label: text.menuClose, accelerator: 'CmdOrCtrl+W', role: 'close' },
+        { id: 'file.close', label: text.menuClose, accelerator: 'CmdOrCtrl+W', click: onFocused((window) => this.closeTabOrWindow(window)) },
         // Windows calls it Exit.
         // Windows calls it Exit and leaves it to Alt+F4: Ctrl+Q marks as read there, as in Outlook.
         ...(mac ? [] : [{ id: 'file.quit', label: win ? text.menuExit : text.menuQuit, role: 'quit', ...(win ? {} : { accelerator: 'Ctrl+Q' }) } as MenuItemConstructorOptions]),

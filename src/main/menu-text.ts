@@ -217,6 +217,19 @@ export function enabledWhileLocked(item: { id?: string | null; role?: string | n
   return !!item.id && (IDS_WHILE_LOCKED.has(item.id) || item.id.startsWith('window.focus.'));
 }
 
+/**
+ * Whether File > Close (Ctrl+W) is for the page: it shows tabs, says so with a `file.close` in
+ * its menu state, and closes the one in front. It says nothing while there is only one tab
+ * left, and so does every page without tabs, a message window and an older webmail: then the
+ * window closes. Under the app lock there is no page to ask.
+ */
+export function closeIsForPage(state: Record<string, unknown> | undefined, locked: boolean): boolean {
+  if (locked) return false;
+  const entry = state?.['file.close'];
+  if (typeof entry === 'object' && entry !== null) return (entry as { enabled?: boolean }).enabled !== false;
+  return entry === true;
+}
+
 const WINDOW_NAME_MAX = 50;
 
 /**
