@@ -8,6 +8,7 @@
  * which knows when you're typing or a dialog is open. They're shown here without being
  * registered, on Windows and Linux. macOS has no such option, so they're left off there
  * and the keys still work. When the user turned single keys off, none are shown.
+ * Which keys there are is the page's setting: Bulwark's or Thunderbird's (menu-keys.ts).
  * Chords such as Ctrl+N are real accelerators. A key press reaches the page first,
  * and only one the page didn't take reaches the menu, so the two can't both fire.
  *
@@ -23,6 +24,7 @@
 import { app, BrowserWindow, Menu, shell, type MenuItem, type MenuItemConstructorOptions } from 'electron';
 import { CHANNEL, type MenuBarEntry, type MenuBarEvent, type MenuBarItem, type MenuBarMenu, type MenuBarReport, type MenuState } from '../shared/bridge';
 import { assignMnemonics, barItemsOf, closeIsForPage, enabledWhileLocked, findBarItem, holdsOsMenuLine, pageBarMayRun, pageShowsTabs, tidySeparators, windowMenuNames, type BarSourceItem } from './menu-text';
+import { keySetOf, menuKeys, type KeySet } from './menu-keys';
 import { strings } from './strings';
 import { noteUserGesture, takePick } from './user-gesture';
 import type { WelcomePage } from './policy-start';
@@ -81,7 +83,7 @@ export function sectionOf(state: MenuState | undefined): AppSection {
 
 /** What decides which menus and lines there are, so a change means a new menu. */
 export function menuShapeOf(state: MenuState | undefined): string {
-  return `${sectionOf(state)}|${state?.['compose.send'] !== undefined}|${state?.['shortcuts.singleKeys'] === false}|${starredNow(state)}|${pageShowsTabs(state)}`;
+  return `${sectionOf(state)}|${state?.['compose.send'] !== undefined}|${state?.['shortcuts.singleKeys'] === false}|${starredNow(state)}|${pageShowsTabs(state)}|${keySetOf(state)}`;
 }
 
 /** The message (or every one selected) is starred: Message > Star says "Remove star" (desktop-p3-14). */
@@ -347,6 +349,27 @@ export class MenuController {
     return { accelerator, registerAccelerator: false };
   }
 
+  /** The keys the focused window's page has on. */
+  private keySet(): KeySet {
+    const window = this.target('message.reply');
+    return keySetOf(window ? this.stateByWindow.get(window) : undefined);
+  }
+
+  /** A line's key in the set that is on, if it has one (menu-keys.ts). */
+  private keyOf(id: string): Pick<MenuItemConstructorOptions, 'accelerator' | 'registerAccelerator'> {
+    const { chords, page } = menuKeys(this.keySet());
+    const key = page[id];
+    // Ctrl+F for Forward works with single keys off, too.
+    if (key) return this.pageKey(key, !key.startsWith('Ctrl+'));
+    return chords[id] ? { accelerator: chords[id] } : {};
+  }
+
+  /** A line's second key, hidden, so only one shows. */
+  private secondKey(id: string, label: string): MenuItemConstructorOptions[] {
+    const key = this.keyOf(`${id}Alt`);
+    return key.accelerator ? [this.command(id, label, { id: `${id}Alt`, ...key, visible: false, acceleratorWorksWhenHidden: true })] : [];
+  }
+
   private command(id: string, label: string, extra: MenuItemConstructorOptions = {}): MenuItemConstructorOptions {
     this.knownCommands.add(id);
     const state = this.stateOf(id);
@@ -385,6 +408,7 @@ export class MenuController {
     const mac = process.platform === 'darwin';
     const win = process.platform === 'win32';
     const { section, composing } = this.shape();
+    const thunderbird = this.keySet() === 'thunderbird';
     const mail = section === 'mail';
     const files = section === 'files';
     // A bare window counts: a preview's Ctrl+P prints the preview, not what's behind it.
@@ -398,9 +422,8 @@ export class MenuController {
       id: 'file',
       label: text.menuFile,
       submenu: [
-        this.command('file.newMessage', text.menuNewMessage, { accelerator: 'CmdOrCtrl+N' }),
-        // Outlook's key for a new message, as well. Hidden, so only one shows.
-        ...(mac ? [] : [this.command('file.newMessage', text.menuNewMessage, { id: 'file.newMessageAlt', accelerator: 'Ctrl+Shift+M', visible: false, acceleratorWorksWhenHidden: true })]),
+        this.command('file.newMessage', text.menuNewMessage, this.keyOf('file.newMessage')),
+        ...this.secondKey('file.newMessage', text.menuNewMessage),
         this.command('file.newEvent', text.menuNewEvent),
         this.command('file.newTask', text.menuNewTask),
         this.command('file.newContact', text.menuNewContact),
@@ -417,7 +440,7 @@ export class MenuController {
         {
           id: 'file.open',
           label: text.menuOpen,
-          accelerator: 'CmdOrCtrl+O',
+          ...this.keyOf('file.open'),
           enabled: !!windows && !!hooks.open,
           click: () => {
             const window = focused() ?? windows?.mainWindow();
@@ -466,8 +489,7 @@ export class MenuController {
         { type: 'separator' },
         { id: 'file.close', label: text.menuClose, accelerator: 'CmdOrCtrl+W', click: onFocused((window) => this.closeTabOrWindow(window)) },
         // Windows calls it Exit.
-        // Windows calls it Exit and leaves it to Alt+F4: Ctrl+Q marks as read there, as in Outlook.
-        ...(mac ? [] : [{ id: 'file.quit', label: win ? text.menuExit : text.menuQuit, role: 'quit', ...(win ? {} : { accelerator: 'Ctrl+Q' }) } as MenuItemConstructorOptions]),
+        ...(mac ? [] : [{ id: 'file.quit', label: win ? text.menuExit : text.menuQuit, role: 'quit', ...this.keyOf('file.quit') } as MenuItemConstructorOptions]),
       ],
     };
 
@@ -492,12 +514,12 @@ export class MenuController {
         { role: 'selectAll', label: text.menuSelectAll },
         { type: 'separator' },
         // What the screen searches: Settings searches its own pages.
-        this.command('edit.search', searchLabels[section], mac ? {} : { accelerator: 'Ctrl+E' }),
+        this.command('edit.search', searchLabels[section], this.keyOf('edit.search')),
         // Ctrl+F: Forward or search, whichever the window can do (ctrlFTarget). Hidden: Forward shows the key.
-        ...(mac ? [] : [{
+        ...(this.keyOf(FIND_KEY_ID).accelerator ? [{
           id: FIND_KEY_ID,
           label: text.menuForward,
-          accelerator: 'Ctrl+F',
+          ...this.keyOf(FIND_KEY_ID),
           visible: false,
           acceleratorWorksWhenHidden: true,
           enabled: this.ctrlFTarget() !== null,
@@ -505,7 +527,7 @@ export class MenuController {
             const target = this.ctrlFTarget();
             if (target) this.dispatch(target);
           },
-        } as MenuItemConstructorOptions]),
+        } as MenuItemConstructorOptions] : []),
       ],
     };
 
@@ -515,9 +537,8 @@ export class MenuController {
       label: text.menuView,
       submenu: [
         // Mail checks for new mail; Calendar, Contacts and Files read what they show again.
-        this.command('view.refresh', refreshLabel, { accelerator: mac ? 'F5' : 'F9' }),
-        // The page takes F5 itself. Shown where it's the only one.
-        ...(mac ? [] : [this.command('view.refresh', refreshLabel, { id: 'view.refreshAlt', accelerator: 'F5', visible: false, acceleratorWorksWhenHidden: true })]),
+        this.command('view.refresh', refreshLabel, this.keyOf('view.refresh')),
+        ...this.secondKey('view.refresh', refreshLabel),
         { type: 'separator' },
         ...(section === 'calendar' ? [
           this.command('view.calendar.day', text.menuDay, { type: 'radio', ...this.pageKey('D') }),
@@ -542,7 +563,10 @@ export class MenuController {
         { id: 'view.zoomOut', label: text.menuZoomOut, accelerator: 'CmdOrCtrl+-', click: () => hooks.zoom(-1) },
         { id: 'view.zoomReset', label: text.menuZoomReset, accelerator: 'CmdOrCtrl+0', click: () => hooks.zoom(0) },
         { type: 'separator' },
-        { role: 'togglefullscreen', label: text.menuFullScreen },
+        // F11 comes with the role, and is Thunderbird's key for the Today view.
+        thunderbird && !mac
+          ? { id: 'view.fullScreen', label: text.menuFullScreen, click: onFocused((window) => window.setFullScreen(!window.isFullScreen())) }
+          : { role: 'togglefullscreen', label: text.menuFullScreen },
         ...(mac || !windows ? [] : [{
           id: 'view.menuBar',
           label: text.menuShowMenuBar,
@@ -564,22 +588,18 @@ export class MenuController {
           this.command('compose.attach', text.menuAttach),
           { type: 'separator' } as MenuItemConstructorOptions,
         ] : []),
-        // Outlook's and Apple Mail's keys; the single ones still work beside them.
         this.command('message.reply', text.menuReply, { accelerator: 'CmdOrCtrl+R' }),
         this.command('message.replyAll', text.menuReplyAll, { accelerator: 'CmdOrCtrl+Shift+R' }),
-        // Ctrl+F as in Outlook (the hidden FIND_KEY_ID runs it); Ctrl+Shift+F still works. A Mac keeps Apple Mail's.
-        ...(mac ? [this.command('message.forward', text.menuForward, { accelerator: 'CmdOrCtrl+Shift+F' })] : [
-          this.command('message.forward', text.menuForward, { accelerator: 'Ctrl+F', registerAccelerator: false }),
-          this.command('message.forward', text.menuForward, { id: 'message.forwardAlt', accelerator: 'Ctrl+Shift+F', visible: false, acceleratorWorksWhenHidden: true }),
-        ]),
+        this.command('message.forward', text.menuForward, this.keyOf('message.forward')),
+        ...this.secondKey('message.forward', text.menuForward),
         { type: 'separator' },
-        this.command('message.markRead', text.menuMarkRead, win ? { accelerator: 'Ctrl+Q' } : this.pageKey('Shift+I')),
-        this.command('message.markUnread', text.menuMarkUnread, mac ? {} : { accelerator: 'Ctrl+U' }),
-        this.command('message.star', this.stateOf('message.star').checked ? text.menuUnstar : text.menuStar, this.pageKey('S')),
+        this.command('message.markRead', text.menuMarkRead, this.keyOf('message.markRead')),
+        this.command('message.markUnread', text.menuMarkUnread, this.keyOf('message.markUnread')),
+        this.command('message.star', this.stateOf('message.star').checked ? text.menuUnstar : text.menuStar, this.keyOf('message.star')),
         { type: 'separator' },
         this.command('message.move', text.menuMove),
-        this.command('message.archive', text.menuArchive, this.pageKey('E')),
-        this.command('message.spam', text.menuSpam, this.pageKey('!')),
+        this.command('message.archive', text.menuArchive, this.keyOf('message.archive')),
+        this.command('message.spam', text.menuSpam, this.keyOf('message.spam')),
         this.command('message.delete', text.menuDelete, this.pageKey('Delete', false)),
         { type: 'separator' },
         this.command('message.openWindow', text.menuOpenInWindow),
@@ -596,9 +616,9 @@ export class MenuController {
           this.command('go.sent', text.menuGoSent),
           this.command('go.drafts', text.menuGoDrafts),
           { type: 'separator' } as MenuItemConstructorOptions,
-          this.command('go.nextMessage', text.menuGoNext, this.pageKey('J')),
-          this.command('go.previousMessage', text.menuGoPrevious, this.pageKey('K')),
-          this.command('go.nextUnread', text.menuGoNextUnread, this.pageKey('N')),
+          this.command('go.nextMessage', text.menuGoNext, this.keyOf('go.nextMessage')),
+          this.command('go.previousMessage', text.menuGoPrevious, this.keyOf('go.previousMessage')),
+          this.command('go.nextUnread', text.menuGoNextUnread, this.keyOf('go.nextUnread')),
         ] : []),
         ...(section === 'calendar' ? [
           this.command('go.today', text.menuGoToday, this.pageKey('T')),
@@ -606,10 +626,10 @@ export class MenuController {
           this.command('go.previousPeriod', text.menuGoPreviousPeriod, this.pageKey('Left', false)),
         ] : []),
         { type: 'separator' },
-        this.command('go.mail', text.menuGoMail, mac ? {} : { accelerator: 'Ctrl+1' }),
-        this.command('go.calendar', text.menuGoCalendar, mac ? {} : { accelerator: 'Ctrl+2' }),
-        this.command('go.contacts', text.menuGoContacts, mac ? {} : { accelerator: 'Ctrl+3' }),
-        this.command('go.files', text.menuGoFiles, mac ? {} : { accelerator: 'Ctrl+4' }),
+        this.command('go.mail', text.menuGoMail, this.keyOf('go.mail')),
+        this.command('go.calendar', text.menuGoCalendar, this.keyOf('go.calendar')),
+        this.command('go.contacts', text.menuGoContacts, this.keyOf('go.contacts')),
+        this.command('go.files', text.menuGoFiles, this.keyOf('go.files')),
         { type: 'separator' },
         {
           id: 'go.back',

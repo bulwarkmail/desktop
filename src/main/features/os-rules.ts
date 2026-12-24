@@ -100,12 +100,13 @@ const SHORTCUT_MODIFIERS: Record<string, string> = {
 const RESERVED_SHORTCUTS = new Set(['cmd+shift+A', 'cmd+shift+C', 'cmd+shift+V', 'cmd+shift+X', 'cmd+shift+Z']);
 /**
  * The app's own keys with two modifiers: the composer's (Cc, Bcc, schedule send) and the
- * menus' (new message, new window, Save as PDF, reply all, forward, reopen closed tab). A global key is taken
+ * menus' (new message, new window, Save as PDF, reply all, forward, reopen closed tab), and
+ * under Thunderbird's keys the quick filter and Exit. A global key is taken
  * before any window sees it, so one of these would stop working in Bulwark itself.
  * Same list as APP_KEYS in the webmail's lib/desktop/shortcut-keys.ts.
  */
 const REOPEN_TAB_KEY = 'cmd+shift+T';
-const APP_KEYS = new Set(['cmd+shift+B', 'cmd+shift+C', 'cmd+shift+ENTER', 'cmd+shift+M', 'cmd+shift+N', 'cmd+shift+S', 'cmd+shift+R', 'cmd+shift+F', REOPEN_TAB_KEY]);
+const APP_KEYS = new Set(['cmd+shift+B', 'cmd+shift+C', 'cmd+shift+ENTER', 'cmd+shift+M', 'cmd+shift+N', 'cmd+shift+S', 'cmd+shift+R', 'cmd+shift+F', 'cmd+shift+K', 'cmd+shift+Q', REOPEN_TAB_KEY]);
 const RESERVED_ON_MAC = new Set([
   'cmd+shift+3', 'cmd+shift+4', 'cmd+shift+5', 'cmd+shift+Q',
   'cmd+ctrl+Q', 'cmd+ctrl+F',
