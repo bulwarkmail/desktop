@@ -58,7 +58,7 @@ import { changeConnectionUrl, loadErrorPage, noteLoadErrorPage, retryTarget, sho
 import { leaveLaunchFolder } from './launch-folder';
 import { ThemeController } from './theme';
 import { WindowManager } from './windows';
-import { showMainStep } from './window-logic';
+import { showMainStep, unsavedTitleFor } from './window-logic';
 import { ZoomController } from './zoom';
 import { printWindow, saveWindowAsPdf } from './print';
 import { printFromMenu } from './features/print';
@@ -1076,7 +1076,7 @@ if (gotLock) {
         const options: Electron.MessageBoxOptions = {
           type: 'warning',
           title: 'Bulwark',
-          message: summary.failed > 0 ? text.unsavedTitle : text.unsentTitle,
+          message: summary.failed > 0 ? unsavedTitleFor(text, summary) : text.unsentTitle,
           detail: summary.failed > 0 ? text.unsavedDetail : unsentDetail(text, summary.unsent),
           buttons: [summary.failed > 0 ? text.closeAnyway : text.closeNow, text.stay],
           defaultId: 1,

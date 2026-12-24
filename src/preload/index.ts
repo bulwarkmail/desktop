@@ -216,6 +216,8 @@ if (allowedOrigin && /^https?:$/.test(window.location.protocol) && window.locati
       onConnectionsReset: (listener: () => void) => subscribe(CHANNEL.certificatesConnectionsReset, listener),
     },
     windows: {
+      // Beyond a message and a composer. An older webmail doesn't look.
+      kinds: ['document'],
       open: (url: string, options: { name: string; width: number; height: number; quick?: boolean }) =>
         ipcRenderer.send(CHANNEL.windowsOpen, url, options),
       openMessage: (target: { url: string; emailId: string }) => ipcRenderer.send(CHANNEL.windowsOpenMessage, target),

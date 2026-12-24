@@ -11,6 +11,8 @@ import { shownHost } from './navigation-rules';
 
 const en = {
   unsavedTitle: 'A draft could not be saved',
+  /** {names}: documents whose editor didn't confirm that they're saved. */
+  unsavedDocuments: 'Not confirmed as saved: {names}',
   unsavedDetail: 'If you close now, what you wrote since the last save is lost.',
   closeAnyway: 'Close anyway',
   unsentTitle: 'Some mail has not been sent yet',
@@ -90,7 +92,7 @@ const en = {
   menuDocs: 'Documentation',
   menuSettings: 'Settings…',
   menuAbout: 'About Bulwark',
-  windowNames: { main: 'Bulwark', message: 'Message', composer: 'New message', settings: 'Settings' } as Record<'main' | 'message' | 'composer' | 'settings', string>,
+  windowNames: { main: 'Bulwark', message: 'Message', composer: 'New message', document: 'Document', settings: 'Settings' } as Record<'main' | 'message' | 'composer' | 'document' | 'settings', string>,
   contextCut: 'Cut',
   contextCopy: 'Copy',
   contextPaste: 'Paste',
@@ -406,6 +408,7 @@ const de: typeof en = {
   driveAskAllow: 'Ordner anlegen',
   driveAskDeny: 'Nicht zulassen',
   unsavedTitle: 'Ein Entwurf konnte nicht gespeichert werden',
+  unsavedDocuments: 'Speichern nicht bestätigt: {names}',
   unsavedDetail: 'Wenn Sie jetzt schließen, geht verloren, was Sie seit dem letzten Speichern geschrieben haben.',
   closeAnyway: 'Trotzdem schließen',
   unsentTitle: 'Einige E-Mails wurden noch nicht gesendet',
@@ -484,7 +487,7 @@ const de: typeof en = {
   menuDocs: 'Dokumentation',
   menuSettings: 'Einstellungen…',
   menuAbout: 'Über Bulwark',
-  windowNames: { main: 'Bulwark', message: 'Nachricht', composer: 'Neue Nachricht', settings: 'Einstellungen' },
+  windowNames: { main: 'Bulwark', message: 'Nachricht', composer: 'Neue Nachricht', document: 'Dokument', settings: 'Einstellungen' },
   contextCut: 'Ausschneiden',
   contextCopy: 'Kopieren',
   contextPaste: 'Einfügen',

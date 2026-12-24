@@ -1,7 +1,7 @@
 /** The parts of the window manager with no windows in them. */
 
 import type { BrowserWindowConstructorOptions } from 'electron';
-import type { FlushAnswer } from '../shared/bridge';
+import type { FlushAnswer, WindowType } from '../shared/bridge';
 
 /** The app's toolbar row (h-14), so the window's buttons line up with what's next to them. */
 export const TITLE_BAR_HEIGHT = 56;
@@ -131,14 +131,31 @@ export function showMainStep(input: { booted: boolean; hasMain: boolean; hidden:
   return input.hidden ? 'none' : 'focus';
 }
 
-export function sumAnswers(answers: FlushAnswer[]): { failed: number; unsent: number } {
+export function sumAnswers(answers: FlushAnswer[]): { failed: number; unsent: number; documents: string[] } {
   let failed = 0;
   let unsent = 0;
+  const documents: string[] = [];
   for (const answer of answers) {
     if (typeof answer?.failed === 'number' && answer.failed > 0) failed += answer.failed;
     else if (answer?.timedOut === true) failed += 1;
     if (typeof answer?.unsent === 'number' && answer.unsent > unsent) unsent = answer.unsent;
+    // From a page, so nothing but short lines of text.
+    if (Array.isArray(answer?.documents)) documents.push(...answer.documents.filter((name): name is string => typeof name === 'string').slice(0, 20).map((name) => name.slice(0, 200)));
   }
-  return { failed, unsent };
+  return { failed, unsent, documents };
 }
 
+/** What the question before closing says: the documents by name, where only they are in doubt. */
+export function unsavedTitleFor(text: { unsavedTitle: string; unsavedDocuments: string }, { failed, documents }: { failed: number; documents: string[] }): string {
+  return documents.length > 0 && documents.length >= failed ? text.unsavedDocuments.replaceAll('{names}', documents.join(', ')) : text.unsavedTitle;
+}
+
+/** The window type a same-origin URL belongs in. Locale prefix optional. */
+export function windowTypeOf(pathname: string): WindowType {
+  const path = pathname.replace(/^\/[a-zA-Z]{2}(?:-[a-zA-Z]{2,4})?(?=\/)/, '');
+  if (/^\/popout\/message(\/|$)/.test(path)) return 'message';
+  if (/^\/popout\/compose(\/|$)/.test(path)) return 'composer';
+  if (/^\/popout\/document(\/|$)/.test(path)) return 'document';
+  if (/^\/settings(\/|$)/.test(path)) return 'settings';
+  return 'main';
+}

@@ -117,10 +117,10 @@ export function registerBridge(ctx: FeatureContext, options: IpcOptions): void {
   });
   ctx.on(CHANNEL.windowsSetRestore, (_event, window, urls) => {
     if (!window || !Array.isArray(urls)) return;
-    // Only composers come back this way, and only on this origin.
+    // Only composers and documents come back this way, and only on this origin.
     const valid = urls.slice(0, 20).flatMap((url) => {
       const target = resolveAppUrl(url, origin);
-      return target && windowTypeOf(target.pathname) === 'composer' ? [target.toString()] : [];
+      return target && ['composer', 'document'].includes(windowTypeOf(target.pathname)) ? [target.toString()] : [];
     });
     windows.setRestoreUrls(window, valid);
   });

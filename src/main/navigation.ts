@@ -136,7 +136,7 @@ function handleWindowOpen(contents: WebContents, options: GuardOptions) {
         windows.open({ type, key, url });
         return { action: 'deny' };
       }
-      if (type === 'message' || type === 'composer') {
+      if (type === 'message' || type === 'composer' || type === 'document') {
         // Keeps window.opener and the handle for a page without the bridge. did-create-window
         // below registers it with the manager.
         // Its place comes from us: a page's features string can ask for any size or spot.

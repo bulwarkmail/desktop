@@ -365,9 +365,9 @@ test.describe('the pure parts', () => {
   });
 
   test('saving answers add up: a failure, or a page out of time, counts as unsaved', () => {
-    expect(sumAnswers([{ failed: 1 }, { failed: 0 }, {}])).toEqual({ failed: 1, unsent: 0 });
-    expect(sumAnswers([{ timedOut: true }])).toEqual({ failed: 1, unsent: 0 });
-    expect(sumAnswers([{ unsent: 2 }, { unsent: 2 }])).toEqual({ failed: 0, unsent: 2 });
+    expect(sumAnswers([{ failed: 1 }, { failed: 0 }, {}])).toEqual({ failed: 1, unsent: 0, documents: [] });
+    expect(sumAnswers([{ timedOut: true }])).toEqual({ failed: 1, unsent: 0, documents: [] });
+    expect(sumAnswers([{ unsent: 2 }, { unsent: 2 }])).toEqual({ failed: 0, unsent: 2, documents: [] });
   });
 
   test('zoom stays in range and 0 resets', () => {

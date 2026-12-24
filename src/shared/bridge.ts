@@ -8,7 +8,7 @@ import type { PolicySnapshot } from './policy-schema';
 
 export const BRIDGE_VERSION = 1;
 
-export type WindowType = 'main' | 'message' | 'composer' | 'settings';
+export type WindowType = 'main' | 'message' | 'composer' | 'document' | 'settings';
 
 export interface WindowInfo {
   id: number;
@@ -224,8 +224,10 @@ export interface MenuBarReport {
 
 /** What a page says when asked to save before a window goes. */
 export interface FlushAnswer {
-  /** Drafts it couldn't save. */
+  /** Drafts and documents it couldn't save. */
   failed?: number;
+  /** The documents among them, by name: their editor didn't confirm that they're saved. */
+  documents?: string[];
   timedOut?: boolean;
   /** Mail waiting to be sent. It goes out at the next start. */
   unsent?: number;

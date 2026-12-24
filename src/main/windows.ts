@@ -27,7 +27,7 @@ import { showMessageBox } from './message-box';
 import { strings, unsentDetail } from './strings';
 import type { ChromeColours, ThemeController } from './theme';
 import { fitInto, isOnSomeDisplay, placeWindow, type Rect } from './window-placement';
-import { chromeOptionsFor, MAC_TITLE_BAR_CSS, MainStart, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, TITLE_BAR_HEIGHT } from './window-logic';
+import { chromeOptionsFor, MAC_TITLE_BAR_CSS, MainStart, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, unsavedTitleFor, windowTypeOf, TITLE_BAR_HEIGHT } from './window-logic';
 
 export { MAC_TITLE_BAR_HEIGHT, TITLE_BAR_HEIGHT } from './window-logic';
 
@@ -45,6 +45,7 @@ const DEFAULT_SIZE: Record<WindowType, { width: number; height: number }> = {
   main: { width: 1280, height: 860 },
   message: { width: 960, height: 820 },
   composer: { width: 760, height: 780 },
+  document: { width: 1200, height: 900 },
   settings: { width: 1040, height: 760 },
 };
 
@@ -54,6 +55,7 @@ const MIN_SIZE: Record<WindowType, { minWidth: number; minHeight: number }> = {
   main: { minWidth: 640, minHeight: 480 },
   message: { minWidth: 420, minHeight: 360 },
   composer: { minWidth: 480, minHeight: 420 },
+  document: { minWidth: 560, minHeight: 420 },
   settings: { minWidth: 560, minHeight: 480 },
 };
 
@@ -84,14 +86,7 @@ const RESTORE_MAX_ATTEMPTS = 2;
 const CRASH_WINDOW_MS = 60_000;
 const MAX_CRASH_RELOADS = 2;
 
-/** The window type a same-origin URL belongs in. Locale prefix optional. */
-export function windowTypeOf(pathname: string): WindowType {
-  const path = pathname.replace(/^\/[a-zA-Z]{2}(?:-[a-zA-Z]{2,4})?(?=\/)/, '');
-  if (/^\/popout\/message(\/|$)/.test(path)) return 'message';
-  if (/^\/popout\/compose(\/|$)/.test(path)) return 'composer';
-  if (/^\/settings(\/|$)/.test(path)) return 'settings';
-  return 'main';
-}
+export { windowTypeOf };
 
 export interface OpenOptions {
   type: WindowType;
@@ -148,8 +143,10 @@ export interface ManagedWindow {
 export interface FlushSummary {
   /** A window had something to save. */
   asked: boolean;
-  /** Drafts that didn't get saved, counting windows that ran out of time. */
+  /** Drafts and documents that didn't get saved, counting windows that ran out of time. */
   failed: number;
+  /** The documents among them, by name. */
+  documents: string[];
   /** Mail waiting to go out. */
   unsent: number;
 }
@@ -453,8 +450,8 @@ export class WindowManager extends EventEmitter<{
       event.preventDefault();
       void this.flushWindow(managed).then(async (answers) => {
         if (window.isDestroyed()) return;
-        const { failed, unsent } = sumAnswers(answers);
-        if (!(await this.confirmLeaving(window, failed, this.isLastOnScreen(managed) ? unsent : 0))) return;
+        const { failed, unsent, documents } = sumAnswers(answers);
+        if (!(await this.confirmLeaving(window, failed, this.isLastOnScreen(managed) ? unsent : 0, documents))) return;
         if (window.isDestroyed()) return;
         managed.flushed = true;
         window.close();
@@ -551,7 +548,7 @@ export class WindowManager extends EventEmitter<{
   }
 
   /** True if the window may go. A prompt only when something would be lost. */
-  private async confirmLeaving(window: BrowserWindow, failed: number, unsent: number): Promise<boolean> {
+  private async confirmLeaving(window: BrowserWindow, failed: number, unsent: number, documents: string[] = []): Promise<boolean> {
     if (failed === 0 && unsent === 0) return true;
     // A hidden main window asking would leave Stay with nothing on screen.
     if (window.isMinimized()) window.restore();
@@ -560,7 +557,7 @@ export class WindowManager extends EventEmitter<{
     const { response: choice } = await showMessageBox(window, {
       type: 'warning',
       title: 'Bulwark',
-      message: failed > 0 ? text.unsavedTitle : text.unsentTitle,
+      message: failed > 0 ? unsavedTitleFor(text, { failed, documents }) : text.unsentTitle,
       detail: failed > 0 ? text.unsavedDetail : unsentDetail(text, unsent),
       buttons: [failed > 0 ? text.closeAnyway : text.closeNow, text.stay],
       defaultId: 1,
@@ -931,8 +928,8 @@ export class WindowManager extends EventEmitter<{
     // A composer saved for the first time just now said which draft while quitting. All the
     // windows are still here, and none of them has been closed by the quit yet.
     if (this.quitting) this.writeSession();
-    const { failed, unsent } = sumAnswers(answers.flat());
-    return { asked: pending.length > 0, failed, unsent };
+    const { failed, unsent, documents } = sumAnswers(answers.flat());
+    return { asked: pending.length > 0, failed, unsent, documents };
   }
 
   /** The page decided: it has saved, or discarded, and asks to go. No second save. */
@@ -957,8 +954,9 @@ export class WindowManager extends EventEmitter<{
       const { window, type, key } = managed;
       if (window.isDestroyed()) continue;
       const bounds = window.getNormalBounds();
-      // A composer comes back through its draft, or not at all. Settings is a page of the main
-      // window, not a window to bring back.
+      // A composer comes back through its draft, a document through the address its page gives
+      // (setRestoreUrls), or not at all. Settings is a page of the main window, not a window to
+      // bring back.
       if (type === 'message') {
         let url = managed.url;
         try {
@@ -972,7 +970,8 @@ export class WindowManager extends EventEmitter<{
         entries.push({ type, url: managed.url, key: key ?? undefined, bounds, maximized: window.isMaximized() });
       }
       for (const url of managed.restoreUrls ?? []) {
-        entries.push({ type: 'composer', url, key: `restored:${url}`, bounds: type === 'composer' ? bounds : undefined, maximized: type === 'composer' && window.isMaximized() });
+        const kind = windowTypeOf(new URL(url).pathname);
+        entries.push({ type: kind, url, key: `restored:${url}`, bounds: type === kind ? bounds : undefined, maximized: type === kind && window.isMaximized() });
       }
     }
     return entries;
