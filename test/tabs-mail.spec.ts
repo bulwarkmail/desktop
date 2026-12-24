@@ -38,8 +38,9 @@ test.beforeAll(async () => {
   // This device's own settings, read by the page as it starts: written while it runs, it
   // would put its own back as it goes.
   await page.addInitScript(() => {
-    const stored = JSON.parse(localStorage.getItem('settings-storage') ?? 'null');
-    if (!stored || stored.state.proInterface) return;
+    // Nothing is stored until a setting changes.
+    const stored = JSON.parse(localStorage.getItem('settings-storage') ?? '{"state":{},"version":18}');
+    if (stored.state.proInterface) return;
     Object.assign(stored.state, { proInterface: true, settingsSyncDisabled: true, tourCompleted: true });
     localStorage.setItem('settings-storage', JSON.stringify(stored));
   });
@@ -112,7 +113,8 @@ test('a document moves to a window of its own, which has no more rights than a m
   const dialog = await dialogHost(app, page, '[role="radiogroup"]');
   await dialog.waitForTimeout(500);
   await dialog.getByRole('textbox').first().fill(name);
-  await dialog.keyboard.press('Enter');
+  // The dialog's window can be gone before the key is let go.
+  await dialog.keyboard.press('Enter').catch(() => {});
   await expect(tab(name)).toBeVisible({ timeout: 30_000 });
   await tab(name).click({ button: 'right' });
   await page.getByRole('menuitem', { name: /new window/ }).click();
