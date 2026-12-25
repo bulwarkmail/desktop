@@ -3,7 +3,7 @@
  * approved servers, window sizes, last theme. Written atomically, read once.
  */
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Mode, OsSettings, ThemeColours, UpdateChannel, WindowType } from '../shared/bridge';
 import type { StoredDrive } from './files/drive-controller';
@@ -150,8 +150,13 @@ export interface ShellState {
 
 const EMPTY: ShellState = { approvedServers: [], corsOrigins: [], windowBounds: {}, overlayByOrigin: {} };
 
+/** After a save that failed: another program has the file for a moment, or the disk is full. */
+const RETRY_MS = 5000;
+
 export class StateFile {
   private timer: NodeJS.Timeout | null = null;
+  /** The last save failed: said once, until one works. */
+  private failing = false;
   private writes = 0;
   readonly data: ShellState;
   /** This profile had no state file: the app was never started with it. */
@@ -162,7 +167,7 @@ export class StateFile {
     return this.writes;
   }
 
-  constructor(private readonly file: string) {
+  constructor(private readonly file: string, private readonly retryMs = RETRY_MS) {
     let loaded: Partial<ShellState> = {};
     let fresh = false;
     try {
@@ -178,17 +183,44 @@ export class StateFile {
   /** Saves soon. Window moves fire many times a second. */
   touch(): void {
     if (this.timer) return;
-    this.timer = setTimeout(() => this.save(), 400);
+    this.saveIn(400);
+  }
+
+  private saveIn(ms: number): void {
+    this.timer = setTimeout(() => this.trySave(), ms);
     this.timer.unref?.();
   }
 
+  /** Saves now, for a caller with nothing to do about a failure: it's only logged. */
+  trySave(): boolean {
+    try {
+      this.save();
+      this.failing = false;
+      return true;
+    } catch (error) {
+      if (!this.failing) console.warn(`Saving the app's state failed, it is tried again: ${(error as Error).message}`);
+      this.failing = true;
+      return false;
+    }
+  }
+
+  /**
+   * Saves now. Throws when it can't, for a caller that relies on what is on the disk, and tries
+   * again a little later.
+   */
   save(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    mkdirSync(path.dirname(this.file), { recursive: true });
     const temp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify(this.data, null, 2));
-    renameSync(temp, this.file);
+    try {
+      mkdirSync(path.dirname(this.file), { recursive: true });
+      writeFileSync(temp, JSON.stringify(this.data, null, 2));
+      renameSync(temp, this.file);
+    } catch (error) {
+      this.saveIn(this.retryMs);
+      rmSync(temp, { force: true });
+      throw error;
+    }
     this.writes += 1;
   }
 }
