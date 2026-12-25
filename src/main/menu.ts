@@ -254,7 +254,7 @@ export class MenuController {
           continue;
         }
         const command = commandOf(id);
-        if (!/^(file|edit|view|message|compose|go|help)\./.test(command) || !this.knownCommands.has(command)) continue;
+        if (!/^(file|edit|view|message|compose|go|tabs|help)\./.test(command) || !this.knownCommands.has(command)) continue;
         const state = this.stateOf(command);
         item.enabled = state.enabled;
         if (item.type === 'checkbox' && state.checked !== undefined) item.checked = state.checked;
