@@ -20,6 +20,7 @@ import { jmapServerAllowed, parseInstanceUrl } from '../shared/policy-schema';
 import { firstPageUrl, parseWelcomeAddress, parseWelcomeEmail, welcomeLinkUrl } from '../shared/welcome-address';
 import { APP_PARTITION, instancePartition, keepSignInsOnDisk, setupAppSession } from './app-session';
 import { certificateFitsKey, fingerprintOf, generateCertificate } from './cert';
+import { connectionAnswer, connectionQuestion } from './connection-question';
 import { CorsInjector } from './cors';
 import { setupFeatures, type FeatureContext } from './features';
 import { registerImportScheme } from './features/import';
@@ -880,9 +881,13 @@ let serverRemoved = false;
 function switchMode(page?: WelcomePage): void {
   if (offering) return;
   offering = true;
-  switchPage = page;
-  void offerToRemoveServer().catch((error) => console.error(error)).finally(() => {
+  void offerToRemoveServer().catch((error) => {
+    console.error(error);
+    return false;
+  }).then((change) => {
     offering = false;
+    if (!change) return;
+    switchPage = page;
     switching = true;
     app.quit();
   });
@@ -891,28 +896,25 @@ function switchMode(page?: WelcomePage): void {
 /**
  * The server being left keeps its partition, sign-in and offline mail on this device, so coming
  * back to it finds them. Main offers in its own words to remove them instead; Keep is the safe
- * default. Nothing a page sent words this question (strings.ts).
+ * default. Nothing a page sent words this question (strings.ts). False: the user stays connected
+ * after all, and nothing changes.
  */
-async function offerToRemoveServer(): Promise<void> {
+async function offerToRemoveServer(): Promise<boolean> {
   const run = runningOn;
-  if (!run) return;
-  const text = strings();
-  const options: Electron.MessageBoxOptions = {
-    type: 'question',
-    title: 'Bulwark',
-    message: run.mode === 'instance' ? text.connectionWipeTitle(new URL(run.origin).host) : text.connectionWipeTitleApp,
-    detail: text.connectionWipeDetail,
-    buttons: [text.connectionWipeRemove, text.connectionWipeKeep],
-    defaultId: 1,
-    cancelId: 1,
-    noLink: true,
-  };
+  if (!run) return true;
   const parent = windowManager?.mainWindow() ?? null;
-  const { response } = await showMessageBox(parent && !parent.isDestroyed() ? parent : null, options);
-  if (response !== 0) return;
+  const { response } = await showMessageBox(parent && !parent.isDestroyed() ? parent : null, connectionQuestion(strings(), run.mode === 'instance' ? new URL(run.origin).host : null));
+  const answer = connectionAnswer(response);
+  if (answer !== 'remove') return answer === 'keep';
   serverRemoved = true;
-  const failed = await wipeForConnectionChange(run.session, run.origin, stateFile);
-  if (failed.length > 0) console.warn(`Removing what ${run.origin} kept on this device left: ${failed.join(', ')}`);
+  try {
+    const failed = await wipeForConnectionChange(run.session, run.origin, stateFile);
+    if (failed.length > 0) console.warn(`Removing what ${run.origin} kept on this device left: ${failed.join(', ')}`);
+  } catch (error) {
+    // Its windows are blank by now: the change goes on.
+    console.error(error);
+  }
+  return true;
 }
 
 /** Where the page can't ask (an older webmail, an error page): the OS's question, never none. */

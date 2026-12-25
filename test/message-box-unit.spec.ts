@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
+import { connectionAnswer, connectionQuestion } from '../src/main/connection-question';
 import { boxResult, electronCancelId, planMessageBox } from '../src/main/message-box-rules';
 import { readDialogAnswer, readDialogRequest, readLook } from '../src/main/dialog-window-rules';
 import { QUESTION_NO_HOLD_MS, QuestionHold } from '../src/main/question-hold';
@@ -78,6 +79,17 @@ test('three buttons keep their meaning; a notice with none gets OK; Electron\'s 
   expect(electronCancelId(['Yes', 'No'], undefined)).toBe(1);
   expect(electronCancelId(['Allow', 'Deny'], undefined)).toBe(0);
   expect(planMessageBox({ message: 'x', buttons: ['a'] }, { ...LOOK, language: 'he' }).request.dir).toBe('rtl');
+});
+
+test('changing the connection can be called off: Escape stays connected, Enter keeps the data', () => {
+  const text = { connectionWipeTitle: (host: string) => `Also remove ${host}?`, connectionWipeTitleApp: 'Also remove your accounts?', connectionWipeDetail: 'Kept on this computer.', connectionWipeRemove: 'Remove', connectionWipeKeep: 'Keep', menuSwitchModeCancel: 'Cancel' };
+  const plan = planMessageBox(connectionQuestion(text, 'mail.example'), LOOK);
+  expect(plan.request.title).toBe('Also remove mail.example?');
+  expect(plan.request.buttons.map((button) => button.label)).toEqual(['Cancel', 'Keep', 'Remove']);
+  const answerTo = (answer: Parameters<typeof boxResult>[1]) => connectionAnswer(boxResult(plan, answer).response);
+  expect([0, 1, 2].map((button) => answerTo({ button }))).toEqual(['stay', 'keep', 'remove']);
+  expect(answerTo(null)).toBe('stay');
+  expect(answerTo({ button: plan.request.defaultIndex! })).toBe('keep');
 });
 
 test('a no holds for that question from that server; a click asks again', async () => {
