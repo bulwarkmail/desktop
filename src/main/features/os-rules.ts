@@ -843,7 +843,17 @@ export function linuxAutostartExec(facts: { appImage?: string; packageType?: str
   return facts.execPath;
 }
 
+/**
+ * A program in an entry's Exec line, by the Desktop Entry specification: quoted when it has a
+ * character with a meaning there, `%` doubled, and a backslash written twice once more, as in
+ * every string value of such a file.
+ */
+function desktopExecArg(arg: string): string {
+  const quoted = /[\s"'\\><~|&;$*?#()`]/.test(arg) ? `"${arg.replace(/["`$\\]/g, '\\$&')}"` : arg;
+  return quoted.replace(/\\/g, '\\\\').replace(/%/g, '%%');
+}
+
 /** The autostart entry where the OS has no login item API. */
 export function linuxAutostartEntry(exec: string): string {
-  return `[Desktop Entry]\nType=Application\nName=Bulwark\nExec=${exec} ${LOGIN_FLAG}\nIcon=bulwark\nX-GNOME-Autostart-enabled=true\nHidden=false\nNoDisplay=false\n`;
+  return `[Desktop Entry]\nType=Application\nName=Bulwark\nExec=${desktopExecArg(exec)} ${LOGIN_FLAG}\nIcon=bulwark\nX-GNOME-Autostart-enabled=true\nHidden=false\nNoDisplay=false\n`;
 }

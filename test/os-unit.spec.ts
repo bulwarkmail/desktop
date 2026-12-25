@@ -850,6 +850,13 @@ test.describe('images made in code', () => {
 test.describe('start at login on Linux', () => {
   const onPath = (names: string[]) => (name: string) => names.includes(name);
 
+  test('a path with a space or another character with a meaning is written so that the desktop finds it', () => {
+    const exec = (file: string) => /^Exec=(.*)$/m.exec(linuxAutostartEntry(file))![1];
+    expect(exec('/home/a/Bulwark-1.2.3-x86_64.AppImage')).toBe(`/home/a/Bulwark-1.2.3-x86_64.AppImage ${LOGIN_FLAG}`);
+    expect(exec('/home/a/My Apps/Bulwark.AppImage')).toBe(`"/home/a/My Apps/Bulwark.AppImage" ${LOGIN_FLAG}`);
+    expect(exec('/home/a/100% $x/Bulwark')).toBe(`"/home/a/100%% \\\\$x/Bulwark" ${LOGIN_FLAG}`);
+  });
+
   test('a deb or rpm starts by the name it put on PATH', () => {
     for (const packageType of ['deb', 'rpm']) {
       expect(linuxAutostartExec({ packageType, execPath: '/opt/Bulwark/bulwark', onPath: onPath(['bulwark']) })).toBe('bulwark');
