@@ -17,6 +17,10 @@ export interface UpdaterHarness {
   opened: string[];
   /** Who each of `opened` was for: the asking page and its server, or nobody. */
   openedFor: unknown[];
+  /** False: the policy turns updates off. */
+  autoUpdate?: boolean;
+  /** Who hears that a policy changed. */
+  policyChanged?: () => void;
 }
 
 const h = () => (globalThis as unknown as { __updaterHarness: UpdaterHarness }).__updaterHarness;
@@ -56,11 +60,15 @@ export const openExternally = (url: string, from?: unknown, origin?: string) => 
 };
 // ./policies
 export const policies = {
-  snapshot: {
-    AutoUpdate: { locked: false, value: true, source: 'default' },
-    UpdateChannel: { locked: false, value: 'stable', source: 'default' },
+  get snapshot() {
+    return {
+      AutoUpdate: { locked: h().autoUpdate !== undefined, value: h().autoUpdate ?? true, source: 'default' },
+      UpdateChannel: { locked: false, value: 'stable', source: 'default' },
+    };
   },
-  on: () => {},
+  on: (_event: string, listener: () => void) => {
+    h().policyChanged = listener;
+  },
 };
 // ../installed
 export const isInstalledBuild = () => true;

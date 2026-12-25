@@ -354,6 +354,25 @@ test('leaving beta during a check downloads nothing of beta, and asks again for 
   expect(last(run).status).toBe('up-to-date');
 });
 
+test('updates turned off by policy during a check download nothing, and go on once they are allowed again', async () => {
+  const run = await start({ sig: 'good', install: true });
+  let answer = () => {};
+  run.lib.hold = new Promise((resolve) => (answer = resolve));
+  const check = run.handlers[CHANNEL.updatesCheck]();
+  await expect.poll(() => run.lib.checks).toBe(1);
+  run.harness.autoUpdate = false;
+  run.harness.policyChanged!();
+  answer();
+  await check;
+  expect(run.lib.downloads).toBe(0);
+  expect(last(run).status).toBe('off');
+  run.harness.autoUpdate = true;
+  run.harness.policyChanged!();
+  await run.handlers[CHANNEL.updatesCheck]();
+  await expect.poll(() => last(run).status).toBe('ready');
+  expect(run.lib.downloads).toBe(1);
+});
+
 test('a Windows installer nothing could check is offered as a download, and fetched once', async () => {
   // The per-user installer's copy, told by its uninstaller; the helper of the stubs never answers.
   writeFileSync(path.join(work, 'Uninstall Bulwark.exe'), '');
