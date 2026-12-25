@@ -34,7 +34,7 @@ import { StateFile } from '../state';
 import type { DrivePlaces } from '../uninstall-cleanup';
 import { takeUserGesture, watchUserGestures } from '../user-gesture';
 import { forgetRootState } from './files-folders';
-import { addWipeStep } from './local-wipe';
+import { addWipeStep, legacyOf } from './local-wipe';
 import { appIconResource, taskIconsDir } from './os-tasks';
 import { policies } from './policies';
 import { showMessageBox } from '../message-box';
@@ -120,6 +120,7 @@ function driveConsent(ctx: Pick<FeatureContext, 'state' | 'windows' | 'origin' |
   };
   return {
     origin,
+    legacy: () => legacyOf(state),
     has: (account) => stored().some((entry) => entry.origin === origin && (account === undefined || entry.account === account)),
     add: (account) => keep([...stored().filter((entry) => !(entry.origin === origin && entry.account === account)), { origin, account }]),
     remove: (account) => keep(stored().filter((entry) => !(entry.origin === origin && entry.account === account))),

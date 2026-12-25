@@ -9,7 +9,9 @@ import { helperLetters, settleLetter, type LetterSystem } from '../src/main/file
 import { isOurLabel, registryLetterLabels, type LetterLabel, type LetterLabelSystem } from '../src/main/files/drive-letter-label';
 import {
   accountKey,
+  accountOfEntry,
   displayNameFor,
+  entryKeyOf,
   filesErrorOf,
   folderNameFor,
   driveBase,
@@ -262,6 +264,36 @@ test.describe('names and paths', () => {
     expect(filesErrorOf('changed')).toBe('changed');
     expect(filesErrorOf('pinned')).toBe('busy');
     expect(filesErrorOf('timeout')).toBe('failed');
+  });
+});
+
+test.describe("whose a stored account is", () => {
+  const A = 'https://a.example';
+  const B = 'https://b.example';
+  const owner = (origin: string | undefined, o: { yes?: boolean; legacy?: string | null } = {}) => ({ origin, hasYes: () => o.yes ?? false, legacy: () => o.legacy ?? null });
+
+  test("a server finds its own entry, and never another server's of the same name", () => {
+    const accounts = { me: { origin: A } };
+    expect(entryKeyOf(accounts, 'me', owner(A))).toBe('me');
+    const second = entryKeyOf(accounts, 'me', owner(B, { yes: true }));
+    expect(second).not.toBe('me');
+    expect(accountOfEntry(second)).toBe('me');
+    expect(accountOfEntry('me')).toBe('me');
+    const both = { ...accounts, [second]: { origin: B } };
+    expect(entryKeyOf(both, 'me', owner(A))).toBe('me');
+    expect(entryKeyOf(both, 'me', owner(B))).toBe(second);
+    // Still its own once the first one is gone.
+    expect(entryKeyOf({ [second]: { origin: B } }, 'me', owner(B))).toBe(second);
+    expect(entryKeyOf({}, 'me', owner(B))).toBe('me');
+  });
+
+  test('an entry from before entries named a server is the one with the yes, or the one it must be', () => {
+    const accounts = { me: {} };
+    expect(entryKeyOf(accounts, 'me', owner(A, { yes: true, legacy: B }))).toBe('me');
+    expect(entryKeyOf(accounts, 'me', owner(A, { legacy: A }))).toBe('me');
+    expect(entryKeyOf(accounts, 'me', owner(A, { legacy: B }))).not.toBe('me');
+    expect(entryKeyOf(accounts, 'me', owner(A))).toBe('me');
+    expect(entryKeyOf(accounts, 'me', owner(undefined))).toBe('me');
   });
 });
 
@@ -1003,9 +1035,9 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
   const PROFILE = 'C:\\profile';
 
   /** A drive over a fake helper, with the question answered from `answers` (true is yes) and counted. */
-  function askingDrive(answers: boolean[], options: { stored?: StoredDrive; now?: () => number } = {}) {
-    const base = mkdtempSync(path.join(tmpdir(), 'bw-drive-ask-'));
-    const registered: string[] = [];
+  function askingDrive(answers: boolean[], options: { stored?: StoredDrive; now?: () => number; origin?: string; base?: string; registered?: string[] } = {}) {
+    const base = options.base ?? mkdtempSync(path.join(tmpdir(), 'bw-drive-ask-'));
+    const registered = options.registered ?? [];
     const native = {
       filesDriveRoots: async () => registered.map((id) => ({ id, path: base, displayName: 'Bulwark Files' })),
       filesDriveRegister: async (o: { provider: string; account: string }) => {
@@ -1044,7 +1076,7 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
       watchPins: false,
       ...(options.now ? { now: options.now } : {}),
       consent: {
-        origin: 'https://mail.example.org',
+        origin: options.origin ?? 'https://mail.example.org',
         has: (account) => (account === undefined ? yes.size > 0 : yes.has(account)),
         add: (account) => yes.add(account),
         remove: (account) => yes.delete(account),
@@ -1256,6 +1288,55 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
       expect(folders()).toEqual(['other@example.org']);
     } finally {
       remove();
+    }
+  });
+
+  test('two servers that call an account the same have a folder each, and a wipe of either leaves the other whole', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
+    const FIRST = 'https://mail.example.org';
+    const SECOND = 'https://app.bulwark.localhost';
+    const first = askingDrive([true], { origin: FIRST });
+    try {
+      const { base, registered } = first;
+      expect((await first.drive.enable('alice@example.org', 'alice@example.org', click)).ok).toBe(true);
+      const kept = first.store.value.accounts!['alice@example.org'];
+      writeFileSync(path.join(base, 'alice@example.org', 'first.txt'), 'the first server\'s');
+      first.drive.shutdown();
+
+      // The connection was changed: the other server's page names the same account.
+      const second = askingDrive([true, true], { origin: SECOND, base, registered, stored: first.store.value });
+      expect(second.drive.state().wanted).toEqual([]);
+      const on = await second.drive.enable('alice@example.org', 'alice@example.org', click);
+      if (!on.ok) throw new Error(on.error);
+      expect(path.win32.basename(on.value.path)).toBe('alice@example.org (2)');
+      expect(second.asked[0].folder).toBe(on.value.path);
+      expect(on.value.account).toBe('alice@example.org');
+      expect(on.value.id).not.toBe(kept.rootId);
+      expect(second.drive.state().wanted).toEqual(['alice@example.org']);
+      expect(second.store.value.accounts!['alice@example.org'], 'the first entry is untouched').toEqual(kept);
+      expect(new Set(registered).size).toBe(2);
+      // A sign-out and a sign-in find the same folder again.
+      await second.drive.disable('alice@example.org', 'signed-out');
+      const back = await second.drive.enable('alice@example.org', 'alice@example.org', noClick);
+      expect(back.ok && back.value.path).toBe(on.value.path);
+      expect(existsSync(path.join(base, 'alice@example.org', 'first.txt'))).toBe(true);
+
+      await second.drive.wipe(SECOND);
+      expect(second.store.value.accounts).toEqual({ 'alice@example.org': kept });
+      expect(readdirSync(base)).toEqual(['alice@example.org']);
+      expect(registered.map(keyOfRoot)).toEqual([kept.key]);
+
+      // The other way round: the first server's wipe leaves the second's.
+      expect((await second.drive.enable('alice@example.org', 'alice@example.org', click)).ok).toBe(true);
+      second.drive.shutdown();
+      const again = askingDrive([], { origin: FIRST, base, registered, stored: second.store.value });
+      expect(again.drive.state().wanted).toEqual(['alice@example.org']);
+      await again.drive.wipe(FIRST);
+      expect(readdirSync(base)).toEqual(['alice@example.org (2)']);
+      expect(registered).toHaveLength(1);
+      expect(Object.values(again.store.value.accounts!).map((entry) => entry.origin)).toEqual([SECOND]);
+    } finally {
+      first.remove();
     }
   });
 

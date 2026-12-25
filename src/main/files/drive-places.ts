@@ -35,6 +35,40 @@ export function driveBase(o: { chosen: string | null | undefined; testBuild: boo
   return path.join(o.testBuild ? o.profile : o.home, DRIVE_FOLDER);
 }
 
+/** Whose the stored accounts are, for finding this server's among them. */
+export interface EntryOwner {
+  /** This run's server. Undefined: nobody asks for one (an uninstall), and an account is found by its name. */
+  origin: string | undefined;
+  /** This server has the user's yes for the account. */
+  hasYes: (account: string) => boolean;
+  /** Whose an entry is that names no server, from before entries did (wipe-scope.ts `legacyOwner`). Null: not known. */
+  legacy: () => string | null;
+}
+
+/**
+ * The key an account's entry has in the shell's state: the account's name, as always, and for a
+ * server whose account is called like one another server has here already, the server's origin
+ * in front. The first server's entry, folder and sync root stay as they are. No account from a
+ * page has a line break in it, so a page can't name another server's entry.
+ */
+export function entryKeyOf(accounts: Record<string, { origin?: string }>, account: string, owner: EntryOwner): string {
+  const { origin } = owner;
+  if (origin === undefined) return account;
+  const own = `${origin}\n${account}`;
+  if (Object.hasOwn(accounts, own)) return own;
+  const entry = Object.hasOwn(accounts, account) ? accounts[account] : undefined;
+  if (!entry) return account;
+  if (entry.origin !== undefined) return entry.origin === origin ? account : own;
+  if (owner.hasYes(account)) return account;
+  const legacy = owner.legacy();
+  return legacy === null || legacy === origin ? account : own;
+}
+
+/** The account an entry is for, by its key. */
+export function accountOfEntry(key: string): string {
+  return key.slice(key.indexOf('\n') + 1);
+}
+
 /** An account's own key: never the address, and different per profile. */
 export function accountKey(profile: string, account: string): string {
   return createHash('sha256').update(`${profile}\0${account}`).digest('hex').slice(0, 24);

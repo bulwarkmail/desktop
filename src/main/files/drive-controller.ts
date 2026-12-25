@@ -25,6 +25,9 @@
  *   device whose content isn't here are looked for when a drive connects, and a fetch that failed
  *   is tried again (kept-files.ts).
  *
+ * Each server has folders of its own: two servers that call an account the same each get an
+ * entry, a sync root and a folder (`entryKeyOf`), and a wipe of one leaves the other's.
+ *
  * Whatever runs, it only ever looks at sync roots this profile registered (`rootKey`): another
  * profile of the app (a second install, a test build, a development run) has its own, and they
  * stay as they are. A drive letter another profile's drive is on keeps its name too.
@@ -57,8 +60,10 @@ import { settleLetter, type LetterSystem } from './drive-letter';
 import { claimLetterLabel, releaseLetterLabel, type LetterLabelSystem } from './drive-letter-label';
 import {
   accountKey,
+  accountOfEntry,
   displayNameFor,
   entryFor,
+  entryKeyOf,
   expectMatches,
   filesErrorOf,
   folderNameFor,
@@ -107,6 +112,7 @@ export interface StoredDriveAccount {
 }
 
 export interface StoredDrive {
+  /** By account, or by server and account where two servers have one of the same name (`entryKeyOf`). */
   accounts?: Record<string, StoredDriveAccount>;
   /** The user's letter, kept while a policy overrides it. */
   letter?: string | null;
@@ -181,6 +187,8 @@ export interface DriveDeps {
 }
 
 export interface DriveConsent {
+  /** Whose an account is that names no server (wipe-scope.ts `legacyOwner`). Absent: this one's. */
+  legacy?(): string;
   /** The server the yes is for, as the app knows it (scheme, host and port), never the page's word. */
   origin: string;
   /** A yes for this account; with none, a yes for any account of this server. */
@@ -205,6 +213,8 @@ const noPin = async (): Promise<boolean> => false;
 
 interface Live {
   account: string;
+  /** Its entry's key in the shell's state. */
+  entryKey: string;
   root: FilesRoot;
   dir: string;
   syncRootId: string;
@@ -297,7 +307,7 @@ export class DriveController {
     return {
       supported: this.available,
       forcedOff: policy.forcedOff,
-      wanted: Object.keys(stored.accounts ?? {}),
+      wanted: this.accountsHere(stored.accounts ?? {}),
       letter: this.letterState(),
     };
   }
@@ -362,6 +372,31 @@ export class DriveController {
     this.deps.store.write({ ...stored, accounts });
   }
 
+  /** The key of this server's entry for an account: the one it has, or would get. */
+  private entryKey(account: string): string {
+    const { consent } = this.deps;
+    return entryKeyOf(this.deps.store.read().accounts ?? {}, account, {
+      origin: consent?.origin,
+      hasYes: (name) => consent?.has(name) ?? false,
+      legacy: () => consent?.legacy?.() ?? null,
+    });
+  }
+
+  private storedOf(account: string): StoredDriveAccount | undefined {
+    return this.deps.store.read().accounts?.[this.entryKey(account)];
+  }
+
+  /** The accounts of this run's server among the stored ones, by the names its page knows. */
+  private accountsHere(accounts: Record<string, StoredDriveAccount>): string[] {
+    return Object.keys(accounts).filter((key) => this.entryKey(accountOfEntry(key)) === key).map(accountOfEntry);
+  }
+
+  /** The folder an entry's drive is in now, connected or not. */
+  private dirOf(key: string, entry: StoredDriveAccount): string {
+    const live = [...this.live.values()].find((candidate) => candidate.entryKey === key);
+    return live?.dir ?? path.win32.join(this.base(), entry.folder);
+  }
+
   // ─── Turning it on and off ───────────────────────────────────
 
   enable(account: unknown, label: unknown, gesture: () => boolean): Promise<FilesResult<FilesRoot>> {
@@ -369,7 +404,7 @@ export class DriveController {
       if (!this.available) return fail('unsupported');
       if (this.deps.policy().forcedOff) return fail('policy');
       if (!validText(account, MAX_ACCOUNT) || !validText(label, MAX_LABEL)) return fail('failed');
-      const stored = this.deps.store.read().accounts?.[account];
+      const stored = this.storedOf(account);
       const { consent } = this.deps;
       // The first time takes a click, and the user's yes for this server. After that the wish
       // stands, and a sign-in brings it back.
@@ -408,8 +443,9 @@ export class DriveController {
 
   /** The name of an account's folder under the base: the one it has, or a new one for its label. */
   private folderNameOf(account: string, label: string, stored: StoredDriveAccount | undefined): string {
+    const own = this.entryKey(account);
     const others = Object.entries(this.deps.store.read().accounts ?? {})
-      .filter(([other]) => other !== account)
+      .filter(([other]) => other !== own)
       .map(([, entry]) => entry.folder);
     return stored?.folder ?? folderNameFor(label, others);
   }
@@ -430,7 +466,8 @@ export class DriveController {
       this.warn(`The drive's folder couldn't be made: ${(error as Error).message}`);
       return fail('failed');
     }
-    const key = this.keyOf(account, stored);
+    const entryKey = this.entryKey(account);
+    const key = this.keyOf(entryKey, stored);
     const count = [...this.live.keys()].filter((other) => other !== account).length + 1;
     let syncRootId: string;
     try {
@@ -464,7 +501,7 @@ export class DriveController {
       paused: false,
       createdAt: stored?.createdAt ?? this.now(),
     };
-    const live: Live = { account, root, dir: real, syncRootId, key, connection, watcher: null, pins: new Set(stored?.pins ?? []) };
+    const live: Live = { account, entryKey, root, dir: real, syncRootId, key, connection, watcher: null, pins: new Set(stored?.pins ?? []) };
     this.live.set(account, live);
     this.deps.registry.add({
       root,
@@ -475,7 +512,7 @@ export class DriveController {
     const origin = this.deps.consent?.origin ?? stored?.origin;
     this.writeAccounts((accounts) => {
       // Pins wait until the page has placed their paths again.
-      accounts[account] = { label, folder, rootId: root.id, createdAt: root.createdAt, key, ...(origin ? { origin } : {}), ...(live.pins.size > 0 ? { pins: [...live.pins] } : {}) };
+      accounts[entryKey] = { label, folder, rootId: root.id, createdAt: root.createdAt, key, ...(origin ? { origin } : {}), ...(live.pins.size > 0 ? { pins: [...live.pins] } : {}) };
     });
     if (this.deps.watchPins !== false) {
       live.watcher = this.watchPins(live);
@@ -491,11 +528,12 @@ export class DriveController {
     return this.serial(async () => {
       if (typeof account !== 'string' || !REASONS.includes(reason as string)) return { rescued: null };
       const why = reason as DisableReason;
+      const entryKey = this.entryKey(account);
       if (why === 'suspended') {
         this.suspend(account);
         this.writeAccounts((accounts) => {
-          const entry = accounts[account];
-          if (entry) accounts[account] = { ...entry, suspended: true };
+          const entry = accounts[entryKey];
+          if (entry) accounts[entryKey] = { ...entry, suspended: true };
         });
         await this.applyLetter();
         this.emit();
@@ -506,12 +544,12 @@ export class DriveController {
       const pins = why === 'signed-out' ? this.pinsOf(account) : [];
       const rescued = await this.stop(account, true, keep ? why : null);
       this.writeAccounts((accounts) => {
-        const entry = accounts[account];
+        const entry = accounts[entryKey];
         if (!entry) return;
         if (why === 'signed-out') {
           const { suspended: _suspended, ...rest } = entry;
-          accounts[account] = { ...rest, signedOut: true, ...(pins.length > 0 ? { pins } : {}) };
-        } else delete accounts[account];
+          accounts[entryKey] = { ...rest, signedOut: true, ...(pins.length > 0 ? { pins } : {}) };
+        } else delete accounts[entryKey];
       });
       // Gone for good: turning it on again asks again. A sign-out keeps the yes with the wish.
       if (why !== 'signed-out') this.deps.consent?.remove(account);
@@ -536,7 +574,7 @@ export class DriveController {
   private folderOf(account: string): string | null {
     const live = this.live.get(account);
     if (live) return live.dir;
-    const stored = this.deps.store.read().accounts?.[account];
+    const stored = this.storedOf(account);
     return stored ? path.win32.join(this.base(), stored.folder) : null;
   }
 
@@ -544,7 +582,7 @@ export class DriveController {
   private pinsOf(account: string): string[] {
     const dir = this.folderOf(account);
     const now = dir ? pinnedPaths(dir, this.placeholderInfo()) : [];
-    const waiting = this.live.get(account)?.pins ?? new Set(this.deps.store.read().accounts?.[account]?.pins ?? []);
+    const waiting = this.live.get(account)?.pins ?? new Set(this.storedOf(account)?.pins ?? []);
     return [...new Set([...now, ...waiting])].slice(0, 5000);
   }
 
@@ -622,8 +660,8 @@ export class DriveController {
    */
   private async stop(account: string, removeFolder: boolean, keep: DisableReason | 'policy' | null = null): Promise<Rescued | null> {
     const live = this.live.get(account);
-    const stored = this.deps.store.read().accounts?.[account];
-    const key = live?.key ?? this.keyOf(account, stored);
+    const stored = this.storedOf(account);
+    const key = live?.key ?? this.keyOf(this.entryKey(account), stored);
     let dir: string | null = null;
     let rescued: Rescued | null = null;
     if (live) {
@@ -686,13 +724,13 @@ export class DriveController {
   }
 
   /**
-   * The account part of an account's sync root id: the one it was stored with, the account's
-   * key alone for an account stored before ids had the profile in them, and `rootKey` for one
-   * that has none yet.
+   * The account part of an entry's sync root id: the one it was stored with, the entry's key
+   * alone for one stored before ids had the profile in them, and `rootKey` for one that has
+   * none yet. An entry's key is its account's name, but for a second server's (`entryKeyOf`).
    */
-  private keyOf(account: string, stored: StoredDriveAccount | undefined): string {
-    if (!stored) return rootKey(this.deps.profile, account);
-    return stored.key ?? accountKey(this.deps.profile, account);
+  private keyOf(entryKey: string, stored: StoredDriveAccount | undefined): string {
+    if (!stored) return rootKey(this.deps.profile, entryKey);
+    return stored.key ?? accountKey(this.deps.profile, entryKey);
   }
 
   /**
@@ -876,7 +914,7 @@ export class DriveController {
           if (root.path) this.removeFolder(root.path);
           await this.unregister(root);
         }
-        if (thisRun) consent!.remove(account);
+        if (thisRun) consent!.remove(accountOfEntry(account));
       }
       this.writeAccounts((accounts) => {
         for (const [account] of theirs) delete accounts[account];
@@ -1027,7 +1065,7 @@ export class DriveController {
     const accounts = this.deps.store.read().accounts ?? {};
     return Object.entries(accounts)
       .filter(([, entry]) => !entry.signedOut)
-      .map(([account, entry]) => this.live.get(account)?.dir ?? path.win32.join(this.base(), entry.folder))
+      .map(([key, entry]) => this.dirOf(key, entry))
       .filter((dir) => lstatOrNull(dir)?.isDirectory());
   }
 
@@ -1171,10 +1209,10 @@ export class DriveController {
       });
     });
     this.writeAccounts((accounts) => {
-      const entry = accounts[live.account];
+      const entry = accounts[live.entryKey];
       if (!entry) return;
       const { pins: _pins, ...rest } = entry;
-      accounts[live.account] = live.pins.size > 0 ? { ...rest, pins: [...live.pins] } : rest;
+      accounts[live.entryKey] = live.pins.size > 0 ? { ...rest, pins: [...live.pins] } : rest;
     });
   }
 

@@ -119,7 +119,7 @@ export function notePartition(state: StateFile, partition: string): void {
  * Whose records that name no page are, for this profile (wipe-scope.ts `legacyOwner`). Once it
  * can't be told for certain, that is kept.
  */
-function legacyOf(state: StateFile): string {
+export function legacyOf(state: StateFile): string {
   const unnamed = unnotedPartitionFolders(app.getPath('userData'), state).some((folder) => !isAsideName(path.basename(folder)));
   const { owner, unsure } = legacyOwner(knownPartitions(state), unnamed, state.data.legacyUnsure === true);
   if (unsure && state.data.legacyUnsure !== true) {
