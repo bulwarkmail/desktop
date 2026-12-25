@@ -538,7 +538,7 @@ test.describe('on Windows, Windows’ own print dialog', () => {
     expect(job.options.landscapePages).toBeGreaterThan(0);
   });
 
-  test('a PDF goes as it is, without a landscape copy or a window to load it in', async () => {
+  test('a PDF goes as Chromium prints it, without a landscape copy, and its window is closed after', async () => {
     await windowsAnswers('cancelled');
     const pdf = await makePdf(3);
     await page.evaluate((b64) => {
@@ -549,6 +549,27 @@ test.describe('on Windows, Windows’ own print dialog', () => {
     expect(await outcome()).toBe('cancelled');
     expect((await jobs())[0]).toEqual({ kind: 'windows', options: { title: 'Invoice', pages: 3, landscapePages: null } });
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.webContents.getURL().startsWith('https://print.bulwark.invalid/')).length)).toBe(0);
+  });
+
+  test('a PDF with parts no page uses goes with the pages Chromium shows', async () => {
+    await windowsAnswers('printed');
+    const page1 = '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>';
+    const objects = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', page1, page1, page1];
+    let text = '%PDF-1.4\n';
+    const offsets = objects.map((body, index) => {
+      const at = text.length;
+      text += `${index + 1} 0 obj${body}endobj\n`;
+      return at;
+    });
+    const xref = text.length;
+    text += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')}`;
+    text += `trailer<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`;
+    await page.evaluate((pdf) => {
+      const w = window as unknown as { __outcome?: Promise<unknown>; bulwarkDesktop: { print: { preview(r: unknown): Promise<unknown> } } };
+      w.__outcome = w.bulwarkDesktop.print.preview({ source: 'pdf', data: new TextEncoder().encode(pdf), title: 'Statement' });
+    }, text);
+    expect(await outcome()).toBe('printed');
+    expect((await jobs())[0]).toEqual({ kind: 'windows', options: { title: 'Statement', pages: 1, landscapePages: null } });
   });
 
   test('the PDF viewer in a frame of the page (the file preview) sends that PDF, named as the frame', async () => {

@@ -1,8 +1,8 @@
 /**
  * Every Print in the app comes here. On Windows it opens Windows' own print dialog with the
- * pages in its preview: the source becomes a PDF (and, for a page of the app's, a landscape
- * copy), and the native helper is the document Windows draws the pages from
- * (native/src/print_windows.rs). The dialog Chromium opens shows no pages ("This app
+ * pages in its preview: Chromium prints the source to a PDF, one that is a PDF already too
+ * (and, for a page of the app's, a landscape copy), and the native helper is the document
+ * Windows draws the pages from (native/src/print_windows.rs). The dialog Chromium opens shows no pages ("This app
  * doesn't support print preview"), which is why the helper does it.
  *
  * Elsewhere, and on Windows when the helper can't (an older helper, Windows refusing the
@@ -413,33 +413,29 @@ export class PrintPreviews {
   }
 
   /**
-   * Windows' dialog for this print. Null when it couldn't be shown: the app's own window then,
-   * with `source` as it was made here.
+   * Windows' dialog for this print, always with a PDF Chromium wrote here, a PDF source's too.
+   * Null when it couldn't be shown: the app's own window then, with `source` as it was made here.
    */
   private async printWithWindows(request: PrintSourceRequest, show: NonNullable<ReturnType<PrintPreviews['windowsDialogFor']>>): Promise<{ outcome: PrintPreviewOutcome } | { outcome: null; source: Source | null }> {
     const { parent, title } = request;
     this.windowsDialogs.add(parent);
     let source: Source | null = null;
     try {
+      source = await this.sourceOf(request);
+      if (!source) return { outcome: 'failed' };
       let pdfs: { portrait: Uint8Array; landscape: Uint8Array | null };
-      if (request.source.kind === 'pdf') {
-        pdfs = { portrait: request.source.data, landscape: null };
-      } else {
-        source = await this.sourceOf(request);
-        if (!source) return { outcome: 'failed' };
-        try {
-          pdfs = await this.windowsPdfs(source, title, localPaper(app.getLocaleCountryCode?.() || undefined));
-        } catch {
-          return { outcome: null, source };
-        }
+      try {
+        pdfs = await this.windowsPdfs(source, title, localPaper(app.getLocaleCountryCode?.() || undefined));
+      } catch {
+        return { outcome: null, source };
       }
       if (parent.isDestroyed()) {
-        source?.close?.();
+        source.close?.();
         return { outcome: 'cancelled' };
       }
       const answer = await show(parent.getNativeWindowHandle(), pdfs.portrait, pdfs.landscape, title);
       if (answer === 'unavailable' || answer === 'invalid') return { outcome: null, source };
-      source?.close?.();
+      source.close?.();
       if (answer === 'failed') this.failedOver(parent);
       return { outcome: answer === 'printed' ? 'printed' : answer === 'failed' ? 'failed' : 'cancelled' };
     } finally {
