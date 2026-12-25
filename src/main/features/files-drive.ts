@@ -358,6 +358,10 @@ export const filesDriveFeature: Feature = {
       before = now;
       void drive.policyChanged();
     });
+    // While locked it hands out nothing, to the files kept on this device either.
+    appLockGate.on('locked', (locked) => {
+      if (!locked) drive.retryKept();
+    });
     app.on('will-quit', () => drive.shutdown());
     void drive.startUp();
 

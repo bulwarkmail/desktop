@@ -27,6 +27,7 @@ import {
   DRIVE_PROVIDER,
 } from '../src/main/files/drive-places';
 import { rescueUnsynced } from '../src/main/files/drive-rescue';
+import { findKeptAbsent, KeptRetry } from '../src/main/files/kept-files';
 import type { NativeFetchEvent, NativeFilesModule, NativeSyncRoot } from '../src/main/native-loader';
 import { removeFilesDrive } from '../src/main/uninstall-cleanup';
 import { fakeRegistry } from './fake-registry';
@@ -1323,5 +1324,56 @@ test.describe("copying out what isn't uploaded before a drive's folder goes", ()
     } finally {
       chmodSync(path.join(drive, 'closed'), 0o700);
     }
+  });
+});
+
+test.describe('files kept on this device', () => {
+  test("those whose content isn't here are found, by their own pin or their folder's", async () => {
+    const drive = mkdtempSync(path.join(tmpdir(), 'bw-kept-'));
+    try {
+      const files = ['Kept/a.txt', 'Kept/sub/b.txt', 'Kept/here.txt', 'Kept/freed.txt', 'Other/c.txt', 'Other/d.txt', 'Kept/local.txt'];
+      for (const file of files) {
+        mkdirSync(path.dirname(path.join(drive, file)), { recursive: true });
+        writeFileSync(path.join(drive, file), '');
+      }
+      const online = { placeholder: true, inSync: true, hydrated: false, pin: 'unspecified' as const, directory: false };
+      const states: Record<string, object> = { Kept: { pin: 'pinned' }, 'freed.txt': { pin: 'unpinned' }, 'here.txt': { hydrated: true }, 'd.txt': { pin: 'pinned' }, 'local.txt': { placeholder: false } };
+      const found: string[] = [];
+      await findKeptAbsent(
+        drive,
+        (absolute) => ({ ...online, directory: path.extname(absolute) !== '.txt', ...states[path.basename(absolute)] }),
+        (absolute) => found.push(path.relative(drive, absolute).split(path.sep).join('/')),
+      );
+      expect(found.sort()).toEqual(['Kept/a.txt', 'Kept/sub/b.txt', 'Other/d.txt']);
+    } finally {
+      rmSync(drive, { recursive: true, force: true });
+    }
+  });
+
+  test('a fetch that failed is tried again, less often while nothing works, and at once when asked', () => {
+    const waits: { run: () => void; ms: number }[] = [];
+    const rounds: string[][] = [];
+    const retry = new KeptRetry((paths) => {
+      rounds.push(paths);
+      // Still offline.
+      for (const file of paths) retry.add(file);
+    }, {
+      set: (run, ms) => {
+        waits.push({ run, ms });
+        return waits.length as unknown as ReturnType<typeof setTimeout>;
+      },
+      clear: () => {},
+    });
+    expect(retry.add('a')).toBe(true);
+    expect(retry.add('b')).toBe(false);
+    for (let round = 0; round < 8; round++) waits[round].run();
+    expect(rounds.every((paths) => paths.join() === 'a,b')).toBe(true);
+    expect(waits.map((wait) => wait.ms / 1000)).toEqual([30, 60, 120, 240, 480, 960, 1800, 1800, 1800]);
+    retry.now();
+    expect(rounds).toHaveLength(9);
+    expect(waits.at(-1)!.ms).toBe(30_000);
+    retry.stop();
+    retry.now();
+    expect(rounds).toHaveLength(9);
   });
 });
