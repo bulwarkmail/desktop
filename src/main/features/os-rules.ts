@@ -40,6 +40,8 @@ function isReopenTabKey(value: string | null | undefined, platform: string): boo
 /** Same as HANDOFF_MAX_BYTES in the webmail: it wouldn't take more. */
 export const MAX_LAUNCH_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_URL_LENGTH = 8192;
+/** Room for the longest body the webmail takes from a mail link, 64 K characters, each of them up to nine percent-encoded. */
+const MAX_MAILTO_LENGTH = 640 * 1024;
 
 export function defaultSettings(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): OsSettings {
   // Plain GNOME has no tray at all: closing into nothing would look like a quit that isn't one.
@@ -267,7 +269,7 @@ export function focusAssistCheck(quietState: () => Promise<{ profile: number; no
 
 /** A mailto: or webcal: link. bulwark: links have their one parser, src/main/deep-link.ts. */
 export function commandFromUrl(raw: string): OsCommand | null {
-  if (raw.length > MAX_URL_LENGTH) return null;
+  if (raw.length > MAX_MAILTO_LENGTH) return null;
   let url: URL;
   try {
     url = new URL(raw);
@@ -275,6 +277,7 @@ export function commandFromUrl(raw: string): OsCommand | null {
     return null;
   }
   if (url.protocol === 'mailto:') return { type: 'mailto', url: raw };
+  if (raw.length > MAX_URL_LENGTH) return null;
   if (url.protocol === 'webcal:' || url.protocol === 'webcals:') return { type: 'webcal', url: raw };
   return null;
 }

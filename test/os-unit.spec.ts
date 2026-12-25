@@ -167,8 +167,14 @@ test.describe('bulwark: links only show things', () => {
     expect(commandFromUrl('bulwark://message/a@b.example/c')).toBeNull();
   });
 
+  test('a mail link with a long text opens', () => {
+    const url = `mailto:a@example.org?body=${encodeURIComponent('\u20ac'.repeat(64 * 1024))}`;
+    expect(commandFromUrl(url)).toEqual({ type: 'mailto', url });
+  });
+
   test('a huge link is refused', () => {
-    expect(commandFromUrl(`mailto:a@example.org?body=${'x'.repeat(9000)}`)).toBeNull();
+    expect(commandFromUrl(`mailto:a@example.org?body=${'x'.repeat(1024 * 1024)}`)).toBeNull();
+    expect(commandFromUrl(`webcal://example.org/${'x'.repeat(9000)}`)).toBeNull();
   });
 });
 
