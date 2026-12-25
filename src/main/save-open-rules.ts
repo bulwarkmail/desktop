@@ -14,8 +14,47 @@ export const OPEN_EXTENSIONS = ['eml', 'ics', 'vcf'] as const;
 export const MAX_SAVE_FILES = 500;
 /** One message. A bigger one than any server takes. */
 export const MAX_SAVE_FILE_BYTES = 200 * 1024 * 1024;
-/** A save the page started and never finished goes after this. */
+/** A save the page started goes after this long without another file. */
 export const SAVE_SESSION_MS = 10 * 60_000;
+
+/** One Save as…: which files have come, and how many of them were written. */
+export class SaveProgress {
+  private readonly taken = new Set<number>();
+  private saved = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Nothing came for too long. No more files are taken, and what's missing counts as failed. */
+  expired = false;
+
+  constructor(private readonly count: number, private readonly lifeMs = SAVE_SESSION_MS) {
+    this.renew();
+  }
+
+  /** Whether this file may be written now. Each one once. */
+  take(index: unknown): index is number {
+    if (this.expired || typeof index !== 'number' || !Number.isInteger(index)) return false;
+    if (index < 0 || index >= this.count || this.taken.has(index)) return false;
+    this.taken.add(index);
+    this.renew();
+    return true;
+  }
+
+  written(): void {
+    this.saved += 1;
+    if (!this.expired) this.renew();
+  }
+
+  end(): { saved: number; failed: number } {
+    if (this.timer) clearTimeout(this.timer);
+    this.expired = true;
+    return { saved: this.saved, failed: this.count - this.saved };
+  }
+
+  private renew(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => (this.expired = true), this.lifeMs);
+    this.timer.unref?.();
+  }
+}
 
 /**
  * A message's file name: the page's name made safe, always ending in .eml. A subject that

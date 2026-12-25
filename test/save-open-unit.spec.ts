@@ -1,6 +1,6 @@
 // File > Save as… and Open…: the rules, with no Electron.
 import { expect, test } from '@playwright/test';
-import { cleanSaveRequest, MAX_SAVE_FILES, messageFileName, numberedName, OPEN_EXTENSIONS, rememberedFolder, withMessageExtension } from '../src/main/save-open-rules';
+import { cleanSaveRequest, MAX_SAVE_FILES, messageFileName, numberedName, OPEN_EXTENSIONS, rememberedFolder, SaveProgress, withMessageExtension } from '../src/main/save-open-rules';
 import { fileReason } from '../src/main/features/os-rules';
 
 test('a saved message is always an .eml, whatever its subject says', () => {
@@ -19,6 +19,20 @@ test('a name typed in the Save dialog keeps .eml', () => {
   expect(withMessageExtension('C:\\Mail\\Report.EML')).toBe('C:\\Mail\\Report.EML');
   expect(withMessageExtension('C:\\Mail\\Report')).toBe('C:\\Mail\\Report.eml');
   expect(withMessageExtension('C:\\Mail\\Report.hta')).toBe('C:\\Mail\\Report.hta.eml');
+});
+
+test('a save goes on for as long as files come, and what never came counts as failed', async () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const slow = new SaveProgress(5, 400);
+  for (let index = 0; index < 4; index += 1) {
+    await wait(150);
+    expect(slow.take(index)).toBe(true);
+    slow.written();
+  }
+  expect(slow.take(3)).toBe(false);
+  await wait(600);
+  expect(slow.take(4)).toBe(false);
+  expect(slow.end()).toEqual({ saved: 4, failed: 1 });
 });
 
 test('names in a folder are numbered as Explorer numbers copies', () => {
