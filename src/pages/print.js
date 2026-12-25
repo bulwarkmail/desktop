@@ -176,10 +176,20 @@ function showPdf(data) {
   next.src = url + VIEWER_FRAGMENT;
 }
 
+/** The page range, with what's wrong with it, or null. */
+function markPages(problem) {
+  pagesValid = problem === null;
+  if (pagesValid) byId('pages').removeAttribute('aria-invalid');
+  else byId('pages').setAttribute('aria-invalid', 'true');
+  byId('pages-error').textContent = problem ?? '';
+}
+
 async function renderNow() {
   if (!choices) return;
   const key = renderKey(choices);
+  // Back to what the pages on screen were made from.
   if (key === shownKey && rendered) {
+    markPages(null);
     setGoEnabled();
     return;
   }
@@ -187,19 +197,14 @@ async function renderNow() {
   setStatus(t('printPreparing'), rendered);
   const result = await api.render(choices);
   if (seq !== renderSeq) return;
-  const pagesInput = byId('pages');
   if (result && result.ok) {
-    pagesValid = true;
+    markPages(null);
     rendered = true;
     shownKey = key;
-    pagesInput.removeAttribute('aria-invalid');
-    byId('pages-error').textContent = '';
     byId('count').textContent = result.pages === 1 ? t('printPagesOne') : t('printPagesMany', { count: result.pages });
     showPdf(result.data);
   } else if (result && result.error === 'pages') {
-    pagesValid = false;
-    pagesInput.setAttribute('aria-invalid', 'true');
-    byId('pages-error').textContent = t('printPagesInvalid', { count: result.total });
+    markPages(t('printPagesInvalid', { count: result.total }));
     setStatus('');
   } else {
     setStatus(t('printPreviewFailed'));
