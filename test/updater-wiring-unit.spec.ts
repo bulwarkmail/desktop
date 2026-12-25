@@ -34,9 +34,11 @@ const manifestFor = (version: string) => `version: ${version}\nfiles:\n  - url: 
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const realArch = process.env.TEST_UPDATER_ARCH;
 const realAppImage = process.env.APPIMAGE;
+const realExecPath = process.execPath;
 
 test.afterEach(() => {
   Object.defineProperty(process, 'platform', realPlatform);
+  process.execPath = realExecPath;
   for (const [name, value] of [['TEST_UPDATER_ARCH', realArch], ['APPIMAGE', realAppImage]] as const) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
@@ -294,6 +296,19 @@ test.describe('every way into a check goes through the signature check', () => {
     // No .sig is even asked for.
     expect(unpinned.lib.made.map((made) => made.path.slice(made.path.lastIndexOf('/') + 1))).toEqual([unpinned.lib.manifestName]);
   });
+});
+
+test('a Windows installer nothing could check is offered as a download, and fetched once', async () => {
+  // The per-user installer's copy, told by its uninstaller; the helper of the stubs never answers.
+  writeFileSync(path.join(work, 'Uninstall Bulwark.exe'), '');
+  process.execPath = path.join(work, 'Bulwark.exe');
+  const run = await start({ sig: 'good', platform: 'win32', arch: 'x64' });
+  await run.handlers[CHANNEL.updatesCheck]();
+  await expect.poll(() => last(run)).toMatchObject({ status: 'available', target: '9.9.9', ability: 'install' });
+  expect(run.menu().map((item) => item.id)).toEqual(['update-download']);
+  expect(run.autoUpdater().autoInstallOnAppQuit).toBe(false);
+  expect(((await run.handlers[CHANNEL.updatesCheck]()) as UpdateState).status).toBe('available');
+  expect(run.lib.downloads).toBe(1);
 });
 
 test.describe('a signature check that does not load (M3)', () => {
