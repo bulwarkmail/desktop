@@ -27,7 +27,7 @@ import { showMessageBox } from './message-box';
 import { strings, unsentDetail } from './strings';
 import type { ChromeColours, ThemeController } from './theme';
 import { fitInto, isOnSomeDisplay, placeWindow, type Rect } from './window-placement';
-import { chromeOptionsFor, MAC_TITLE_BAR_CSS, MainStart, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, unsavedTitleFor, windowTypeOf, TITLE_BAR_HEIGHT } from './window-logic';
+import { chromeOptionsFor, MAC_TITLE_BAR_CSS, MainStart, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath, TITLE_BAR_HEIGHT } from './window-logic';
 
 export { MAC_TITLE_BAR_HEIGHT, TITLE_BAR_HEIGHT } from './window-logic';
 
@@ -117,6 +117,8 @@ export interface ManagedWindow {
   flushable?: boolean;
   /** Saved: the next close goes straight through. */
   flushed?: boolean;
+  /** Closing: it saves, or its question is on screen. Another close meanwhile adds nothing. */
+  savingToClose?: boolean;
   /** The Window menu's name for it, from its page: the view and account, a subject. */
   menuName?: string;
   /** Asked and not answered yet. */
@@ -156,6 +158,8 @@ export interface WindowManagerOptions {
   theme: ThemeController;
   session: Session;
   origin: string;
+  /** The path of the address the user gave, without a slash at the end: a webmail can be under one. */
+  addressPath: string;
   mode: Mode;
   preloadPath: string;
   /** Asked at each new window: the DeveloperToolsAvailability policy can change while the app runs. */
@@ -207,6 +211,8 @@ export class WindowManager extends EventEmitter<{
   private restoreDeferred = false;
   private readonly startedAt = Date.now();
   private readonly mainStart = new MainStart();
+  /** The path the webmail is under, once the server said so (instance-check.ts `findBasePath`). */
+  private basePath = '';
 
   constructor(private readonly options: WindowManagerOptions) {
     super();
@@ -448,6 +454,8 @@ export class WindowManager extends EventEmitter<{
         return;
       }
       event.preventDefault();
+      if (managed.savingToClose) return;
+      managed.savingToClose = true;
       void this.flushWindow(managed).then(async (answers) => {
         if (window.isDestroyed()) return;
         const { failed, unsent, documents } = sumAnswers(answers);
@@ -455,6 +463,8 @@ export class WindowManager extends EventEmitter<{
         if (window.isDestroyed()) return;
         managed.flushed = true;
         window.close();
+      }).finally(() => {
+        managed.savingToClose = false;
       });
     });
     // The page's own window.close() goes straight through, with no 'close' on the window.
@@ -624,7 +634,7 @@ export class WindowManager extends EventEmitter<{
     this.savingForSessionEnd = true;
     this.quitting = true;
     this.emit('sessionEnding');
-    this.options.state.save();
+    this.options.state.trySave();
     void this.flushAll();
   }
 
@@ -657,7 +667,7 @@ export class WindowManager extends EventEmitter<{
     delete state.data.restoreAttempts;
     this.quitting = true;
     this.destroySpare();
-    this.options.state.save();
+    this.options.state.trySave();
   }
 
   /** Windows are going. Choosing Stay in a prompt ends that. */
@@ -820,7 +830,7 @@ export class WindowManager extends EventEmitter<{
       clearTimeout(limit);
       if (this.spare?.window === window) this.spare = null;
     });
-    void window.loadURL(`${this.options.origin}/popout/spare`).catch(() => {});
+    void window.loadURL(this.appUrl('/popout/spare')).catch(() => {});
   }
 
   /** The spare page has loaded and waits. */
@@ -961,7 +971,7 @@ export class WindowManager extends EventEmitter<{
         let url = managed.url;
         try {
           const current = window.webContents.getURL();
-          if (new URL(current).origin === this.options.origin && windowTypeOf(new URL(current).pathname) === type) url = current;
+          if (new URL(current).origin === this.options.origin && windowTypeOf(this.appPath(new URL(current).pathname)) === type) url = current;
         } catch {
           // Still loading: what it was opened with.
         }
@@ -970,7 +980,7 @@ export class WindowManager extends EventEmitter<{
         entries.push({ type, url: managed.url, key: key ?? undefined, bounds, maximized: window.isMaximized() });
       }
       for (const url of managed.restoreUrls ?? []) {
-        const kind = windowTypeOf(new URL(url).pathname);
+        const kind = windowTypeOf(this.appPath(new URL(url).pathname));
         entries.push({ type: kind, url, key: `restored:${url}`, bounds: type === kind ? bounds : undefined, maximized: type === kind && window.isMaximized() });
       }
     }
@@ -1001,6 +1011,8 @@ export class WindowManager extends EventEmitter<{
   }
 
   private writeSession(): void {
+    // The windows are still there, blank: what was wiped mustn't come back from them.
+    if (wipeUnderWay()) return;
     // With the setting off nothing is written. Before the restore, the old list stands.
     const { state } = this.options;
     if (state.data.restoreWindows === false || (this.savedSession.length > 0 && !this.restoring)) return;
@@ -1047,11 +1059,11 @@ export class WindowManager extends EventEmitter<{
       this.savedSession = [];
       delete state.data.restoreAttempts;
       this.storeSession();
-      state.save();
+      state.trySave();
       return;
     }
     state.data.restoreAttempts = attempts + 1;
-    state.save();
+    state.trySave();
     setTimeout(() => {
       delete state.data.restoreAttempts;
       state.touch();
@@ -1081,7 +1093,7 @@ export class WindowManager extends EventEmitter<{
     if (entry.type === 'settings') return false;
     try {
       const url = new URL(entry.url);
-      return url.protocol === 'https:' && url.origin === this.options.origin && windowTypeOf(url.pathname) === entry.type;
+      return url.protocol === 'https:' && url.origin === this.options.origin && windowTypeOf(this.appPath(url.pathname)) === entry.type;
     } catch {
       return false;
     }
@@ -1158,7 +1170,17 @@ export class WindowManager extends EventEmitter<{
     return !this.all().some((w) => w.window.isVisible());
   }
 
-  originUrl(): string {
-    return this.options.origin;
+  setBasePath(basePath: string): void {
+    this.basePath = basePath;
+  }
+
+  /** The address of one of the app's own paths, such as `/popout/compose`. */
+  appUrl(path: string): string {
+    return `${this.options.origin}${this.basePath}${path}`;
+  }
+
+  /** The path of a page of the app's, as at the root of its site. */
+  appPath(pathname: string): string {
+    return withoutBasePath(pathname, this.options.addressPath);
   }
 }

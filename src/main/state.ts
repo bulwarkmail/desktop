@@ -61,6 +61,11 @@ export interface ShellState {
   approvedServers: ApprovedServer[];
   /** Every server origin an account uses, for the CORS headers. */
   corsOrigins: string[];
+  /**
+   * For each of `corsOrigins`, the servers whose session needs it: the origin itself, and those that
+   * name it for downloads and the like (servers.ts). None for one stored before this was kept.
+   */
+  originUsers?: Record<string, string[]>;
   /** Per window type. A quick composer keeps its own: it's small, and other composers aren't. */
   windowBounds: Partial<Record<WindowType | 'quickComposer', StoredBounds>>;
   theme?: ThemeColours;
@@ -113,6 +118,8 @@ export interface ShellState {
   partitionsToRemove?: PendingRemoval[];
   /** Wiped partitions' folders moved aside under `Partitions`, removed once their files are free. */
   partitionsAside?: string[];
+  /** What the app's own server kept goes at the next start, before it runs: all of it, or the names a start couldn't remove (wipe-scope.ts `removeServerData`). */
+  serverDataToRemove?: true | string[];
   /**
    * Whose a record is that names no page can't be told for certain: this profile ran more than
    * one server, or a wiped one (wipe-scope.ts `legacyOwner`). Such a record is then the

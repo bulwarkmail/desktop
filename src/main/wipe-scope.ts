@@ -11,6 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { APP_ORIGIN } from '../server/protocol';
+import { profilePaths } from './profile';
 import { isLinkPath, removeOwn } from './remove-tree';
 
 export type WipeReason = 'policy-nonce' | 'remote' | 'settings' | 'connection';
@@ -91,6 +92,30 @@ export interface PendingRemoval {
 export function partitionFolder(userData: string, partition: string): string | null {
   const name = /^persist:([A-Za-z0-9_-]{1,200})$/.exec(partition)?.[1];
   return name ? path.join(userData, 'Partitions', name.toLowerCase()) : null;
+}
+
+/**
+ * What the app's own server keeps for the standalone page, outside its partition: the sign-ins of
+ * connected plugin accounts, synced settings, admin sessions, the telemetry id and its log. The
+ * next start makes the folders anew. Only while that server isn't running: the run before may
+ * still be ending, so what is held is tried for a few seconds. Answers the names still there.
+ * `noted`: what an earlier call answered. Only those are tried then, as the server has filled the
+ * others again since.
+ */
+export function removeServerData(userData: string, noted: unknown = true, remove: (target: string) => void = (target) => removeOwn(target, { tries: 8 })): string[] {
+  const { pluginSecrets, settings, adminState, telemetry } = profilePaths(userData);
+  const left: string[] = [];
+  for (const target of [pluginSecrets, settings, adminState, telemetry, path.join(userData, 'logs', 'server.log')]) {
+    const name = path.basename(target);
+    if (Array.isArray(noted) && !noted.includes(name)) continue;
+    try {
+      remove(target);
+    } catch (error) {
+      console.error(`Removing the server's ${name} failed:`, error);
+      left.push(name);
+    }
+  }
+  return left;
 }
 
 /** A wiped partition's folder moved aside is called this: no session opens it, as no partition name has a `~`. */

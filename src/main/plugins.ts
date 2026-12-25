@@ -2,7 +2,8 @@
  * Installing a marketplace plugin for the renderer: slug in, through the local
  * admin route with its unchanged signature and hash checks. A native prompt comes
  * first and says who it's from and what it may do, so script in a page can't
- * install anything on its own, and Cancel is what Enter does.
+ * install anything on its own, and Cancel is what Enter does. After a no it takes a click to
+ * ask again (question-hold.ts).
  *
  * `checkPolicy` is PluginsMode and PluginAllowlist (features/policies.ts): main
  * refuses here, and the webmail enforces the same in its install path.
@@ -15,6 +16,7 @@ import { keystoreTextFor } from './keystore-strings';
 import { pluginFacts, pluginPrompt, type PluginDetail } from './plugin-prompt';
 import { strings, uiLanguageNow } from './strings';
 import { showMessageBox } from './message-box';
+import { questionHold, type Asker } from './question-hold';
 
 const SLUG = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 
@@ -27,6 +29,7 @@ export async function installPlugin(
   slug: unknown,
   version: unknown,
   parent: BrowserWindow | null,
+  asker: Asker,
   checkPolicy: PluginPolicyCheck = allowEveryPlugin,
 ): Promise<PluginInstallResult> {
   if (typeof slug !== 'string' || !SLUG.test(slug)) return { ok: false, error: 'invalid_slug' };
@@ -43,8 +46,11 @@ export async function installPlugin(
 
     const { permission: pluginKeystore, newPermissions: pluginNewPermissions } = keystoreTextFor(uiLanguageNow());
     const box = pluginPrompt(facts, { ...strings(), pluginKeystore, pluginNewPermissions });
-    const { response } = parent ? await showMessageBox(parent, box) : await showMessageBox(box);
-    if (response !== 0) return { ok: false, error: 'cancelled' };
+    const yes = await questionHold.ask(asker, 'plugin-install', async () => {
+      const { response } = parent ? await showMessageBox(parent, box) : await showMessageBox(box);
+      return response === 0;
+    });
+    if (!yes) return { ok: false, error: 'cancelled' };
 
     // The prompt above showed these: the server refuses an update that adds more than it was told.
     const answer = await admin.call('POST', '/api/admin/marketplace', { slug, version: facts.version, type: 'plugin', acceptPermissions: facts.permissionIds });

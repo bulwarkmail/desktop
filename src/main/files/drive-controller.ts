@@ -21,7 +21,9 @@
  *   goes (rescued as above), and none comes back while it's off. The wishes stay.
  * - A wipe: every sync root of this profile, their folders, the letter and the wishes.
  * - "Always keep on this device" and "Free up space": the shell sets the pin attribute. A
- *   watcher sees it change, and this fetches the file or drops its content.
+ *   watcher sees it change, and this fetches the file or drops its content. Files kept on the
+ *   device whose content isn't here are looked for when a drive connects, and a fetch that failed
+ *   is tried again (kept-files.ts).
  *
  * Whatever runs, it only ever looks at sync roots this profile registered (`rootKey`): another
  * profile of the app (a second install, a test build, a development run) has its own, and they
@@ -49,7 +51,8 @@ import type {
 } from '../../shared/bridge';
 import { filesErrorCode, type NativeFilesModule, type NativeSyncRoot } from '../native-loader';
 import { FetchRelay, type FetchFailure } from './drive-fetch';
-import { pinnedPaths, rescueFiles, unsyncedFiles, type PlaceholderInfo, type Rescued } from './drive-rescue';
+import { pinnedPaths, rescueUnsynced, type PlaceholderInfo, type Rescued } from './drive-rescue';
+import { findKeptAbsent, KeptRetry } from './kept-files';
 import { settleLetter, type LetterSystem } from './drive-letter';
 import { claimLetterLabel, releaseLetterLabel, type LetterLabelSystem } from './drive-letter-label';
 import {
@@ -216,6 +219,8 @@ const MAX_LABEL = 320;
 const MAX_PLACE = 20_000;
 const NATIVE_BATCH = 1000;
 const PIN_SETTLE_MS = 300;
+/** After a drive connects: the page has its root by then, and can answer a fetch. */
+const KEPT_LOOK_MS = 5000;
 const MAX_PIN_WALK = 50_000;
 
 const ok = <T>(value: T): FilesResult<T> => ({ ok: true, value });
@@ -240,6 +245,9 @@ export class DriveController {
   private letterNow: string | null = null;
   private hydrating: Promise<void> = Promise.resolve();
   private readonly hydrateWanted = new Set<string>();
+  private readonly keptRetry = new KeptRetry((paths) => {
+    for (const absolute of paths) if (this.isLive(absolute)) this.checkPin(absolute, null);
+  });
   private readonly pinTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly warn: (message: string) => void;
   private readonly now: () => number;
@@ -466,7 +474,13 @@ export class DriveController {
       // Pins wait until the page has placed their paths again.
       accounts[account] = { label, folder, rootId: root.id, createdAt: root.createdAt, key, ...(origin ? { origin } : {}), ...(live.pins.size > 0 ? { pins: [...live.pins] } : {}) };
     });
-    if (this.deps.watchPins !== false) live.watcher = this.watchPins(live);
+    if (this.deps.watchPins !== false) {
+      live.watcher = this.watchPins(live);
+      const isLive = () => this.live.get(account) === live;
+      setTimeout(() => {
+        if (isLive()) void findKeptAbsent(real, this.placeholderInfo(), (absolute) => this.queueHydrate(absolute), isLive);
+      }, KEPT_LOOK_MS).unref();
+    }
     return ok(root);
   }
 
@@ -554,7 +568,7 @@ export class DriveController {
     }
     let rescued: Rescued | null = null;
     try {
-      rescued = await rescueFiles(dir, unsyncedFiles(dir, this.placeholderInfo()), this.deps.documents, new Date(this.now()));
+      rescued = await rescueUnsynced(dir, this.placeholderInfo(), this.deps.documents, new Date(this.now()));
     } catch (error) {
       this.warn(`Keeping the files that weren't uploaded failed: ${(error as Error).message}`);
       return { folder: '', count: 0, failed: 1 };
@@ -887,6 +901,7 @@ export class DriveController {
       }
     }
     this.live.clear();
+    this.keptRetry.stop();
   }
 
   // ─── Explorer's status ───────────────────────────────────────
@@ -903,6 +918,7 @@ export class DriveController {
     if (!shown) return;
     const old = this.statuses.get(account);
     this.statuses.set(account, status as FilesDriveStatus);
+    if (old?.state === 'offline' && (status as FilesDriveStatus).state !== 'offline') this.retryKept();
     if (trayLineOf(status) !== trayLineOf(old) || old?.state !== (status as FilesDriveStatus).state) this.deps.summaryChanged?.();
     // At most as many as there are accounts: a page can't grow this by inventing them.
     if (this.statuses.size > 64) this.statuses.delete(this.statuses.keys().next().value!);
@@ -1351,10 +1367,22 @@ export class DriveController {
         const info = this.native().filesDriveInfo(absolute);
         if (info.hydrated) return;
         await this.native().filesDriveHydrate(absolute);
+        this.keptRetry.worked();
       } catch (error) {
-        this.warn(`Keeping a file on this device failed: ${(error as Error).message}`);
+        // Its drive is off, or it's gone: nothing to try again. A long list says so once.
+        if (!this.isLive(absolute) || filesErrorCode(error) === 'missing') return;
+        if (this.keptRetry.add(absolute)) this.warn(`Keeping files on this device failed, it is tried again: ${(error as Error).message}`);
       }
     });
+  }
+
+  private isLive(absolute: string): boolean {
+    return [...this.live.values()].some((entry) => inside(entry.dir, absolute));
+  }
+
+  /** The app was unlocked, or is online again: files to keep on this device that couldn't be fetched. */
+  retryKept(): void {
+    this.keptRetry.now();
   }
 
   /**

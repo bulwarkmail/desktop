@@ -129,8 +129,9 @@ function handleWindowOpen(contents: WebContents, options: GuardOptions) {
       return { action: 'allow', overrideBrowserWindowOptions: bareWindowOptions(windows.webPreferences()) };
     }
     if (sameOrigin(parsed, options.origin)) {
-      if (parsed.pathname.startsWith('/api/') || isJmapProxyPath(parsed.pathname)) return { action: 'deny' };
-      const type = windowTypeOf(parsed.pathname);
+      const path = windows.appPath(parsed.pathname);
+      if (path.startsWith('/api/') || isJmapProxyPath(parsed.pathname)) return { action: 'deny' };
+      const type = windowTypeOf(path);
       const key = frameName && frameName !== '_blank' ? frameName : url;
       if (windows.findByKey(key)) {
         windows.open({ type, key, url });
@@ -172,7 +173,7 @@ function handleWindowOpen(contents: WebContents, options: GuardOptions) {
     // so the frame check would take it for an older instance's page and rebuild it.
     if (parsed?.protocol !== 'blob:' && sameOrigin(parsed, options.origin)) {
       const key = details.frameName && details.frameName !== '_blank' ? details.frameName : details.url;
-      windows.adopt(child, windowTypeOf(parsed!.pathname), key, details.url);
+      windows.adopt(child, windowTypeOf(windows.appPath(parsed!.pathname)), key, details.url);
       return;
     }
     const previews = printPreviews();
@@ -231,7 +232,7 @@ function guardNavigation(contents: WebContents, options: GuardOptions, signIn = 
     openExternally(url, contents, origin);
     // The webmail set a flag before leaving for the provider's logout page, so
     // its own login redirect would do nothing and the window would stay stuck.
-    if (looksLikeProviderLogout(target)) void contents.loadURL(`${origin}/`).catch(() => {});
+    if (looksLikeProviderLogout(target)) void contents.loadURL(options.windows().appUrl('/')).catch(() => {});
   };
 
   contents.on('will-navigate', (event) => guard(event, event.url, event.isMainFrame));

@@ -30,7 +30,7 @@ export function driveSummaryChanged(): void {
   for (const listener of [...summaryListeners]) listener();
 }
 
-/** A notice from the OS feature's toasts (os-toasts.ts showNotice), for the drive to say where rescued files went. */
+/** A notice from the OS feature's toasts (os-toasts.ts showNotice), for the drive and Edit to say where files went. */
 export type DriveNotice = (title: string, body: string, onClick?: () => void) => void;
 
 let notice: DriveNotice | null = null;

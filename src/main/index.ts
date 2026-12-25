@@ -20,11 +20,12 @@ import { jmapServerAllowed, parseInstanceUrl } from '../shared/policy-schema';
 import { firstPageUrl, parseWelcomeAddress, parseWelcomeEmail, welcomeLinkUrl } from '../shared/welcome-address';
 import { APP_PARTITION, instancePartition, keepSignInsOnDisk, setupAppSession } from './app-session';
 import { certificateFitsKey, fingerprintOf, generateCertificate } from './cert';
+import { connectionAnswer, connectionQuestion } from './connection-question';
 import { CorsInjector } from './cors';
 import { setupFeatures, type FeatureContext } from './features';
 import { registerImportScheme } from './features/import';
 import { holdEarlyLaunches } from './features/os-launch';
-import { appUserModelId, electronRegistersScheme } from './features/os-rules';
+import { appUserModelId, electronRegistersScheme, launchSkipPaths, PORT_RETRY_FLAG, relaunchArgs } from './features/os-rules';
 import { takeResumeUrl } from './resume-rules';
 import { setToastActivator } from './features/os-toasts';
 import { handOffQuit, holdUpdateInstall, relaunchThroughUpdate } from './features/updater';
@@ -49,14 +50,15 @@ import { deniedEnvironment, deniedSwitches, withoutDeniedSwitches } from './swit
 import { pluginFeatures, profilePaths, seedProfile, serverEnv } from './profile';
 import { randomSecret, SecretStore, SecretStoreError } from './secrets';
 import { startServerProcess, ServerStartError, type ServerProcess } from './server-process';
+import { RestartLimit } from './server-start-watch';
 import { ServerRegistry } from './servers';
 import { StateFile } from './state';
 import { strings, uiLanguageNow, unsentDetail } from './strings';
-import { checkInstance } from './instance-check';
+import { checkInstance, findBasePath } from './instance-check';
 import { noteFirstRun } from './features/first-run';
 import { useWelcomeMenu } from './welcome-menu';
 import { changeConnectionUrl, loadErrorPage, noteLoadErrorPage, retryTarget, showsLoadError } from './load-error';
-import { leaveLaunchFolder } from './launch-folder';
+import { launchFolder, leaveLaunchFolder } from './launch-folder';
 import { ThemeController } from './theme';
 import { WindowManager } from './windows';
 import { showMainStep, unsavedTitleFor } from './window-logic';
@@ -120,6 +122,7 @@ const INSTANCE_CHECK_PARTITION = 'bulwark-instance-check';
 
 const DEV = __BULWARK_TEST_BUILD__ && !app.isPackaged;
 const MAX_SERVER_RESTARTS = 3;
+const SERVER_RESTART_WINDOW_MS = 10 * 60 * 1000;
 const devTools = __BULWARK_TEST_BUILD__ && DEV && process.argv.includes('--dev');
 
 function argValue(name: string): string | undefined {
@@ -296,6 +299,7 @@ function createWindowManager(mode: Mode, origin: string, session: Electron.Sessi
     theme,
     session,
     origin,
+    addressPath: new URL(startUrl).pathname.replace(/\/+$/, ''),
     mode,
     preloadPath: PRELOAD,
     // Opening them is up to features/dev-tools.ts; only the policy keeps them out of a window altogether.
@@ -567,8 +571,8 @@ async function bootStandaloneServer(theme: ThemeController): Promise<void> {
     await server.listening;
   } catch (error) {
     // Only a port someone took between the probe and now can be fixed by trying again.
-    if (error instanceof ServerStartError && error.code === 'EADDRINUSE' && !process.argv.includes('--port-retry')) {
-      app.relaunch({ args: [...process.argv.slice(1), '--port-retry'] });
+    if (error instanceof ServerStartError && error.code === 'EADDRINUSE' && !process.argv.includes(PORT_RETRY_FLAG)) {
+      app.relaunch({ args: [...process.argv.slice(1), PORT_RETRY_FLAG] });
       app.exit(0);
       return;
     }
@@ -604,12 +608,17 @@ async function bootStandaloneServer(theme: ThemeController): Promise<void> {
   privacy.useServerSink((error) => server.sendMainError(error));
 
   // A crash shouldn't end the app: same port, same secret, so open windows carry on.
-  let restarts = 0;
+  const restarts = new RestartLimit(MAX_SERVER_RESTARTS, SERVER_RESTART_WINDOW_MS);
   const watch = () => {
     const current = server;
     current.process.once('exit', () => {
-      if (current.stopped() || restarts >= MAX_SERVER_RESTARTS) return;
-      restarts += 1;
+      if (current.stopped()) return;
+      if (!restarts.allow(Date.now())) {
+        console.error('The server keeps going away and is not started again');
+        const text = strings();
+        void showErrorPage(text.errorServerTitle, text.errorServerBody);
+        return;
+      }
       server = spawnServer(true);
       watch();
       server.ready.catch((error) => console.error(error));
@@ -634,7 +643,20 @@ async function bootInstance(instanceUrl: string, theme: ThemeController): Promis
   setupFeatures(ctx);
   windows.on('created', ({ window }) => watchForFailedLoads(window, origin, instanceUrl));
   mainWindowAllowed = true;
-  windows.open({ type: 'main', url: takeResumeUrl(stateFile, 'instance', origin, Date.now()) ?? instanceUrl });
+  const main = windows.open({ type: 'main', url: takeResumeUrl(stateFile, 'instance', origin, Date.now()) ?? instanceUrl });
+  // Once a page is there. It can still be the sign-in of a proxy in front, which answers for the
+  // webmail too: only when someone is signed in is "not under this path" the last word.
+  let pathFound = false;
+  const findPath = (signedIn: boolean) => {
+    if (pathFound) return;
+    void findBasePath(instanceUrl, (url, init) => session.fetch(url, { ...init, cache: 'no-store' })).then((path) => {
+      if (path === null || pathFound) return;
+      pathFound = signedIn || path !== '';
+      windows.setBasePath(path);
+    });
+  };
+  main.webContents.once('did-finish-load', () => findPath(false));
+  windows.on('sessionReady', () => findPath(true));
 }
 
 /** The first-run window, the same on every page. A small screen gets less, and the page scrolls. */
@@ -789,12 +811,16 @@ async function boot(theme: ThemeController): Promise<void> {
   else await bootStandalone(theme);
 }
 
+function relaunch(): void {
+  app.relaunch({ args: relaunchArgs(process.argv, { cwd: launchFolder(), skip: launchSkipPaths(!!process.defaultApp, app.getAppPath(), process.argv[1]) }) });
+}
+
 function restartNow(): void {
   // With an update staged on macOS, its own relaunch reopens the app, on the new version.
   if (!relaunchThroughUpdate('a restart')) {
     // Installing now would kill the app relaunched here. It's on disk for the next quit.
     holdUpdateInstall();
-    app.relaunch();
+    relaunch();
   }
   // Quitting asks each page to save first (before-quit).
   app.quit();
@@ -807,7 +833,7 @@ restartAfterWipe(restartNow);
  * connection is what changed, "Later" isn't for good: it asks again, and after the
  * deadline it restarts by itself.
  */
-function watchPolicyForRestart(booted: StartDecision): void {
+function watchPolicyForRestart(): void {
   let cancelTimers = () => {};
   let asking = false;
   const ask = (key: string) => {
@@ -832,7 +858,8 @@ function watchPolicyForRestart(booted: StartDecision): void {
     }
     askedKey = key;
     ask(key);
-    if (connectionMustChange(booted, decision, policies.snapshot)) {
+    // Where the app is now: the welcome page may have moved it since the start.
+    if (bootedDecision && connectionMustChange(bootedDecision, decision, policies.snapshot)) {
       cancelTimers = addRestartTimers(() => ask(key), () => {
         if (askedKey === key) restartNow();
       });
@@ -880,9 +907,13 @@ let serverRemoved = false;
 function switchMode(page?: WelcomePage): void {
   if (offering) return;
   offering = true;
-  switchPage = page;
-  void offerToRemoveServer().catch((error) => console.error(error)).finally(() => {
+  void offerToRemoveServer().catch((error) => {
+    console.error(error);
+    return false;
+  }).then((change) => {
     offering = false;
+    if (!change) return;
+    switchPage = page;
     switching = true;
     app.quit();
   });
@@ -891,28 +922,25 @@ function switchMode(page?: WelcomePage): void {
 /**
  * The server being left keeps its partition, sign-in and offline mail on this device, so coming
  * back to it finds them. Main offers in its own words to remove them instead; Keep is the safe
- * default. Nothing a page sent words this question (strings.ts).
+ * default. Nothing a page sent words this question (strings.ts). False: the user stays connected
+ * after all, and nothing changes.
  */
-async function offerToRemoveServer(): Promise<void> {
+async function offerToRemoveServer(): Promise<boolean> {
   const run = runningOn;
-  if (!run) return;
-  const text = strings();
-  const options: Electron.MessageBoxOptions = {
-    type: 'question',
-    title: 'Bulwark',
-    message: run.mode === 'instance' ? text.connectionWipeTitle(new URL(run.origin).host) : text.connectionWipeTitleApp,
-    detail: text.connectionWipeDetail,
-    buttons: [text.connectionWipeRemove, text.connectionWipeKeep],
-    defaultId: 1,
-    cancelId: 1,
-    noLink: true,
-  };
+  if (!run) return true;
   const parent = windowManager?.mainWindow() ?? null;
-  const { response } = await showMessageBox(parent && !parent.isDestroyed() ? parent : null, options);
-  if (response !== 0) return;
+  const { response } = await showMessageBox(parent && !parent.isDestroyed() ? parent : null, connectionQuestion(strings(), run.mode === 'instance' ? new URL(run.origin).host : null));
+  const answer = connectionAnswer(response);
+  if (answer !== 'remove') return answer === 'keep';
   serverRemoved = true;
-  const failed = await wipeForConnectionChange(run.session, run.origin, stateFile);
-  if (failed.length > 0) console.warn(`Removing what ${run.origin} kept on this device left: ${failed.join(', ')}`);
+  try {
+    const failed = await wipeForConnectionChange(run.session, run.origin, stateFile);
+    if (failed.length > 0) console.warn(`Removing what ${run.origin} kept on this device left: ${failed.join(', ')}`);
+  } catch (error) {
+    // Its windows are blank by now: the change goes on.
+    console.error(error);
+  }
+  return true;
 }
 
 /** Where the page can't ask (an older webmail, an error page): the OS's question, never none. */
@@ -942,7 +970,7 @@ function finishSwitch(): void {
   // Installing now would kill the app relaunched below. It's on disk for the next quit.
   holdUpdateInstall();
   saveSwitch();
-  app.relaunch();
+  relaunch();
 }
 
 let quitFlushed = false;
@@ -968,7 +996,7 @@ function openDeepLink(link: WindowLink): void {
     return;
   }
   if (!linkLimit.allow(Date.now())) return;
-  const target = `${windows.originUrl()}${appPathOfDeepLink(link)}`;
+  const target = windows.appUrl(appPathOfDeepLink(link));
   if (link.kind === 'message') {
     windows.open({ type: 'message', url: target, key: deepLinkWindowKey(link) });
     return;
@@ -1035,8 +1063,10 @@ if (gotLock) {
     // The question about a wiped folder still in use is the only window while it's up: its
     // answer decides whether the start goes on or quits.
     if (waitingForFolder) return;
-    // Closing to the tray hides the main window, so this means there's nothing left.
-    if (process.platform !== 'darwin') app.quit();
+    // Closing to the tray hides the main window, so this means there's nothing left. On macOS the
+    // app stays for the Dock to open its window again, once there is a main window to open: the
+    // welcome page and the error pages have nothing behind them.
+    if (process.platform !== 'darwin' || !mainWindowAllowed) app.quit();
   });
 
   app.on('activate', () => {
@@ -1046,7 +1076,7 @@ if (gotLock) {
   // Pages save first, within limits, and then the quit goes on. A preventDefault in a
   // window's own close would call the quit off, so it's done here.
   app.on('before-quit', (event) => {
-    stateFile.save();
+    stateFile.trySave();
     windowManager?.beginQuit();
     // A page is asking whether to leave its unsaved changes: closing would take the question
     // away as a Stay. It stays, and its Leave quits.
@@ -1110,7 +1140,7 @@ if (gotLock) {
     useMessageBoxLook(() => ({ dark: theme.colours().dark }));
     await boot(theme);
     policies.watch();
-    watchPolicyForRestart(bootedDecision!);
+    watchPolicyForRestart();
   }).catch((error) => {
     console.error(error);
     // Native on purpose: the start failed, and nothing of the app's can be shown.

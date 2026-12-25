@@ -268,7 +268,7 @@ test.describe('every way into a check goes through the signature check', () => {
 
   test('a change of channel', async () => {
     const run = await start({ sig: 'missing' });
-    await run.handlers[CHANNEL.updatesSetChannel](undefined, undefined, 'beta');
+    await run.handlers[CHANNEL.updatesSetChannel](FROM_PAGE, undefined, 'beta');
     await expectRefused(run);
   });
 
@@ -306,6 +306,15 @@ test.describe('every way into a check goes through the signature check', () => {
     // No .sig is even asked for.
     expect(unpinned.lib.made.map((made) => made.path.slice(made.path.lastIndexOf('/') + 1))).toEqual([unpinned.lib.manifestName]);
   });
+});
+
+test('a no to the beta channel holds: the page can\'t put the question up again', async () => {
+  const run = await start({ sig: 'good' });
+  run.harness.answer = 1;
+  const states = await Promise.all([1, 2, 3].map(() => run.handlers[CHANNEL.updatesSetChannel](FROM_PAGE, undefined, 'beta')));
+  states.push(await run.handlers[CHANNEL.updatesSetChannel](FROM_PAGE, undefined, 'beta'));
+  expect(states.map((state) => (state as UpdateState).channel)).toEqual(['stable', 'stable', 'stable', 'stable']);
+  expect(run.harness.boxes).toHaveLength(1);
 });
 
 test('the page\'s own link to the release goes out as the page\'s, the menu\'s as the app\'s', async () => {

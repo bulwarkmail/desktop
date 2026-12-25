@@ -14,6 +14,8 @@ export interface UpdaterHarness {
   appEvents: Record<string, (() => void)[]>;
   powerEvents: Record<string, (() => void)[]>;
   boxes: { message?: string; detail?: string }[];
+  /** The button every box is answered with. The first when left out. */
+  answer?: number;
   opened: string[];
   /** Who each of `opened` was for: the asking page and its server, or nobody. */
   openedFor: unknown[];
@@ -76,7 +78,7 @@ export const isInstalledBuild = () => true;
 export const showMessageBox = async (...args: unknown[]) => {
   const options = args[args.length - 1] as { message?: string; detail?: string };
   h().boxes.push(options);
-  return { response: 0 };
+  return { response: h().answer ?? 0 };
 };
 // ../update-keys, read when the bundle is imported
 export const UPDATE_KEYS = h().keys;

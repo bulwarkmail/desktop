@@ -12,7 +12,8 @@
  * isolated and sandboxed, on a session of its own. It works without the webmail's server.
  * It gets its text through src/preload/dialog.ts and draws it with textContent. Its answer
  * goes to the call that asked and nowhere else. One dialog per asker at a time; the next
- * waits. A page that navigates away, or a window that closes, cancels its dialogs.
+ * waits. A page that navigates away, or a window that closes, cancels its dialogs. The
+ * shell's own questions take no button for their first half second on screen.
  *
  * macOS: `modal` would make it a sheet sliding out of the title bar, so there the parent
  * is held by hand instead (parent-hold.ts).
@@ -23,7 +24,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserWindow, ipcMain, screen, session as electronSession, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { CHANNEL, type DialogWindowAnswer } from '../shared/bridge';
-import { DIALOG_CARD_WIDTH, DIALOG_SHADOW_MARGIN, dialogBounds, dialogZoom, readDialogAnswer, readDialogRequest, type DialogSpec } from './dialog-window-rules';
+import { DIALOG_CARD_WIDTH, DIALOG_SHADOW_MARGIN, dialogBounds, dialogZoom, readDialogAnswer, readDialogRequest, SHELL_QUIET_MS, type DialogSpec } from './dialog-window-rules';
 import { holdParent, parentHeldByHand } from './parent-hold';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -45,6 +46,8 @@ interface Entry {
   window?: BrowserWindow;
   /** Lets go of the parent holdParent kept behind the question. */
   release?: () => void;
+  /** Its buttons don't count yet: a question with `spec.quiet` until it has been on screen for a moment. */
+  quiet: boolean;
   settled: boolean;
 }
 
@@ -82,11 +85,11 @@ export class DialogWindows {
 
   constructor() {
     ipcMain.handle(CHANNEL.dialogWindowSpec, (event) => this.fromDialog(event)?.spec ?? null);
-    ipcMain.on(CHANNEL.dialogWindowReady, (event, size) => this.ready(event, size));
+    ipcMain.handle(CHANNEL.dialogWindowReady, (event, size) => this.ready(event, size));
     ipcMain.on(CHANNEL.dialogWindowAnswer, (event, answer) => {
       const entry = this.fromDialog(event);
       if (!entry) return;
-      const checked = readDialogAnswer(answer, entry.spec);
+      const checked = readDialogAnswer(answer, entry.spec, { quiet: entry.quiet });
       if (checked !== undefined) this.settle(entry, checked);
     });
   }
@@ -127,7 +130,7 @@ export class DialogWindows {
     const hangOn = usableParent(parent);
     const owner = hangOn ? `shell:${hangOn.id}` : 'shell';
     if (hangOn) this.watchParent(hangOn, owner);
-    const asked = this.enqueue(owner, spec, null, hangOn);
+    const asked = this.enqueue(owner, { ...spec, quiet: true }, null, hangOn);
     signal?.addEventListener('abort', () => {
       const entry = this.queues.get(owner)?.find((candidate) => candidate.id === spec.id);
       if (entry) this.settle(entry, null);
@@ -139,7 +142,7 @@ export class DialogWindows {
     const queue = this.queues.get(owner) ?? [];
     return new Promise((resolve) => {
       const { id, ...rest } = spec;
-      queue.push({ id, spec: rest, owner, sender, parent, resolve, settled: false });
+      queue.push({ id, spec: rest, owner, sender, parent, resolve, quiet: spec.quiet === true, settled: false });
       this.queues.set(owner, queue);
       if (queue.length === 1) this.show(queue[0]);
     });
@@ -241,8 +244,11 @@ export class DialogWindows {
     void window.loadURL(dialogPageUrl());
   }
 
-  /** The page measured its card: size the window to it, centre it on the parent (or the screen), show it. */
-  private ready(event: IpcMainEvent, size: unknown): void {
+  /**
+   * The page measured its card: size the window to it, centre it on the parent (or the screen),
+   * show it. Resolves when its buttons count, which is what the page turns them on for.
+   */
+  private async ready(event: IpcMainInvokeEvent, size: unknown): Promise<void> {
     const entry = this.fromDialog(event);
     const window = entry?.window;
     if (!entry || !window || window.isDestroyed()) return;
@@ -256,6 +262,9 @@ export class DialogWindows {
     if (window.isVisible()) return;
     window.show();
     window.focus();
+    if (!entry.quiet) return;
+    await new Promise((resolve) => setTimeout(resolve, SHELL_QUIET_MS));
+    entry.quiet = false;
   }
 
   private settle(entry: Entry, answer: DialogWindowAnswer): void {

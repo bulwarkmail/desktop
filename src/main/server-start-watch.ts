@@ -17,6 +17,19 @@ export class ServerStartError extends Error {
   }
 }
 
+/** Whether a server that went away gets another start. Exits count together only within `windowMs`. */
+export class RestartLimit {
+  private exits: number[] = [];
+
+  constructor(private readonly max: number, private readonly windowMs: number) {}
+
+  allow(now: number): boolean {
+    this.exits = this.exits.filter((at) => now - at < this.windowMs);
+    this.exits.push(now);
+    return this.exits.length <= this.max;
+  }
+}
+
 /** What of a UtilityProcess the start needs. */
 export interface StartingChild {
   on(event: 'message', listener: (event: HostEvent) => void): unknown;

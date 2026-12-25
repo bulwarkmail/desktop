@@ -166,8 +166,8 @@ if (allowedOrigin && /^https?:$/.test(window.location.protocol) && window.locati
     void Promise.allSettled([...flushHandlers].map((handler) => handler())).then((settled) => {
       const answers: FlushAnswer[] = settled.map((result) => {
         if (result.status === 'rejected') return { failed: 1 };
-        const { failed, timedOut, unsent } = (result.value ?? {}) as FlushAnswer;
-        return { failed, timedOut, unsent };
+        const { failed, timedOut, unsent, documents } = (result.value ?? {}) as FlushAnswer;
+        return { failed, timedOut, unsent, ...(Array.isArray(documents) ? { documents: documents.filter((name) => typeof name === 'string') } : {}) };
       });
       ipcRenderer.send(CHANNEL.lifecycleFlushed, id, answers);
     });

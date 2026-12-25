@@ -58,7 +58,7 @@ export function setupQuickCompose(hub: OsHub): QuickComposeHandle {
   const ready = () => signedIn && !hub.locked && !!windows.mainWindow();
 
   const openWindow = () => {
-    windows.open({ type: 'composer', url: `${ctx.origin}/popout/compose`, key: WINDOW_KEY, boundsKey: 'quickComposer' });
+    windows.open({ type: 'composer', url: windows.appUrl('/popout/compose'), key: WINDOW_KEY, boundsKey: 'quickComposer' });
   };
 
   const open = () => {

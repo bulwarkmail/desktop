@@ -535,6 +535,8 @@ test.describe('crash files', () => {
         return (fork as (...a: unknown[]) => unknown).call(utilityProcess, script, ...rest);
       }) as typeof utilityProcess.fork;
     });
+    // After a no it takes a click to be asked again.
+    await page.mouse.click(5, 5);
     expect(await bridge(page, (privacy, id) => privacy.sendCrash(id), list[0].id)).toEqual({ ok: true });
     const uploads = hits.filter((hit) => hit.path === '/upload');
     expect(uploads).toHaveLength(1);

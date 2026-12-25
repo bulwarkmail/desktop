@@ -28,8 +28,8 @@ import {
   numberedName,
   OPEN_EXTENSIONS,
   rememberedFolder,
-  SAVE_SESSION_MS,
-  withMessageExtension,
+  SaveProgress,
+  saveTarget,
 } from '../save-open-rules';
 import { strings } from '../strings';
 import { takeUserGesture, watchUserGestures } from '../user-gesture';
@@ -40,13 +40,10 @@ import { writeMarkedFile } from './os-files';
 interface SaveSession {
   contents: WebContents;
   names: string[];
-  /** One message: the path the user chose. Several: the folder. */
+  /** One message: the path the user chose. Several, or a path without .eml: the folder. */
   file?: string;
   folder?: string;
-  done: Set<number>;
-  saved: number;
-  failed: number;
-  timer: NodeJS.Timeout;
+  progress: SaveProgress;
 }
 
 /** Writes into the folder under the first free name. Never over a file that's there. */
@@ -92,14 +89,6 @@ export function setupSaveOpen(hub: OsHub, launch: LaunchHandle): SaveOpenHandle 
     ctx.state.touch();
   };
 
-  const finish = (id: string): SaveAsResult => {
-    const session = sessions.get(id);
-    if (!session) return { saved: 0, failed: 0 };
-    clearTimeout(session.timer);
-    sessions.delete(id);
-    return { saved: session.saved, failed: session.failed + session.names.length - session.done.size };
-  };
-
   const open = async (window: BrowserWindow) => {
     if (appLockGate.locked || window.isDestroyed()) return;
     const text = strings();
@@ -125,17 +114,23 @@ export function setupSaveOpen(hub: OsHub, launch: LaunchHandle): SaveOpenHandle 
     if (!gesture || clicked !== true) return { refused: 'gesture' };
     const text = strings();
     const start = rememberedFolder(ctx.state.data.saveAsFolder) ?? defaultFolder();
+    let { names } = request;
     let file: string | undefined;
     let folder: string | undefined;
-    if (request.names.length === 1) {
+    if (names.length === 1) {
       const answer = await dialog.showSaveDialog(window, {
-        defaultPath: path.join(start, request.names[0]),
+        defaultPath: path.join(start, names[0]),
         filters: [{ name: text.menuSaveAsFilter, extensions: ['eml'] }],
         properties: ['showOverwriteConfirmation', 'createDirectory'],
       });
       if (answer.canceled || !answer.filePath) return { cancelled: true };
-      file = withMessageExtension(answer.filePath);
-      remember('saveAsFolder', path.dirname(file));
+      const target = saveTarget(answer.filePath);
+      if ('file' in target) file = target.file;
+      else {
+        folder = target.folder;
+        names = [target.name];
+      }
+      remember('saveAsFolder', path.dirname(answer.filePath));
     } else {
       const answer = await dialog.showOpenDialog(window, {
         title: text.menuSaveAsFolderTitle,
@@ -147,33 +142,27 @@ export function setupSaveOpen(hub: OsHub, launch: LaunchHandle): SaveOpenHandle 
       folder = answer.filePaths[0];
       remember('saveAsFolder', folder);
     }
+    // One that ran out waits for its page to ask how it went. A page that's gone won't.
+    for (const [old, { contents, progress }] of sessions) if (progress.expired && (contents.isDestroyed() || contents === event.sender)) sessions.delete(old);
     const id = randomUUID();
-    const timer = setTimeout(() => finish(id), SAVE_SESSION_MS);
-    timer.unref?.();
-    sessions.set(id, { contents: event.sender, names: request.names, file, folder, done: new Set(), saved: 0, failed: 0, timer });
+    sessions.set(id, { contents: event.sender, names, file, folder, progress: new SaveProgress(names.length) });
     return { id };
   });
 
   ctx.handle(CHANNEL.saveAsWrite, async (event, _window, id, index, data): Promise<boolean> => {
     const session = typeof id === 'string' ? sessions.get(id) : undefined;
     // Only the page that asked, each file once.
-    if (!session || session.contents !== event.sender || typeof index !== 'number' || !Number.isInteger(index)) return false;
-    if (index < 0 || index >= session.names.length || session.done.has(index)) return false;
-    session.done.add(index);
+    if (!session || session.contents !== event.sender || !session.progress.take(index)) return false;
     const bytes = bytesOf(data);
-    if (!bytes || bytes.byteLength > MAX_SAVE_FILE_BYTES || appLockGate.locked) {
-      session.failed += 1;
-      return false;
-    }
+    if (!bytes || bytes.byteLength > MAX_SAVE_FILE_BYTES || appLockGate.locked) return false;
     try {
       // The user chose this name in the dialog, and said yes to replacing what was there.
       if (session.file) await writeMarkedFile(session.file, bytes);
       else await writeNumbered(session.folder!, session.names[index], bytes);
-      session.saved += 1;
+      session.progress.written();
       return true;
     } catch (error) {
       console.warn('A message could not be saved:', (error as NodeJS.ErrnoException).code ?? 'error');
-      session.failed += 1;
       return false;
     }
   });
@@ -181,7 +170,8 @@ export function setupSaveOpen(hub: OsHub, launch: LaunchHandle): SaveOpenHandle 
   ctx.handle(CHANNEL.saveAsEnd, (event, _window, id): SaveAsResult => {
     const session = typeof id === 'string' ? sessions.get(id) : undefined;
     if (!session || session.contents !== event.sender) return { saved: 0, failed: 0 };
-    return finish(id as string);
+    sessions.delete(id as string);
+    return session.progress.end();
   });
 
   return { open };

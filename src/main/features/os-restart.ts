@@ -8,9 +8,10 @@
 
 import { powerMonitor } from 'electron';
 import { keepForRestart, settleRestartLoginEntry } from '../resume-rules';
+import type { ApplyLoginItem } from '../login-entry';
 import type { OsHub } from './os-hub';
 
-export function setupRestart(hub: OsHub, applyLoginItem: (openAtLogin: boolean) => void): void {
+export function setupRestart(hub: OsHub, applyLoginItem: ApplyLoginItem): void {
   const { state, windows, mode, origin } = hub.ctx;
   hub.startedForRestart = settleRestartLoginEntry(state, hub.settings().startAtLogin, applyLoginItem);
 

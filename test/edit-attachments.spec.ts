@@ -506,12 +506,22 @@ test.describe('in the app', () => {
     expect(readdirSync(path.join(profile, 'edit-files'))).toEqual([]);
   });
 
+  test('Save As a moment before the message goes is offered too, with the original gone', async () => {
+    const { app, page } = started;
+    const { id } = await startEdit(app);
+    writeFileSync(path.join(path.dirname(fileIn(profile, id!)), 'final.txt'), 'saved as');
+    await editCall(page, 'release', id, '');
+    await expect.poll(async () => (await list(page)).map((s) => s.name), { timeout: 30_000 }).toEqual(['final.txt']);
+  });
+
   test('Save As in the other program is offered as well, under the same list', async () => {
     const { app, page } = started;
+    const documents = path.join(profile, 'documents');
+    await app.evaluate(({ app: main }, dir) => main.setPath('documents', dir), documents);
     const { id } = await startEdit(app, { name: 'report.doc', source: '{"kind":"mail","emailId":"e1"}' });
     const folder = path.dirname(fileIn(profile, id!));
     writeFileSync(path.join(folder, 'report.docx'), wholeZip('saved as'));
-    // None of these is something the user saved, or something that may go.
+    // None of these is offered: a program's own files, and types that stay out.
     writeFileSync(path.join(folder, '~$report.docx'), 'lock');
     writeFileSync(path.join(folder, '~$report.txt'), 'a name the list would take');
     writeFileSync(path.join(folder, '.report.txt'), 'and another');
@@ -544,6 +554,24 @@ test.describe('in the app', () => {
     expect(existsSync(folder)).toBe(true);
     await editCall(page, 'release', id!, '{"kind":"file"}');
     await expect.poll(() => existsSync(path.dirname(folder))).toBe(false);
+    // What could not be offered is in Documents.
+    const moved = readdirSync(documents, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name);
+    expect(moved.sort()).toEqual(['report.exe', 'report.xlsm']);
+  });
+
+  test('a sign-out names a file it can\'t offer, and deletes it on a yes', async () => {
+    const { app, page } = started;
+    const { id } = await startEdit(app);
+    const folder = path.dirname(fileIn(profile, id!));
+    writeFileSync(path.join(folder, 'report.xlsm'), wholeZip());
+    await fakeOsIntegration(app, 1);
+    expect(await editCall(page, 'askClear', 'acct-1')).toBe(false);
+    expect((await prompts(app))[0].detail).toContain('report.xlsm');
+    expect(existsSync(path.join(folder, 'report.xlsm'))).toBe(true);
+    await fakeOsIntegration(app, 0);
+    expect(await editCall(page, 'askClear', 'acct-1')).toBe(true);
+    expect(await editCall(page, 'clear', 'acct-1')).toEqual({ held: [] });
+    expect(existsSync(folder)).toBe(false);
   });
 
   test('locked: nothing opens, nothing is read or listed, and what was saved comes with the unlock', async () => {

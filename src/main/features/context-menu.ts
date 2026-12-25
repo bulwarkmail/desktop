@@ -20,7 +20,7 @@
 
 import { app, clipboard, Menu, type BrowserWindow, type ContextMenuParams, type DownloadItem, type MenuItemConstructorOptions, type Session, type WebContents } from 'electron';
 import { CHANNEL, type LanguagesUpdate, type MenuBarEntry, type MenuBarMenu, type MenuState } from '../../shared/bridge';
-import { escapeMenuLabel, linkAddressLabel, linkOffersOpen, pickSpellLanguages, safeImageName, spellLanguagesFor, toMenuTemplate } from '../menu-text';
+import { escapeMenuLabel, imageDownload, linkAddressLabel, linkOffersOpen, pickSpellLanguages, spellLanguagesFor, toMenuTemplate } from '../menu-text';
 import { openExternally } from '../navigation';
 import { missingDictionaries, onDictionaryMissing, openDictionaryDownloads, outsideHostsAllowed } from '../spellcheck';
 import { setUiLanguage, strings } from '../strings';
@@ -125,11 +125,11 @@ function policyAllowsDownload(state: MenuState | undefined): boolean {
 }
 
 /** A sender names an image's file and says what type it is. Only an image is saved, as one. */
-export function guardImageDownload(session: Session, pending: Set<string>): void {
+export function guardImageDownload(session: Session, pending: Set<string>, mayFetch: (url: string) => boolean): void {
   session.on('will-download', (_event, item: DownloadItem) => {
-    const url = item.getURL();
-    if (!pending.delete(url)) return;
-    const name = safeImageName(item.getFilename(), item.getMimeType());
+    const image = imageDownload({ chain: item.getURLChain(), name: item.getFilename(), mimeType: item.getMimeType() }, pending, mayFetch);
+    if (!image) return;
+    const { name } = image;
     if (!name) {
       item.cancel();
       return;
@@ -144,7 +144,7 @@ export const contextMenuFeature: Feature = {
   setup(ctx) {
     const { windows, menu, session, origin } = ctx;
     const pendingImages = new Set<string>();
-    guardImageDownload(session, pendingImages);
+    guardImageDownload(session, pendingImages, (url) => clientAuth.mayFetchForPage(url));
 
     /**
      * The page's link path where it has one: an older instance has none. Open Link was picked in
@@ -263,7 +263,7 @@ export const contextMenuFeature: Feature = {
     if (asksForDictionaries) onDictionaryMissing((language) => windows.broadcast(CHANNEL.spellMissing, language));
     ctx.handle(CHANNEL.spellListMissing, () => (asksForDictionaries ? missingDictionaries() : []));
     ctx.on(CHANNEL.spellAllowDownload, () => {
-      void outsideHostsAllowed(() => session.fetch(new URL('/api/config', origin).toString())).then((allowed) => {
+      void outsideHostsAllowed(() => session.fetch(windows.appUrl('/api/config'))).then((allowed) => {
         if (!allowed) return;
         openDictionaryDownloads(session);
         applySpellLanguages();

@@ -34,6 +34,9 @@
  * until it can (`readyToOpen`): a session in it would lose what it keeps once the folder goes.
  * The notes are in the state file, so a crash before the restart doesn't lose them. A folder
  * nothing has opened in this run, as at a policy's wipe at the start, goes aside at once.
+ *
+ * With the standalone page's partition goes what the app's own server kept for it
+ * (`removeServerData`). That server runs while the page is open, so it's the next start's too.
  */
 
 import { readdirSync } from 'node:fs';
@@ -44,7 +47,7 @@ import { APP_PARTITION, instancePartition } from '../app-session';
 import { wipeUnwrapGrants } from '../keystore-grants';
 import { isLinkPath, removeOwn } from '../remove-tree';
 import type { StateFile } from '../state';
-import { isAsideName, legacyOwner, partitionFolder, removeAsideFolders, settlePendingRemovals, urlOfOrigin, wipeCovers, type PendingRemoval, type WipeReason, type WipeScope } from '../wipe-scope';
+import { isAsideName, legacyOwner, partitionFolder, removeAsideFolders, removeServerData, settlePendingRemovals, urlOfOrigin, wipeCovers, type PendingRemoval, type WipeReason, type WipeScope } from '../wipe-scope';
 
 export type { WipeReason, WipeScope } from '../wipe-scope';
 
@@ -141,6 +144,7 @@ function partitionOf(origin: string): string {
 function removeAtNextStart(state: StateFile, partition: string, keepLocalStorage: boolean): void {
   const others = (state.data.partitionsToRemove ?? []).filter((entry) => entry.partition !== partition);
   state.data.partitionsToRemove = [...others, { partition, ...(keepLocalStorage ? { keepLocalStorage } : {}) }];
+  if (partition === APP_PARTITION) state.data.serverDataToRemove = true;
   state.save();
 }
 
@@ -186,6 +190,13 @@ function removeAside(userData: string, state: StateFile): void {
  * in this run (`readyToOpen`); the start itself goes on.
  */
 export function removeWipedPartitions(userData: string, state: StateFile): void {
+  if (state.data.serverDataToRemove) {
+    // What is still in use is tried again at the next start, and only that.
+    const left = removeServerData(userData, state.data.serverDataToRemove);
+    if (left.length > 0) state.data.serverDataToRemove = left;
+    else delete state.data.serverDataToRemove;
+    state.save();
+  }
   const pending = state.data.partitionsToRemove ?? [];
   if (pending.length > 0) {
     const settled = settlePendingRemovals(userData, pending, { waitMs: START_WAIT_MS });
@@ -263,6 +274,7 @@ function forgetShellRecords(state: StateFile, origin: string | null): void {
     // Which servers this device signed in to through the browser.
     delete data.signInPorts;
     data.corsOrigins = [];
+    delete data.originUsers;
     data.approvedServers = [];
   }
   data.overlayByOrigin = origin === null ? {} : Object.fromEntries(Object.entries(data.overlayByOrigin ?? {}).filter(([owner]) => owner !== origin));
@@ -399,6 +411,13 @@ export async function runLocalWipe(reason: WipeReason, userData: string, state: 
   const hadWindows = await leaveWindows();
   const partitions = knownPartitions(state);
   const failed: string[] = [];
+  // The app's own server runs from about when its page's partition opens: then the next start's.
+  if (opened.has(APP_PARTITION)) {
+    state.data.serverDataToRemove = true;
+    state.save();
+  } else if (removeServerData(userData).length > 0) {
+    failed.push('server data');
+  }
   // No session has these open, and none may: see knownPartitions.
   for (const folder of unnotedPartitionFolders(userData, state)) {
     try {

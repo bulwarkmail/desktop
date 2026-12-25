@@ -7,9 +7,12 @@
  */
 
 import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { dialog, type BrowserWindow } from 'electron';
 import type { MenuState } from '../shared/bridge';
 import { pdfFileName } from './menu-text';
+import { showMessageBox } from './message-box';
+import { fill, strings } from './strings';
 
 function allowed(state: MenuState | undefined, id: 'file.print' | 'file.savePdf'): boolean {
   const entry = state?.[id];
@@ -23,6 +26,13 @@ export function printWindow(window: BrowserWindow, state: MenuState | undefined)
   });
 }
 
+/** Says that a PDF isn't there: a file open in another program, a full disk, a drive that went. */
+export function tellPdfNotSaved(window: BrowserWindow, file: string): void {
+  const text = strings();
+  const options = { type: 'warning' as const, title: 'Bulwark', message: fill(text.printSaveFailedTitle, { name: path.basename(file) }), detail: text.printSaveFailedDetail, buttons: [text.ok] };
+  void showMessageBox(window.isDestroyed() ? null : window, options);
+}
+
 export async function saveWindowAsPdf(window: BrowserWindow, state: MenuState | undefined): Promise<string | null> {
   if (!allowed(state, 'file.savePdf')) return null;
   const answer = await dialog.showSaveDialog(window, {
@@ -30,7 +40,12 @@ export async function saveWindowAsPdf(window: BrowserWindow, state: MenuState | 
     filters: [{ name: 'PDF', extensions: ['pdf'] }],
   });
   if (answer.canceled || !answer.filePath || window.isDestroyed()) return null;
-  const data = await window.webContents.printToPDF({ printBackground: true });
-  await writeFile(answer.filePath, data);
+  try {
+    await writeFile(answer.filePath, await window.webContents.printToPDF({ printBackground: true }));
+  } catch (error) {
+    console.error('A PDF could not be saved:', error);
+    tellPdfNotSaved(window, answer.filePath);
+    return null;
+  }
   return answer.filePath;
 }

@@ -27,6 +27,7 @@ import { openExternally } from './navigation';
 import { isJmapProxyPath } from './navigation-rules';
 import type { FeatureContext } from './features';
 import { installPlugin, type PluginPolicyCheck } from './plugins';
+import { askerOf } from './question-hold';
 import { windowTypeOf } from './windows';
 
 export function senderAllowed(frame: WebFrameMain | null | undefined, origin: string): boolean {
@@ -83,16 +84,16 @@ export function registerBridge(ctx: FeatureContext, options: IpcOptions): void {
 
   const openAppWindow = (url: unknown, key: unknown, size?: { width: unknown; height: unknown }, type?: WindowType, quick = false) => {
     const target = resolveAppUrl(url, origin);
-    if (!target || target.pathname.startsWith('/api/')) return;
+    if (!target || windows.appPath(target.pathname).startsWith('/api/')) return;
     const width = positive(size?.width);
     const height = positive(size?.height);
     windows.open({
-      type: type ?? windowTypeOf(target.pathname),
+      type: type ?? windowTypeOf(windows.appPath(target.pathname)),
       url: target.toString(),
       key: typeof key === 'string' && key ? key : target.toString(),
       size: width && height ? { width, height } : undefined,
       // A new message from outside the main window: quick compose's size and place.
-      ...(quick && windowTypeOf(target.pathname) === 'composer' ? { boundsKey: 'quickComposer' as const, size: undefined } : {}),
+      ...(quick && windowTypeOf(windows.appPath(target.pathname)) === 'composer' ? { boundsKey: 'quickComposer' as const, size: undefined } : {}),
     });
   };
 
@@ -120,7 +121,7 @@ export function registerBridge(ctx: FeatureContext, options: IpcOptions): void {
     // Only composers and documents come back this way, and only on this origin.
     const valid = urls.slice(0, 20).flatMap((url) => {
       const target = resolveAppUrl(url, origin);
-      return target && ['composer', 'document'].includes(windowTypeOf(target.pathname)) ? [target.toString()] : [];
+      return target && ['composer', 'document'].includes(windowTypeOf(windows.appPath(target.pathname))) ? [target.toString()] : [];
     });
     windows.setRestoreUrls(window, valid);
   });
@@ -173,8 +174,8 @@ export function registerBridge(ctx: FeatureContext, options: IpcOptions): void {
     ctx.servers!.forget(serverUrl, reason);
   });
 
-  ctx.handle(CHANNEL.pluginsInstall, (_event, window, slug, version) =>
-    installPlugin(ctx.localAdmin!, slug, version, window, options.pluginPolicy),
+  ctx.handle(CHANNEL.pluginsInstall, (event, window, slug, version) =>
+    installPlugin(ctx.localAdmin!, slug, version, window, askerOf(event.sender, ctx.origin), options.pluginPolicy),
   );
 }
 

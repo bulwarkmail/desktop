@@ -195,9 +195,12 @@ async function main() {
     foot.append(label);
   }
   const pick = (index) => answer(checkbox ? { button: index, checked: checkbox.checked } : { button: index });
+  const quiet = spec.quiet === true;
   const buttons = spec.buttons.map((spec, index) => {
     const button = document.createElement('button');
     button.type = 'button';
+    // Until main says they count (below).
+    button.disabled = quiet;
     button.dataset.index = String(index);
     button.addEventListener('click', () => pick(index));
     if (spec.variant === 'link') {
@@ -232,6 +235,11 @@ async function main() {
       event.preventDefault();
       if (menu?.isOpen()) menu.close();
       else answer(null);
+      return;
+    }
+    // A key held since before the question came up answers nothing.
+    if (event.repeat && (event.key === 'Enter' || (event.key === ' ' && event.target instanceof HTMLButtonElement))) {
+      event.preventDefault();
       return;
     }
     if (event.key === 'Enter' && !event.isComposing) {
@@ -270,7 +278,7 @@ async function main() {
   }
 
   await document.fonts?.ready;
-  fallback.focus();
+  if (!quiet) fallback.focus();
   // The scale the card is drawn at, as measured: the zoom asked for, and whatever the
   // window adds to it. The card is 448 CSS pixels wide.
   const box = card.getBoundingClientRect();
@@ -286,9 +294,14 @@ async function main() {
   // the text scroll.
   // The card as it stands, its margin as drawn on the start and top: the same on the end
   // and bottom, so the card stays in the middle of its window.
-  window.bulwarkDialog.ready({ width: Math.ceil(box.width + 2 * box.left), height: Math.ceil(box.height + 2 * box.top) + 1 });
+  const ready = window.bulwarkDialog.ready({ width: Math.ceil(box.width + 2 * box.left), height: Math.ceil(box.height + 2 * box.top) + 1 });
   window.addEventListener('resize', clamp);
   clamp();
+  if (!quiet) return;
+  await ready;
+  for (const button of buttons) button.disabled = false;
+  // Not away from what the user went to meanwhile: the checkbox, the menu.
+  if (document.activeElement === document.body) fallback.focus();
 }
 
 void main();

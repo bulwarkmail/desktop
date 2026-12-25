@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { sumAnswers, unsavedTitleFor, windowTypeOf } from '../src/main/window-logic';
+import { sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath } from '../src/main/window-logic';
 
 /** A document in a window of its own (/popout/document). */
 
@@ -10,6 +10,18 @@ test('its address is a window of its own kind, with a locale in front as well', 
   expect(windowTypeOf('/popout/documents')).toBe('main');
   expect(windowTypeOf('/files/popout/document')).toBe('main');
   expect(windowTypeOf('/popout/compose')).toBe('composer');
+});
+
+test('a webmail under a path of its own opens the same windows', () => {
+  const typeUnder = (basePath: string, pathname: string) => windowTypeOf(withoutBasePath(pathname, basePath));
+  expect(typeUnder('/mail', '/mail/popout/compose')).toBe('composer');
+  expect(typeUnder('/mail', '/mail/de/popout/message/abc')).toBe('message');
+  expect(typeUnder('/office/mail', '/office/mail/settings')).toBe('settings');
+  expect(typeUnder('/mail', '/mail/files/popout/document')).toBe('main');
+  expect(typeUnder('/mail', '/mail')).toBe('main');
+  // The address named a page of a webmail at the root.
+  expect(typeUnder('/login', '/popout/compose')).toBe('composer');
+  expect(withoutBasePath('/mailbox/settings', '/mail')).toBe('/mailbox/settings');
 });
 
 const text = { unsavedTitle: 'A draft could not be saved', unsavedDocuments: 'Not confirmed as saved: {names}' };

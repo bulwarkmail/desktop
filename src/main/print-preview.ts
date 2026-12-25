@@ -1,8 +1,8 @@
 /**
  * Every Print in the app comes here. On Windows it opens Windows' own print dialog with the
- * pages in its preview: the source becomes a PDF (and, for a page of the app's, a landscape
- * copy), and the native helper is the document Windows draws the pages from
- * (native/src/print_windows.rs). The dialog Chromium opens shows no pages ("This app
+ * pages in its preview: Chromium prints the source to a PDF, one that is a PDF already too
+ * (and, for a page of the app's, a landscape copy), and the native helper is the document
+ * Windows draws the pages from (native/src/print_windows.rs). The dialog Chromium opens shows no pages ("This app
  * doesn't support print preview"), which is why the helper does it.
  *
  * Elsewhere, and on Windows when the helper can't (an older helper, Windows refusing the
@@ -50,6 +50,7 @@ import { pdfFileName } from './menu-text';
 import { showMessageBox } from './message-box';
 import { native } from './native';
 import type { WindowsPrintResult } from './native-loader';
+import { tellPdfNotSaved } from './print';
 import {
   countPdfPages,
   defaultChoices,
@@ -286,6 +287,8 @@ export class PrintPreviews {
   private popups = new Map<string, Popup>();
   /** Windows with Windows' print dialog over them. */
   private windowsDialogs = new Set<BrowserWindow>();
+  /** Windows whose preview is on its way: the source is made and the printers are listed first. */
+  private opening = new Set<BrowserWindow>();
   private lastTheme: unknown;
 
   constructor(private readonly state: StateFile, private readonly shellLook: ShellLook) {
@@ -413,33 +416,29 @@ export class PrintPreviews {
   }
 
   /**
-   * Windows' dialog for this print. Null when it couldn't be shown: the app's own window then,
-   * with `source` as it was made here.
+   * Windows' dialog for this print, always with a PDF Chromium wrote here, a PDF source's too.
+   * Null when it couldn't be shown: the app's own window then, with `source` as it was made here.
    */
   private async printWithWindows(request: PrintSourceRequest, show: NonNullable<ReturnType<PrintPreviews['windowsDialogFor']>>): Promise<{ outcome: PrintPreviewOutcome } | { outcome: null; source: Source | null }> {
     const { parent, title } = request;
     this.windowsDialogs.add(parent);
     let source: Source | null = null;
     try {
+      source = await this.sourceOf(request);
+      if (!source) return { outcome: 'failed' };
       let pdfs: { portrait: Uint8Array; landscape: Uint8Array | null };
-      if (request.source.kind === 'pdf') {
-        pdfs = { portrait: request.source.data, landscape: null };
-      } else {
-        source = await this.sourceOf(request);
-        if (!source) return { outcome: 'failed' };
-        try {
-          pdfs = await this.windowsPdfs(source, title, localPaper(app.getLocaleCountryCode?.() || undefined));
-        } catch {
-          return { outcome: null, source };
-        }
+      try {
+        pdfs = await this.windowsPdfs(source, title, localPaper(app.getLocaleCountryCode?.() || undefined));
+      } catch {
+        return { outcome: null, source };
       }
       if (parent.isDestroyed()) {
-        source?.close?.();
+        source.close?.();
         return { outcome: 'cancelled' };
       }
       const answer = await show(parent.getNativeWindowHandle(), pdfs.portrait, pdfs.landscape, title);
       if (answer === 'unavailable' || answer === 'invalid') return { outcome: null, source };
-      source?.close?.();
+      source.close?.();
       if (answer === 'failed') this.failedOver(parent);
       return { outcome: answer === 'printed' ? 'printed' : answer === 'failed' ? 'failed' : 'cancelled' };
     } finally {
@@ -458,7 +457,7 @@ export class PrintPreviews {
       return 'refused';
     }
     const open = this.openOver(parent);
-    if (open || this.windowsDialogs.has(parent)) {
+    if (open || this.opening.has(parent) || this.windowsDialogs.has(parent)) {
       open?.window.focus();
       dropSource();
       return 'busy';
@@ -466,17 +465,25 @@ export class PrintPreviews {
     if (request.theme !== undefined) this.lastTheme = request.theme;
     if (request.source.kind === 'pdf' && (request.source.data.byteLength === 0 || request.source.data.byteLength > MAX_PDF_BYTES)) return 'refused';
 
+    this.opening.add(parent);
     let made: Source | null = null;
-    const windows = this.windowsDialogFor(allowed);
-    if (windows) {
-      const tried = await this.printWithWindows(request, windows);
-      if (tried.outcome) return tried.outcome;
-      made = tried.source;
+    let listed: Awaited<ReturnType<typeof listPrinters>> = { printers: [], options: new Map() };
+    try {
+      const windows = this.windowsDialogFor(allowed);
+      if (windows) {
+        const tried = await this.printWithWindows(request, windows);
+        if (tried.outcome) return tried.outcome;
+        made = tried.source;
+      }
+      made ??= await this.sourceOf(request);
+      if (!made) return 'failed';
+      if (allowed.print) listed = await listPrinters(made.contents);
+    } finally {
+      // From here on nothing waits until the preview is in `previews`.
+      this.opening.delete(parent);
     }
-    const source = made ?? (await this.sourceOf(request));
-    if (!source) return 'failed';
-
-    const { printers, options } = allowed.print ? await listPrinters(source.contents) : { printers: [], options: new Map() };
+    const source = made;
+    const { printers, options } = listed;
     const memory = this.state.data.print;
     const destination = initialDestination(printers, memory, { print: allowed.print && printers.length > 0, pdf: allowed.pdf });
     if (!destination) {
@@ -698,8 +705,10 @@ export class PrintPreviews {
       this.hide(preview);
       try {
         await writeFile(answer.filePath, result.data);
-      } catch {
+      } catch (error) {
+        console.error('A PDF could not be saved:', error);
         this.close(preview, 'failed');
+        tellPdfNotSaved(preview.parent, answer.filePath);
         return true;
       }
       this.close(preview, 'saved');

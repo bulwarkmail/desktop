@@ -87,3 +87,38 @@ test('a host the policy blocks is not asked about', async () => {
   expect(asked).toEqual([]);
   expect(data.corsOrigins).toEqual([MAIL]);
 });
+
+test('signing out takes the other hosts that server named, but for one another server uses', async () => {
+  const { data, cors, asked, servers, signIn } = world();
+  const urls = { downloadUrl: `${FILES}/{blobId}` };
+  await signIn(MAIL, urls);
+  await signIn(OTHER_MAIL, urls);
+  expect(asked).toHaveLength(1);
+  expect([...cors].sort()).toEqual([MAIL, OTHER_MAIL, FILES].sort());
+
+  servers.forget(MAIL, 'signed-out');
+  expect(data.corsOrigins.sort()).toEqual([OTHER_MAIL, FILES].sort());
+  expect([...cors].sort()).toEqual([OTHER_MAIL, FILES].sort());
+
+  servers.forget(OTHER_MAIL, 'signed-out');
+  expect(data.corsOrigins).toEqual([]);
+  expect([...cors]).toEqual([]);
+  expect(JSON.stringify(data)).not.toContain('203.0.113');
+});
+
+test('a host an account signed in to stays when another server that names it is signed out', async () => {
+  const { data, servers, signIn } = world();
+  await signIn(MAIL, { uploadUrl: `${FILES}/upload` });
+  await signIn(FILES);
+  servers.forget(MAIL, 'signed-out');
+  expect(data.corsOrigins).toEqual([FILES]);
+});
+
+test('a host stored by an older version stays until its own account signs out', async () => {
+  const { data, servers, signIn } = world({ data: { corsOrigins: [MAIL, FILES] } });
+  await signIn(MAIL, { downloadUrl: `${FILES}/{blobId}` });
+  servers.forget(MAIL, 'signed-out');
+  expect(data.corsOrigins).toEqual([FILES]);
+  servers.forget(FILES, 'signed-out');
+  expect(data.corsOrigins).toEqual([]);
+});

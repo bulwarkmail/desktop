@@ -6,7 +6,8 @@
  *
  * What `prepare` adds lasts until the app quits. It's stored for good only when a
  * session came back from that server (`noteSession`), so a mistyped address or a
- * failed sign-in leaves nothing behind, and sign-out takes it out again.
+ * failed sign-in leaves nothing behind, and sign-out takes it out again, with the other
+ * origins only that server's session named.
  */
 
 import { BrowserWindow, type MessageBoxOptions } from 'electron';
@@ -144,16 +145,18 @@ export class ServerRegistry {
       }
       state.touch();
     }
-    if (this.pendingCors.delete(origin)) {
-      if (!state.data.corsOrigins.includes(origin)) state.data.corsOrigins.push(origin);
-      state.touch();
-    }
+    if (this.pendingCors.delete(origin)) this.keep(origin, origin);
+    else if (state.data.corsOrigins.includes(origin)) this.noteUse(origin, origin);
 
     for (const url of Object.values(urls ?? {})) {
       // A template like {accountId} parses fine as a URL's path.
       const other = serverOrigin(url);
       if (!other?.startsWith('https:') || other === origin) continue;
-      if (state.data.corsOrigins.includes(other) || this.declined.has(other) || this.asking.has(other)) continue;
+      if (state.data.corsOrigins.includes(other)) {
+        this.noteUse(other, origin);
+        continue;
+      }
+      if (this.declined.has(other) || this.asking.has(other)) continue;
       // A yes would change nothing: the policy keeps every request from it.
       if (this.options.isAllowedByPolicy && !this.options.isAllowedByPolicy(other)) continue;
       this.asking.add(other);
@@ -172,8 +175,9 @@ export class ServerRegistry {
           this.declined.add(other);
           continue;
         }
-        state.data.corsOrigins.push(other);
-        state.touch();
+        // Signed out while the question was up.
+        if (!this.isKnown(origin)) continue;
+        this.keep(other, origin);
         cors.add(other);
       } finally {
         this.asking.delete(other);
@@ -181,11 +185,50 @@ export class ServerRegistry {
     }
   }
 
+  /** An origin that gets CORS headers from now on, because `server`'s session needs it. */
+  private keep(origin: string, server: string): void {
+    const { state } = this.options;
+    if (!state.data.corsOrigins.includes(origin)) {
+      state.data.corsOrigins.push(origin);
+      state.data.originUsers = { ...state.data.originUsers, [origin]: [] };
+    }
+    this.noteUse(origin, server);
+    state.touch();
+  }
+
+  private noteUse(origin: string, server: string): void {
+    const { state } = this.options;
+    // Stored before this was kept: an account may use it itself, so it stays until that signs out.
+    const users = state.data.originUsers?.[origin] ?? [origin];
+    if (state.data.originUsers?.[origin] && users.includes(server)) return;
+    state.data.originUsers = { ...state.data.originUsers, [origin]: [...new Set([...users, server])] };
+    state.touch();
+  }
+
+  /** `server` is signed out: the origins no other server needs go. */
+  private release(server: string): void {
+    const { state, cors } = this.options;
+    const kept: string[] = [];
+    const users: Record<string, string[]> = {};
+    for (const origin of state.data.corsOrigins) {
+      const left = (state.data.originUsers?.[origin] ?? [origin]).filter((user) => user !== server);
+      if (left.length === 0) {
+        cors.remove(origin);
+        continue;
+      }
+      kept.push(origin);
+      if (state.data.originUsers?.[origin]) users[origin] = left;
+    }
+    state.data.corsOrigins = kept;
+    state.data.originUsers = users;
+  }
+
   /**
    * `failed`: a sign-in that didn't work. What it added in this run goes, except the
    * user's yes to the prompt, so retrying a password doesn't ask again. What another
    * account stored stays.
-   * `signed-out`: the last account on this server went. All of it goes.
+   * `signed-out`: the last account on this server went. All of it goes, but for an origin
+   * another server's session needs too.
    */
   forget(serverUrl: unknown, reason: unknown): void {
     const origin = serverOrigin(serverUrl);
@@ -196,12 +239,11 @@ export class ServerRegistry {
       return;
     }
     if (reason !== 'signed-out') return;
-    this.pendingCors.delete(origin);
+    if (this.pendingCors.delete(origin)) cors.remove(origin);
     this.pendingApproved.delete(origin);
-    state.data.corsOrigins = state.data.corsOrigins.filter((item) => item !== origin);
+    this.release(origin);
     state.data.approvedServers = state.data.approvedServers.filter((server) => server.origin !== origin);
     state.touch();
-    cors.remove(origin);
     sendTrusted(this.trustedOrigins());
   }
 }

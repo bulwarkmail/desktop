@@ -63,6 +63,15 @@ test('the jobs that build the installers install from the lockfile, with no cach
   }
 });
 
+test('the arm64 Linux build takes fpm and all it needs from the lock file', () => {
+  const tools = step('Install build tools');
+  expect(tools).toMatch(/BUNDLE_FROZEN=true BUNDLE_GEMFILE="\$PWD\/build\/linux-fpm\/Gemfile" bundle install/);
+  expect(workflow).not.toContain('gem install');
+  const lock = readFileSync(path.join(ROOT, 'build', 'linux-fpm', 'Gemfile.lock'), 'utf8').replace(/\r\n/g, '\n');
+  expect(lock).toMatch(/^ {2}fpm \(= 1\.16\.0\)$/m);
+  expect(lock).toMatch(/^ {2}fpm \(1\.16\.0\) sha256=[0-9a-f]{64}$/m);
+});
+
 // The update manifests' signatures (src/main/update-keys.ts): signed by a job that holds the key
 // and no write token, and the release waits for it and publishes the .sig files.
 test('a job of its own signs the update manifests, and the release waits for it', () => {
@@ -423,6 +432,12 @@ test('only a push to main reaches the beta environment; a hand-pushed beta tag i
   const versions = step('Read versions');
   const tagBranch = versions.slice(versions.indexOf('if [ "$REF_TYPE" = "tag" ]; then'), versions.indexOf('          else\n'));
   expect(tagBranch).toMatch(/case "\$version" in\n\s+\*-\*\)\n\s+echo "::error title=Beta tag pushed by hand::[^\n]*"\n\s+exit 1/);
+});
+
+// GitHub keeps one waiting job per group and cancels it for a newer one: a stable release shares
+// its group with no beta.
+test('a stable release waits for no beta to publish, and no beta takes its place', () => {
+  expect(job('release')).toContain("    concurrency:\n      group: publish-${{ github.ref_type == 'tag' && github.ref || 'beta' }}-${{ github.repository }}\n      cancel-in-progress: false\n");
 });
 
 // Everything the signing step runs is code-owned, not a list that can miss a file (review 6, M1).

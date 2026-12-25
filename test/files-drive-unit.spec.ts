@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -26,6 +26,8 @@ import {
   driveProvider,
   DRIVE_PROVIDER,
 } from '../src/main/files/drive-places';
+import { rescueUnsynced } from '../src/main/files/drive-rescue';
+import { findKeptAbsent, KeptRetry } from '../src/main/files/kept-files';
 import type { NativeFetchEvent, NativeFilesModule, NativeSyncRoot } from '../src/main/native-loader';
 import { removeFilesDrive } from '../src/main/uninstall-cleanup';
 import { fakeRegistry } from './fake-registry';
@@ -1253,5 +1255,125 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
     } finally {
       remove();
     }
+  });
+});
+
+test.describe("copying out what isn't uploaded before a drive's folder goes", () => {
+  const synced = { placeholder: true, inSync: true, hydrated: true, pin: 'unspecified' as const, directory: false };
+  const folders: string[] = [];
+  const temp = (name: string) => {
+    const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), `bw-rescue-${name}-`)));
+    folders.push(dir);
+    return dir;
+  };
+  test.afterAll(() => {
+    for (const dir of folders) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const plain = { ...synced, placeholder: false, inSync: false };
+  const copied = (documents: string) => Object.fromEntries(readdirSync(documents, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => [entry.name, readFileSync(path.join(entry.parentPath, entry.name), 'utf8')]));
+
+  test('what is saved in the drive while the files are copied is copied too', async () => {
+    const drive = temp('drive');
+    const documents = temp('documents');
+    writeFileSync(path.join(drive, 'big.bin'), Buffer.alloc(8 * 1024 * 1024));
+    writeFileSync(path.join(drive, 'notes.txt'), 'first');
+    const running = rescueUnsynced(drive, () => plain, documents);
+    // The list is made by now, and the first file is on its way.
+    writeFileSync(path.join(drive, 'new.txt'), 'made meanwhile');
+    writeFileSync(path.join(drive, 'notes.txt'), 'saved again');
+    expect(await running).toMatchObject({ count: 3, failed: 0 });
+    expect(copied(documents)).toMatchObject({ 'new.txt': 'made meanwhile', 'notes.txt': 'saved again' });
+  });
+
+  test('a file saved again after it was copied is copied under a second name', async () => {
+    const drive = temp('drive');
+    const documents = temp('documents');
+    writeFileSync(path.join(drive, 'notes.txt'), 'first');
+    let looks = 0;
+    const info = () => {
+      looks += 1;
+      // The second look at the folder comes after the first round.
+      if (looks === 2) writeFileSync(path.join(drive, 'notes.txt'), 'saved again');
+      return plain;
+    };
+    expect(await rescueUnsynced(drive, info, documents)).toMatchObject({ count: 2, failed: 0 });
+    expect(copied(documents)).toEqual({ 'notes.txt': 'first', 'notes (2).txt': 'saved again' });
+  });
+
+  test('a file saved again at every look counts as failed', async () => {
+    const drive = temp('drive');
+    const info = () => {
+      appendFileSync(path.join(drive, 'log.txt'), 'x');
+      return plain;
+    };
+    writeFileSync(path.join(drive, 'log.txt'), 'x');
+    expect(await rescueUnsynced(drive, info, temp('documents'))).toMatchObject({ failed: 1 });
+  });
+
+  test("a folder that can't be read counts as failed, so the drive's folder stays", async () => {
+    test.skip(process.platform === 'win32' || process.getuid?.() === 0, 'needs a folder without the right to read it');
+    const drive = temp('drive');
+    mkdirSync(path.join(drive, 'closed'));
+    writeFileSync(path.join(drive, 'closed', 'draft.txt'), 'not uploaded');
+    chmodSync(path.join(drive, 'closed'), 0o000);
+    try {
+      expect(await rescueUnsynced(drive, () => synced, temp('documents'))).toMatchObject({ count: 0, failed: 1 });
+    } finally {
+      chmodSync(path.join(drive, 'closed'), 0o700);
+    }
+  });
+});
+
+test.describe('files kept on this device', () => {
+  test("those whose content isn't here are found, by their own pin or their folder's", async () => {
+    const drive = mkdtempSync(path.join(tmpdir(), 'bw-kept-'));
+    try {
+      const files = ['Kept/a.txt', 'Kept/sub/b.txt', 'Kept/here.txt', 'Kept/freed.txt', 'Other/c.txt', 'Other/d.txt', 'Kept/local.txt'];
+      for (const file of files) {
+        mkdirSync(path.dirname(path.join(drive, file)), { recursive: true });
+        writeFileSync(path.join(drive, file), '');
+      }
+      const online = { placeholder: true, inSync: true, hydrated: false, pin: 'unspecified' as const, directory: false };
+      const states: Record<string, object> = { Kept: { pin: 'pinned' }, 'freed.txt': { pin: 'unpinned' }, 'here.txt': { hydrated: true }, 'd.txt': { pin: 'pinned' }, 'local.txt': { placeholder: false } };
+      const found: string[] = [];
+      await findKeptAbsent(
+        drive,
+        (absolute) => ({ ...online, directory: path.extname(absolute) !== '.txt', ...states[path.basename(absolute)] }),
+        (absolute) => found.push(path.relative(drive, absolute).split(path.sep).join('/')),
+      );
+      expect(found.sort()).toEqual(['Kept/a.txt', 'Kept/sub/b.txt', 'Other/d.txt']);
+    } finally {
+      rmSync(drive, { recursive: true, force: true });
+    }
+  });
+
+  test('a fetch that failed is tried again, less often while nothing works, and at once when asked', () => {
+    const waits: { run: () => void; ms: number }[] = [];
+    const rounds: string[][] = [];
+    const retry = new KeptRetry((paths) => {
+      rounds.push(paths);
+      // Still offline.
+      for (const file of paths) retry.add(file);
+    }, {
+      set: (run, ms) => {
+        waits.push({ run, ms });
+        return waits.length as unknown as ReturnType<typeof setTimeout>;
+      },
+      clear: () => {},
+    });
+    expect(retry.add('a')).toBe(true);
+    expect(retry.add('b')).toBe(false);
+    for (let round = 0; round < 8; round++) waits[round].run();
+    expect(rounds.every((paths) => paths.join() === 'a,b')).toBe(true);
+    expect(waits.map((wait) => wait.ms / 1000)).toEqual([30, 60, 120, 240, 480, 960, 1800, 1800, 1800]);
+    retry.now();
+    expect(rounds).toHaveLength(9);
+    expect(waits.at(-1)!.ms).toBe(30_000);
+    retry.stop();
+    retry.now();
+    expect(rounds).toHaveLength(9);
   });
 });

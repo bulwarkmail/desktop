@@ -186,7 +186,7 @@ export class MenuController {
         this.windowSignature = signature;
         this.scheduleRebuild();
       } else {
-        this.applyState();
+        this.showState();
       }
     });
     this.rebuild();
@@ -194,6 +194,19 @@ export class MenuController {
 
   /** The window lines the menu was last built with. */
   private windowSignature = '';
+  /** The focused window's `menuShapeOf` the menu was last built with. */
+  private builtShape = '';
+
+  private shapeNow(): string {
+    const window = this.target('message.reply');
+    return menuShapeOf(window ? this.stateByWindow.get(window) : undefined);
+  }
+
+  /** The focused window or what its page reports changed: which menus and lines there are only changes in a new menu. */
+  private showState(): void {
+    if (this.shapeNow() !== this.builtShape) this.scheduleRebuild();
+    else this.applyState();
+  }
 
   extend(section: MenuSection, extension: Extension): void {
     this.extensions.set(section, [...(this.extensions.get(section) ?? []), extension]);
@@ -241,7 +254,7 @@ export class MenuController {
           continue;
         }
         const command = commandOf(id);
-        if (!/^(file|edit|view|message|compose|go|help)\./.test(command) || !this.knownCommands.has(command)) continue;
+        if (!/^(file|edit|view|message|compose|go|tabs|help)\./.test(command) || !this.knownCommands.has(command)) continue;
         const state = this.stateOf(command);
         item.enabled = state.enabled;
         if (item.type === 'checkbox' && state.checked !== undefined) item.checked = state.checked;
@@ -727,6 +740,7 @@ export class MenuController {
   }
 
   rebuild(): void {
+    this.builtShape = this.shapeNow();
     const template = this.buildTemplate();
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
     this.refreshNames(template);
@@ -735,11 +749,8 @@ export class MenuController {
   // ─── The state a page reports ───────────────────────────────
 
   setCommandState(window: BrowserWindow, state: MenuState): void {
-    const before = menuShapeOf(this.stateByWindow.get(this.target('message.reply') ?? window));
     this.stateByWindow.set(window, state);
-    // Accelerators, and which menus and lines there are, only change in a new menu.
-    if (menuShapeOf(this.stateByWindow.get(this.target('message.reply') ?? window)) !== before) this.scheduleRebuild();
-    else this.applyState();
+    this.showState();
   }
 
   /** A bare preview reports nothing, so what the organisation allows comes from the main window. */
