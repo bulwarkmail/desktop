@@ -50,6 +50,7 @@ import { deniedEnvironment, deniedSwitches, withoutDeniedSwitches } from './swit
 import { pluginFeatures, profilePaths, seedProfile, serverEnv } from './profile';
 import { randomSecret, SecretStore, SecretStoreError } from './secrets';
 import { startServerProcess, ServerStartError, type ServerProcess } from './server-process';
+import { RestartLimit } from './server-start-watch';
 import { ServerRegistry } from './servers';
 import { StateFile } from './state';
 import { strings, uiLanguageNow, unsentDetail } from './strings';
@@ -121,6 +122,7 @@ const INSTANCE_CHECK_PARTITION = 'bulwark-instance-check';
 
 const DEV = __BULWARK_TEST_BUILD__ && !app.isPackaged;
 const MAX_SERVER_RESTARTS = 3;
+const SERVER_RESTART_WINDOW_MS = 10 * 60 * 1000;
 const devTools = __BULWARK_TEST_BUILD__ && DEV && process.argv.includes('--dev');
 
 function argValue(name: string): string | undefined {
@@ -606,12 +608,17 @@ async function bootStandaloneServer(theme: ThemeController): Promise<void> {
   privacy.useServerSink((error) => server.sendMainError(error));
 
   // A crash shouldn't end the app: same port, same secret, so open windows carry on.
-  let restarts = 0;
+  const restarts = new RestartLimit(MAX_SERVER_RESTARTS, SERVER_RESTART_WINDOW_MS);
   const watch = () => {
     const current = server;
     current.process.once('exit', () => {
-      if (current.stopped() || restarts >= MAX_SERVER_RESTARTS) return;
-      restarts += 1;
+      if (current.stopped()) return;
+      if (!restarts.allow(Date.now())) {
+        console.error('The server keeps going away and is not started again');
+        const text = strings();
+        void showErrorPage(text.errorServerTitle, text.errorServerBody);
+        return;
+      }
       server = spawnServer(true);
       watch();
       server.ready.catch((error) => console.error(error));

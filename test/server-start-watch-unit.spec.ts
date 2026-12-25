@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { expect, test } from '@playwright/test';
 import type { InitMessage } from '../src/server/protocol';
-import { watchStart, type StartingChild } from '../src/main/server-start-watch';
+import { RestartLimit, watchStart, type StartingChild } from '../src/main/server-start-watch';
 
 /** A utility process that spawns at once and says what the test tells it to. */
 class FakeChild extends EventEmitter implements StartingChild {
@@ -10,6 +10,13 @@ class FakeChild extends EventEmitter implements StartingChild {
     this.posted.push(message);
   }
 }
+
+test('a server that goes away now and then keeps being started, one that goes away at once is not', () => {
+  const rare = new RestartLimit(3, 1000);
+  expect([0, 1000, 2000, 3000, 4000, 5000].map((at) => rare.allow(at))).toEqual([true, true, true, true, true, true]);
+  const often = new RestartLimit(3, 1000);
+  expect([0, 10, 20, 30].map((at) => often.allow(at))).toEqual([true, true, true, false]);
+});
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const INIT = { type: 'init', parentPid: 1 } as unknown as InitMessage;
