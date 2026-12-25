@@ -29,7 +29,7 @@ import {
   OPEN_EXTENSIONS,
   rememberedFolder,
   SaveProgress,
-  withMessageExtension,
+  saveTarget,
 } from '../save-open-rules';
 import { strings } from '../strings';
 import { takeUserGesture, watchUserGestures } from '../user-gesture';
@@ -40,7 +40,7 @@ import { writeMarkedFile } from './os-files';
 interface SaveSession {
   contents: WebContents;
   names: string[];
-  /** One message: the path the user chose. Several: the folder. */
+  /** One message: the path the user chose. Several, or a path without .eml: the folder. */
   file?: string;
   folder?: string;
   progress: SaveProgress;
@@ -114,17 +114,23 @@ export function setupSaveOpen(hub: OsHub, launch: LaunchHandle): SaveOpenHandle 
     if (!gesture || clicked !== true) return { refused: 'gesture' };
     const text = strings();
     const start = rememberedFolder(ctx.state.data.saveAsFolder) ?? defaultFolder();
+    let { names } = request;
     let file: string | undefined;
     let folder: string | undefined;
-    if (request.names.length === 1) {
+    if (names.length === 1) {
       const answer = await dialog.showSaveDialog(window, {
-        defaultPath: path.join(start, request.names[0]),
+        defaultPath: path.join(start, names[0]),
         filters: [{ name: text.menuSaveAsFilter, extensions: ['eml'] }],
         properties: ['showOverwriteConfirmation', 'createDirectory'],
       });
       if (answer.canceled || !answer.filePath) return { cancelled: true };
-      file = withMessageExtension(answer.filePath);
-      remember('saveAsFolder', path.dirname(file));
+      const target = saveTarget(answer.filePath);
+      if ('file' in target) file = target.file;
+      else {
+        folder = target.folder;
+        names = [target.name];
+      }
+      remember('saveAsFolder', path.dirname(answer.filePath));
     } else {
       const answer = await dialog.showOpenDialog(window, {
         title: text.menuSaveAsFolderTitle,
@@ -139,7 +145,7 @@ export function setupSaveOpen(hub: OsHub, launch: LaunchHandle): SaveOpenHandle 
     // One that ran out waits for its page to ask how it went. A page that's gone won't.
     for (const [old, { contents, progress }] of sessions) if (progress.expired && (contents.isDestroyed() || contents === event.sender)) sessions.delete(old);
     const id = randomUUID();
-    sessions.set(id, { contents: event.sender, names: request.names, file, folder, progress: new SaveProgress(request.names.length) });
+    sessions.set(id, { contents: event.sender, names, file, folder, progress: new SaveProgress(names.length) });
     return { id };
   });
 

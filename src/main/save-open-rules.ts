@@ -70,6 +70,16 @@ export function withMessageExtension(file: string): string {
   return path.extname(file).toLowerCase() === '.eml' ? file : `${file}.eml`;
 }
 
+/**
+ * Where a message saved under the path from the dialog goes. The dialog asked about replacing
+ * that path and no other, so one that got its .eml here is a name in the folder like any other,
+ * which never replaces a file.
+ */
+export function saveTarget(chosen: string): { file: string } | { folder: string; name: string } {
+  const file = withMessageExtension(chosen);
+  return file === chosen ? { file } : { folder: path.dirname(file), name: path.basename(file) };
+}
+
 /** "Subject.eml", then "Subject (2).eml", "Subject (3).eml": the `attempt`th name to try. */
 export function numberedName(name: string, attempt: number): string {
   if (attempt <= 1) return name;

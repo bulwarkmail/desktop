@@ -1,6 +1,7 @@
 // File > Save as… and Open…: the rules, with no Electron.
+import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { cleanSaveRequest, MAX_SAVE_FILES, messageFileName, numberedName, OPEN_EXTENSIONS, rememberedFolder, SaveProgress, withMessageExtension } from '../src/main/save-open-rules';
+import { cleanSaveRequest, MAX_SAVE_FILES, messageFileName, numberedName, OPEN_EXTENSIONS, rememberedFolder, SaveProgress, saveTarget, withMessageExtension } from '../src/main/save-open-rules';
 import { fileReason } from '../src/main/features/os-rules';
 
 test('a saved message is always an .eml, whatever its subject says', () => {
@@ -19,6 +20,12 @@ test('a name typed in the Save dialog keeps .eml', () => {
   expect(withMessageExtension('C:\\Mail\\Report.EML')).toBe('C:\\Mail\\Report.EML');
   expect(withMessageExtension('C:\\Mail\\Report')).toBe('C:\\Mail\\Report.eml');
   expect(withMessageExtension('C:\\Mail\\Report.hta')).toBe('C:\\Mail\\Report.hta.eml');
+});
+
+test('only the name the dialog asked about may replace a file', () => {
+  const folder = path.join('home', 'a');
+  expect(saveTarget(path.join(folder, 'Report.eml'))).toEqual({ file: path.join(folder, 'Report.eml') });
+  expect(saveTarget(path.join(folder, 'Report'))).toEqual({ folder, name: 'Report.eml' });
 });
 
 test('a save goes on for as long as files come, and what never came counts as failed', async () => {
