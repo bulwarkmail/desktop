@@ -94,11 +94,13 @@ On signed macOS the update counts as ready only once Squirrel.Mac has it staged.
 
 ### Signing
 
-- **Windows.** CI signs every build, betas included, through Azure Artifact Signing when the repository has the `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` secrets. The publisher is **Rath & Blume GbR**. The installers, the MSI and the files in them are signed, and the job fails if an `.exe` or `.msi` lacks a valid signature by that name. Without the secrets, and in a local build, nothing is signed.
+- **Where it happens.** Pushes to `main` and release tags are signed, betas included. The `windows` and `macos` jobs pack the app without a signature and hold no secret. `windows-sign` and `macos-sign` check that they got exactly that app, sign it and make the installers, the blockmaps and the manifests from it with `scripts/sign-app.mjs`. They install from the lockfile without install scripts and never start the app. A manual run on `main` or a release tag signs too and publishes nothing. On another branch, or with another `webmail_ref`, it makes unsigned installers.
+- **The `signing` environment** holds the keys: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `MAC_CERTIFICATE`, `MAC_CERTIFICATE_PASSWORD`, `APPLE_API_KEY_BASE64`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. It deploys from the branch `main` and tags `v*` only, with no reviewers. Keep them there only, not as repository secrets. When one is missing, the signing job fails and nothing is published, since installs refuse an unsigned update.
+- **Windows.** Signed through Azure Artifact Signing. The publisher is **Rath & Blume GbR**. The installers, the MSI, the app and the uninstaller are signed, and the job fails if an installer or the app in it lacks a valid signature by that name. A local build is unsigned.
 - **The updater checks the publisher.** A signed build's `app-update.yml` names the publisher, and electron-updater then refuses an installer that isn't signed by it. The first signed version installs fine over an unsigned one. Never change the publisher name without listing the old one too, or every signed install stops updating. Betas are signed for the same reason: a signed stable copy that moves to beta would refuse an unsigned beta.
 - **Unsigned copies.** An unsigned Windows build skips that check and relies on the sha512 in `latest.yml`, which comes from the same release as the installer. So for those, **anyone who can publish a release on `bulwarkmail/desktop` can run code on every install that updates itself**. That's why a stable release waits for a reviewer.
 - **SmartScreen.** A browser marks a downloaded file with its origin. Windows shows "Windows protected your PC" for an unsigned installer, and a signed one can still get it until the publisher has built up reputation. The user picks "More info", then "Run anyway". Updates aren't affected: the file the updater downloads has no such mark (checked by the test), and it needs no elevation.
-- **macOS.** CI signs every build, betas included, with the Developer ID and notarizes it, when the `MAC_*` and `APPLE_*` secrets are there. The job fails if the app lacks a Developer ID signature, a stapled ticket or Gatekeeper's approval. Without the secrets, and in a local build, the app gets an ad-hoc signature, Gatekeeper warns (System Settings > Privacy & Security > Open Anyway the first time), and it can't update itself. An ad-hoc copy can't update itself to a signed one either: install the first signed build by hand.
+- **macOS.** Signed with the Developer ID and notarized. The job fails if the app lacks a Developer ID signature, a stapled ticket or Gatekeeper's approval. An unsigned manual run gives the app an ad-hoc signature, Gatekeeper warns (System Settings > Privacy & Security > Open Anyway the first time), and it can't update itself. An ad-hoc copy can't update itself to a signed one either: install the first signed build by hand.
 - **Linux.** AppImage, deb and rpm have no such check. The AppImage updater has no signature check at all.
 
 ### Update signatures
@@ -161,7 +163,7 @@ What this costs a maintainer who works alone and pushes to `main` directly today
 
 **In the release workflow**, in this order:
 
-1. The build jobs upload the installers and, separately, their manifests.
+1. `windows-sign`, `macos-sign` and the Linux jobs upload the installers and, separately, their manifests.
 2. `sign-manifests` fetches the tags and counts the keys pinned in the field and in this commit. It takes each build job's manifests from that job's own artifact, refusing any name the job may not supply (the table in `scripts/update-manifests.ts`) and any name that comes twice. It signs them (or, offline, doesn't), then records the SHA-256 of every manifest and every `.sig`. It holds the key and no write token.
 3. `release`, which holds the write token and runs no checked-out code, puts the artifacts together without letting any file replace another, and stops on a name that isn't plain, that differs from another only in case, or that looks like a manifest or signature without being named exactly like one. In plain shell it checks that the manifests and `.sig` files it is about to publish are exactly the ones recorded, byte for byte, and, with a key pinned and signing in CI, that each manifest has its `.sig`. Then it creates a draft, uploads everything, and publishes, or, offline, leaves the draft.
 4. `verify-signatures`, read-only, downloads the published manifests and runs `verify --tag`. With a key pinned, a manifest without a valid signature fails the run, and so does a release without every platform's `latest*.yml` (betas have them too). It runs only after the release job published (offline leaves a draft, which its token can't see).
@@ -289,7 +291,7 @@ In this order:
 5. Set `version` in `package.json`, and push the tag `v<version>` on that commit.
 6. A reviewer approves the publish job in the run. The release then goes out with its checksums and attestations, from a draft, in one step.
 
-The macOS secrets (`MAC_CERTIFICATE`, `MAC_CERTIFICATE_PASSWORD`, `APPLE_API_KEY_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`) are set, so every macOS build, betas included, is signed with the Developer ID and notarized. Without them the app goes out with an ad-hoc signature.
+The macOS secrets (`MAC_CERTIFICATE`, `MAC_CERTIFICATE_PASSWORD`, `APPLE_API_KEY_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`) are in the `signing` environment, so every published macOS build, betas included, is signed with the Developer ID and notarized. See "Signing" above.
 
 ## For administrators
 

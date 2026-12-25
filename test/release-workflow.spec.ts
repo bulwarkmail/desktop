@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -39,7 +39,8 @@ test('only a push publishes: a manual run on a tag only builds', () => {
 // An update on Windows downloads only the blocks that changed: electron-updater needs the new
 // installer's blockmap and the old one's, both on the release.
 test('Windows publishes a blockmap next to each installer, and the build makes them', () => {
-  const upload = workflow.slice(workflow.indexOf('name: release-windows'));
+  const signed = job('windows-sign');
+  const upload = signed.slice(signed.indexOf('name: release-windows'));
   const paths = upload.slice(0, upload.indexOf('if-no-files-found'));
   expect(paths).toContain('release/*.exe.blockmap');
   // The publish step uploads all of it, and the provenance covers the blockmaps too.
@@ -57,9 +58,48 @@ function job(name: string): string {
 }
 
 test('the jobs that build the installers install from the lockfile, with no cache in between', () => {
-  for (const name of ['windows', 'macos', 'linux']) {
+  for (const name of ['windows', 'macos', 'linux', 'windows-sign', 'macos-sign']) {
     expect(job(name), name).toContain('run: npm ci');
     expect(job(name), name).not.toMatch(/^\s+cache:|actions\/cache/m);
+  }
+});
+
+// The keys that sign the Windows and macOS builds are secrets of the `signing` environment. Two
+// jobs run in it. They get the app packed, and build nothing themselves.
+const SIGNING_SECRETS = {
+  'windows-sign': ['AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET'],
+  'macos-sign': ['MAC_CERTIFICATE', 'MAC_CERTIFICATE_PASSWORD', 'APPLE_API_KEY_BASE64', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER'],
+};
+
+test('the signing secrets are read in one step of the two signing jobs, and nowhere else', () => {
+  for (const [name, secrets] of Object.entries(SIGNING_SECRETS)) {
+    const text = job(name);
+    const signing = step(name === 'windows-sign' ? 'Sign and build the Windows installers' : 'Sign and build the Mac installers');
+    for (const secret of secrets) {
+      expect(workflow.split(`secrets.${secret} `).length, secret).toBe(2);
+      expect(signing, secret).toContain(`${secret}: \${{ secrets.${secret} }}`);
+    }
+    expect(text).toContain('\n    environment: signing\n');
+    expect(text).toContain("\n    if: needs.prepare.outputs.sign == 'true'\n");
+    expect(text).toMatch(/permissions:\n\s+contents: read\n/);
+    expect(text).toContain('run: npm ci --ignore-scripts\n');
+    expect(text).not.toMatch(/fetch-webmail|rustup|playwright|build-native|npm run/);
+  }
+  expect(workflow.split('environment: signing\n').length).toBe(3);
+  for (const name of ['windows', 'macos', 'linux']) expect(job(name), name).not.toMatch(/secrets\.[A-Z]|environment:/);
+});
+
+test('what is published comes from the signing jobs, and an older run never ends a newer build', () => {
+  for (const name of ['sign-manifests', 'release']) expect(job(name), name).toMatch(/needs: \[prepare, windows-sign, macos-sign, linux[^\]]*\]/);
+  for (const [name, system] of [['windows-sign', 'windows'], ['macos-sign', 'macos']]) {
+    const text = job(name);
+    expect(text).toContain(`needs: [prepare, ${system}]`);
+    expect(text).toContain(`APP_SHA256: \${{ needs.${system}.outputs.app_sha256 }}`);
+    expect(text).toContain(`name: release-${system}\n`);
+    expect(text).toContain(`name: manifests-${system}\n`);
+    expect(text).toContain(`group: sign-${system}-\${{ github.ref }}\n      cancel-in-progress: \${{ github.ref_type != 'tag' }}`);
+    // The build job uploads installers only when nothing is signed.
+    expect(job(system)).toMatch(new RegExp(`if: needs\\.prepare\\.outputs\\.sign != 'true'\\n[^\\n]*\\n        with:\\n          name: release-${system}\\n`));
   }
 });
 
@@ -325,6 +365,76 @@ test.describe('the steps that guard publishing, run with bash (review 3, L2)', (
     }
   });
 
+  test('main and release tags are signed, with the webmail they are released with; other runs are not', () => {
+    const bin = path.join(work, 'bin');
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, 'node'), '#!/bin/sh\ncase "$*" in *webmailTag*) echo 1.2.3 ;; *version*) echo 1.2.0 ;; *) echo abc ;; esac\n', { mode: 0o755 });
+    const output = path.join(work, 'output');
+    const run = (event: string, type: string, name: string, input = '') => {
+      writeFileSync(output, '');
+      const result = runStep('Read versions', work, work, { EVENT_NAME: event, REF_TYPE: type, REF_NAME: name, RUN_NUMBER: '7', INPUT_WEBMAIL_REF: input, GITHUB_OUTPUT: output, PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+      expect(result.status, result.out).toBe(0);
+      const written = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split('=')));
+      return `sign=${written.sign} publish=${written.publish}`;
+    };
+    expect(run('push', 'branch', 'main')).toBe('sign=true publish=true');
+    expect(run('push', 'tag', 'v1.2.0')).toBe('sign=true publish=true');
+    expect(run('workflow_dispatch', 'branch', 'main', 'main')).toBe('sign=true publish=false');
+    expect(run('workflow_dispatch', 'tag', 'v1.2.0', 'main')).toBe('sign=true publish=false');
+    expect(run('workflow_dispatch', 'branch', 'main', 'some-branch')).toBe('sign=false publish=false');
+    expect(run('workflow_dispatch', 'branch', 'some-branch', 'main')).toBe('sign=false publish=false');
+  });
+
+  test('the signing job takes the app the build job made, and nothing else', () => {
+    const unpack = (folders: string[], change = false, add?: (app: string) => void) => {
+      for (const name of ['unsigned', 'release', 'in']) rmSync(path.join(work, name), { recursive: true, force: true });
+      mkdirSync(path.join(work, 'unsigned'));
+      for (const folder of folders) {
+        mkdirSync(path.join(work, 'in', folder), { recursive: true });
+        writeFileSync(path.join(work, 'in', folder, 'Bulwark.exe'), 'x');
+      }
+      add?.(path.join(work, 'in', folders[0]!));
+      const packed = spawnSync(bash()!, ['-c', `tar -C in -cf unsigned/app.tar ${folders.join(' ')}`], { cwd: work, encoding: 'utf8' });
+      expect(packed.status, packed.stderr).toBe(0);
+      const tar = path.join(work, 'unsigned', 'app.tar');
+      const hash = createHash('sha256').update(readFileSync(tar)).digest('hex');
+      if (change) writeFileSync(tar, 'y', { flag: 'a' });
+      return runStep('Unpack the Windows app', work, work, { APP_SHA256: hash });
+    };
+    const good = unpack(['win-unpacked', 'win-arm64-unpacked']);
+    expect(good.status, good.out).toBe(0);
+    expect(existsSync(path.join(work, 'release', 'win-arm64-unpacked', 'Bulwark.exe'))).toBe(true);
+    expect(unpack(['win-unpacked', 'win-arm64-unpacked'], true).status).not.toBe(0);
+    expect(existsSync(path.join(work, 'release'))).toBe(false);
+    const more = unpack(['win-unpacked', 'scripts']);
+    expect(more.status).not.toBe(0);
+    expect(more.out).toContain('app.tar holds more than');
+    expect(existsSync(path.join(work, 'release'))).toBe(false);
+    // Git Bash takes a .lnk file for a link, and unpacks what comes after it through that.
+    const links: ((app: string) => void)[] = [
+      (app) => writeFileSync(path.join(app, 'x.lnk'), 'x'),
+      (app) => writeFileSync(path.join(app, 'X~1'), 'x'),
+      (app) => linkSync(path.join(app, 'Bulwark.exe'), path.join(app, 'hard')),
+    ];
+    // Making one takes a privilege on Windows.
+    if (process.platform !== 'win32') links.push((app) => symlinkSync('Bulwark.exe', path.join(app, 'soft')));
+    for (const add of links) {
+      const linked = unpack(['win-unpacked', 'win-arm64-unpacked'], false, add);
+      expect(linked.status, linked.out).not.toBe(0);
+      expect(linked.out).toContain('app.tar holds more than');
+      expect(existsSync(path.join(work, 'release'))).toBe(false);
+    }
+  });
+
+  test('a signing job without one of its secrets stops, and says which', () => {
+    for (const [name, title] of [['windows-sign', 'Sign and build the Windows installers'], ['macos-sign', 'Sign and build the Mac installers']] as const) {
+      const secrets = SIGNING_SECRETS[name];
+      const result = runStep(title, work, work, Object.fromEntries(secrets.map((secret, i) => [secret, i === secrets.length - 1 ? '' : 'x'])));
+      expect(result.status).not.toBe(0);
+      expect(result.out).toContain(`has no secret ${secrets.at(-1)}`);
+    }
+  });
+
   test('a stable release below the highest stable tag is not made Latest (review 5, L5)', () => {
     const bin = path.join(work, 'bin');
     mkdirSync(bin);
@@ -393,12 +503,13 @@ test('the Check workflow runs this spec and the updater rules, not only the *-un
 // The shell steps of the jobs that sign, publish and verify stop at the first failure, a failure
 // inside a pipe included (review 3, nit).
 test('every multi-line shell step of the signing, release and verify jobs runs with set -euo pipefail', () => {
-  for (const name of ['sign-manifests', 'release', 'verify-signatures']) {
+  for (const name of ['windows-sign', 'sign-manifests', 'release', 'verify-signatures']) {
     const text = job(name);
     const steps = text.split('\n      - name: ').slice(1);
     for (const each of steps) {
       if (!each.includes('        run: |\n')) continue;
       const title = each.slice(0, each.indexOf('\n'));
+      if (name === 'windows-sign' && title === 'Check the signatures') continue; // PowerShell
       if (name === 'release' && ['Checksum installers', 'Write the release notes'].includes(title)) continue;
       expect(each, `${name}: ${title}`).toContain('        shell: bash\n');
       expect(each.slice(each.indexOf('        run: |\n')), `${name}: ${title}`).toMatch(/^        run: \|\n          set -euo pipefail\n/);
@@ -426,7 +537,8 @@ test('only a push to main reaches the beta environment; a hand-pushed beta tag i
   for (const name of ['sign-manifests', 'release']) {
     expect(job(name), name).toContain("    environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'release' }}\n");
   }
-  expect(workflow.match(/environment: /g)).toHaveLength(2);
+  // The two others are the signing jobs' own environment.
+  expect(workflow.match(/environment: (?!signing\n)/g)).toHaveLength(2);
   // The pushes that publish: branch main and v* tags only.
   expect(workflow).toMatch(/on:\n  push:\n    branches:\n      - main\n    tags:\n      - "v\*"\n/);
   const versions = step('Read versions');

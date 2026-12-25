@@ -74,8 +74,8 @@ publish:
   repo: desktop
 
 win:
-  # Signing: CI passes azureSignOptions (Azure Artifact Signing, publisher "Rath & Blume GbR")
-  # on the command line when it has the AZURE_* secrets, see the windows job in release.yml.
+  # Signing: scripts/sign-app.mjs sets azureSignOptions (Azure Artifact Signing, publisher
+  # "Rath & Blume GbR") in the windows-sign job of release.yml, the one that has the AZURE_* secrets.
   # Not here: electron-builder goes for Azure as soon as they're set, and a local build has no
   # credentials. The publisher name goes into app-update.yml, and electron-updater then refuses
   # an installer that isn't signed by that name. Never change it without listing the old name
@@ -142,10 +142,10 @@ msi:
   createStartMenuShortcut: true
 
 mac:
-  # Hardened runtime and notarization only come into play when CI signs. electron-builder
-  # signs when CSC_LINK and CSC_KEY_PASSWORD are set, and notarizes when APPLE_API_KEY,
-  # APPLE_API_KEY_ID and APPLE_API_ISSUER (or APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and
-  # APPLE_TEAM_ID) are. Unused so far.
+  # Hardened runtime and notarization only come into play in the macos-sign job of release.yml,
+  # through scripts/sign-app.mjs. electron-builder signs with the identity CSC_NAME in the
+  # keychain CSC_KEYCHAIN, and notarizes when APPLE_API_KEY, APPLE_API_KEY_ID and
+  # APPLE_API_ISSUER are set.
   hardenedRuntime: true
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
