@@ -152,6 +152,36 @@ test.describe('the minidump cap', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  test("a server's crash files stay its own, however often the app started since", () => {
+    const dir = folder();
+    const server = 'https://mail.example.org';
+    const others = ['https://app.bulwark.localhost', 'https://other.example'];
+    const day = 86_400_000;
+    const now = Date.now();
+    noteCrashRun(dir, server, now - 20 * day);
+    plant(dir, 'server-1', 10, 19);
+    for (let start = 0; start < 60; start += 1) noteCrashRun(dir, others[start % 2], now - 18 * day + start * 60_000);
+    removeCrashFilesOf(dir, others[0]);
+    expect(ids(dir)).toEqual(['server-1']);
+    removeCrashFilesOf(dir, server);
+    expect(ids(dir)).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('the run list keeps what the crash files can still need, and no more', () => {
+    const dir = folder();
+    const server = 'https://mail.example.org';
+    const standalone = 'https://app.bulwark.localhost';
+    const day = 86_400_000;
+    const now = Date.now();
+    noteCrashRun(dir, standalone, now - 60 * day);
+    noteCrashRun(dir, server, now - 50 * day);
+    for (let daysAgo = 25; daysAgo >= 0; daysAgo -= 1) noteCrashRun(dir, standalone, now - daysAgo * day);
+    // The server's run went on until 25 days ago, so a crash file of 28 days ago is still its own.
+    expect(readCrashRuns(dir)).toEqual([{ page: crashPageOf(server), at: now - 50 * day }, { page: crashPageOf(standalone), at: now - 25 * day }]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   test('a folder that isn\'t there is no crash files', () => {
     expect(listCrashFiles(path.join(tmpdir(), 'bw-no-such-folder'))).toEqual([]);
     expect(sweepCrashFiles(path.join(tmpdir(), 'bw-no-such-folder'))).toBe(0);
