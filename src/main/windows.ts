@@ -624,7 +624,7 @@ export class WindowManager extends EventEmitter<{
     this.savingForSessionEnd = true;
     this.quitting = true;
     this.emit('sessionEnding');
-    this.options.state.save();
+    this.options.state.trySave();
     void this.flushAll();
   }
 
@@ -657,7 +657,7 @@ export class WindowManager extends EventEmitter<{
     delete state.data.restoreAttempts;
     this.quitting = true;
     this.destroySpare();
-    this.options.state.save();
+    this.options.state.trySave();
   }
 
   /** Windows are going. Choosing Stay in a prompt ends that. */
@@ -1047,11 +1047,11 @@ export class WindowManager extends EventEmitter<{
       this.savedSession = [];
       delete state.data.restoreAttempts;
       this.storeSession();
-      state.save();
+      state.trySave();
       return;
     }
     state.data.restoreAttempts = attempts + 1;
-    state.save();
+    state.trySave();
     setTimeout(() => {
       delete state.data.restoreAttempts;
       state.touch();

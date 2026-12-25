@@ -1048,7 +1048,7 @@ if (gotLock) {
   // Pages save first, within limits, and then the quit goes on. A preventDefault in a
   // window's own close would call the quit off, so it's done here.
   app.on('before-quit', (event) => {
-    stateFile.save();
+    stateFile.trySave();
     windowManager?.beginQuit();
     // A page is asking whether to leave its unsaved changes: closing would take the question
     // away as a Stay. It stays, and its Leave quits.
