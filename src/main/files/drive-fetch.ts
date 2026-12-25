@@ -8,12 +8,17 @@
  * next supply. A fetch the page never answers, or stops answering, fails after a while, so
  * the program that opened the file gets an error rather than waiting for ever.
  *
+ * A shortcut goes to Windows only once all of it is here: one that names another computer
+ * doesn't go at all (shortcut-target.ts), as Explorer would sign in there to draw its icon.
+ *
  * No Electron here: features/files-drive.ts gives it the helper and the page.
  */
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import path from 'node:path';
 import type { FilesFetchRequest } from '../../shared/bridge';
 import type { NativeFetchEvent, NativeFilesModule } from '../native-loader';
+import { isShortcutName, MAX_SHORTCUT_BYTES, pointsElsewhere } from './shortcut-target';
 
 export const ALIGN = 4096;
 /** A piece for Windows: progress moves at least this often. A multiple of ALIGN. */
@@ -32,6 +37,8 @@ export interface FetchRelayOptions {
   ask: (request: FilesFetchRequest) => FetchFailure | true;
   /** Tells the page a fetch is off. */
   cancelled: (fetchId: string) => void;
+  /** A shortcut that names another computer was not handed to Windows. */
+  heldBack?: (rootId: string, path: string) => void;
   firstAnswerMs?: number;
   idleMs?: number;
   warn?: (message: string) => void;
@@ -40,7 +47,12 @@ export interface FetchRelayOptions {
 interface Fetch {
   id: string;
   rootId: string;
+  path: string;
+  /** Looked through whole before any of it goes to Windows. */
+  shortcut: boolean;
   event: NativeFetchEvent;
+  /** The first byte asked of the page: aligned, and 0 for a shortcut. */
+  start: number;
   /** The next byte the page should send. */
   next: number;
   /** Where `pending` starts: always aligned. */
@@ -55,7 +67,9 @@ interface Fetch {
 
 export class FetchRelay {
   private readonly fetches = new Map<string, Fetch>();
-  private readonly options: Required<Omit<FetchRelayOptions, 'warn'>> & { warn: (message: string) => void };
+  /** Shortcuts the page heard of, by root and path, with the version: Explorer asks again whenever it draws one. */
+  private readonly told = new Map<string, string>();
+  private readonly options: Required<Omit<FetchRelayOptions, 'heldBack'>> & Pick<FetchRelayOptions, 'heldBack'>;
 
   constructor(options: FetchRelayOptions) {
     this.options = { firstAnswerMs: FIRST_ANSWER_MS, idleMs: IDLE_MS, warn: console.warn, ...options };
@@ -79,11 +93,20 @@ export class FetchRelay {
       this.failNative(event, 'failed');
       return;
     }
-    const start = Math.floor(event.offset / ALIGN) * ALIGN;
+    const shortcut = isShortcutName(path.posix.basename(where.path));
+    if (shortcut && event.total > MAX_SHORTCUT_BYTES) {
+      this.failNative(event, 'denied');
+      this.tellHeldBack(where.rootId, where.path, String(event.total));
+      return;
+    }
+    const start = shortcut ? 0 : Math.floor(event.offset / ALIGN) * ALIGN;
     const fetch: Fetch = {
       id: randomBytes(12).toString('hex'),
       rootId: where.rootId,
+      path: where.path,
+      shortcut,
       event,
+      start,
       next: start,
       at: start,
       pending: [],
@@ -128,7 +151,15 @@ export class FetchRelay {
     }
     this.arm(fetch, this.options.idleMs);
     const finished = fetch.next >= total;
-    while (fetch.pendingBytes >= PIECE || (finished && fetch.pendingBytes > 0)) {
+    if (finished && fetch.shortcut) {
+      const content = Buffer.concat(fetch.pending);
+      if (pointsElsewhere(content)) {
+        this.end(fetch, 'denied', true);
+        this.tellHeldBack(fetch.rootId, fetch.path, createHash('sha256').update(content).digest('hex'));
+        return Promise.resolve(false);
+      }
+    }
+    while ((!fetch.shortcut && fetch.pendingBytes >= PIECE) || (finished && fetch.pendingBytes > 0)) {
       const take = finished ? Math.min(fetch.pendingBytes, PIECE) : PIECE;
       const piece = this.takePending(fetch, take);
       const at = fetch.at;
@@ -144,6 +175,13 @@ export class FetchRelay {
     return fetch.chain;
   }
 
+  private tellHeldBack(rootId: string, file: string, version: string): void {
+    const key = `${rootId}\n${file}`;
+    if (this.told.get(key) === version) return;
+    this.told.set(key, version);
+    this.options.heldBack?.(rootId, file);
+  }
+
   /** The page can't get it: `offline`, `missing` or `failed`. */
   fail(fetchId: unknown, error: unknown): void {
     const fetch = typeof fetchId === 'string' ? this.fetches.get(fetchId) : undefined;
@@ -157,7 +195,7 @@ export class FetchRelay {
   }
 
   private requestOf(fetch: Fetch, path: string): FilesFetchRequest {
-    const start = Math.floor(fetch.event.offset / ALIGN) * ALIGN;
+    const { start } = fetch;
     // Full hydration: Windows wants the file whole, from its first byte asked to the end.
     return { fetchId: fetch.id, rootId: fetch.rootId, identity: fetch.event.identity, path, offset: start, length: fetch.event.total - start, total: fetch.event.total };
   }

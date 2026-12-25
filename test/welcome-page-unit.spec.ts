@@ -21,7 +21,7 @@ function builtPage(): string {
 
 interface Options {
   /** What main answers to a choice. */
-  answer?: { ok: boolean; error?: string; next?: string };
+  answer?: { ok: boolean; error?: string; host?: string; next?: string };
   /** Of what main tells the page: the rest is a first run with everything open. */
   options?: Record<string, unknown>;
 }
@@ -140,6 +140,27 @@ test.describe('the first-run pages', () => {
     await page.check('#choose-alone');
     await page.click('#choice-continue');
     await expect(page.locator('#email-error')).toBeHidden();
+  });
+
+  test('a sign-in on another host is named and asked about, and only the next Continue goes on anyway', async ({ page }) => {
+    await open(page, { answer: { ok: false, error: 'sign_in_elsewhere', host: 'login.example.net' } });
+    await page.click('#choice-continue');
+    await page.fill('#url', 'mail.example.org');
+    await page.click('#server-continue');
+    await expect(page.locator('#url-question')).toHaveText(text.signInElsewhere.replace('{host}', 'login.example.net'));
+    await expect(page.locator('#server-continue')).toHaveText(text.continueAnyway);
+    await expect(page.locator('#url-error')).toBeHidden();
+    await page.click('#server-continue');
+    // Another address is a new question.
+    await page.fill('#url', 'webmail.example.org');
+    await expect(page.locator('#url-question')).toBeHidden();
+    await expect(page.locator('#server-continue')).toHaveText(text.continueLabel);
+    await page.click('#server-continue');
+    expect(await calls(page)).toEqual([
+      ['choose', { mode: 'instance', url: 'mail.example.org' }],
+      ['choose', { mode: 'instance', url: 'mail.example.org', anyway: true }],
+      ['choose', { mode: 'instance', url: 'webmail.example.org' }],
+    ]);
   });
 
   test('leave out what is answered already', async ({ page }) => {

@@ -34,7 +34,7 @@ import { StateFile } from '../state';
 import type { DrivePlaces } from '../uninstall-cleanup';
 import { takeUserGesture, watchUserGestures } from '../user-gesture';
 import { forgetRootState } from './files-folders';
-import { addWipeStep } from './local-wipe';
+import { addWipeStep, legacyOf } from './local-wipe';
 import { appIconResource, taskIconsDir } from './os-tasks';
 import { policies } from './policies';
 import { showMessageBox } from '../message-box';
@@ -120,6 +120,10 @@ function driveConsent(ctx: Pick<FeatureContext, 'state' | 'windows' | 'origin' |
   };
   return {
     origin,
+    legacy: () => {
+      const owner = legacyOf(state);
+      return state.data.legacyUnsure === true ? null : owner;
+    },
     has: (account) => stored().some((entry) => entry.origin === origin && (account === undefined || entry.account === account)),
     add: (account) => keep([...stored().filter((entry) => !(entry.origin === origin && entry.account === account)), { origin, account }]),
     remove: (account) => keep(stored().filter((entry) => !(entry.origin === origin && entry.account === account))),
@@ -186,6 +190,7 @@ function driveController(ctx?: Pick<FeatureContext, 'state' | 'windows' | 'showM
         return true;
       },
       fetchCancelled: (fetchId) => mainContents()?.send(CHANNEL.filesDriveFetchCancel, fetchId),
+      heldBack: (rootId, relative) => mainContents()?.send(CHANNEL.filesDriveHeldBack, { rootId, path: relative }),
       stateChanged: (next: FilesDriveState) => mainContents()?.send(CHANNEL.filesDriveStateChanged, next),
       // The page uploads what waits, then answers; no page or no answer in time: on without it.
       flush: (accounts) => new Promise<void>((resolve) => {

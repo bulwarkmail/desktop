@@ -9,8 +9,8 @@
  * in memory for the window that asked until it asks again. A click only says the user did
  * something, so the first list for a server also asks, in the shell's own question window
  * with no as the default, whether that server may see these files (RecentConsent). A yes is
- * kept per origin in the shell's state until it's taken back or the app is wiped; a no holds
- * for a while. The page gets what the menu shows: name, folder, path, when, an icon, and an
+ * kept per origin in the shell's state until it's taken back (the page's settings have a row
+ * for it) or the app is wiped; a no holds for a while. The page gets what the menu shows: name, folder, path, when, an icon, and an
  * id. Attaching takes the id, never a path, so the page can only ever have main read a file
  * it was listed after a yes, and only with another click. Then the bytes go the way a file
  * from "Open with" does, to the composer's own checks.
@@ -28,7 +28,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, shell, utilityProcess, type IpcMainInvokeEvent, type UtilityProcess, type WebContents } from 'electron';
-import { CHANNEL, type RecentFile, type RecentFileAttachResult, type RecentFilesResult } from '../../shared/bridge';
+import { CHANNEL, type RecentFile, type RecentFileAttachResult, type RecentFilesAccess, type RecentFilesResult } from '../../shared/bridge';
 import { effectivePolicyValue } from '../../shared/policy-schema';
 import { showMessageBox } from '../message-box';
 import { strings } from '../strings';
@@ -370,10 +370,18 @@ export function setupRecentFiles(hub: OsHub): RecentHandle {
     if (!read.ok) return { ok: false, reason: read.reason };
     if (!recentFilesAllowed()) return { ok: false, reason: 'policy' };
     if (hub.locked) return { ok: false, reason: 'locked' };
+    // Taken back while it was read.
+    if (!consent.allowed(origin)) return { ok: false, reason: 'unknown' };
     return { ok: true, file: { name: displayName(file, process.platform), data: read.data } };
   };
 
   hub.ctx.handle(CHANNEL.recentFilesList, (event) => list(event.sender, originOf(event)));
   hub.ctx.handle(CHANNEL.recentFilesAttach, (event, _window, id) => attach(event.sender, originOf(event), id));
+  hub.ctx.handle(CHANNEL.recentFilesAccess, (event): RecentFilesAccess => {
+    if (!recentFilesAllowed()) return 'policy';
+    return consent.allowed(originOf(event)) ? 'stored' : 'none';
+  });
+  // Its own server's only, and no click needed: it can only take away.
+  hub.ctx.handle(CHANNEL.recentFilesRevoke, (event) => forget(originOf(event)));
   return { list, attach, forget };
 }

@@ -11,6 +11,7 @@ import { FolderRoots } from '../src/main/files/folder-roots';
 import { isLockFileName, overlapReason, splitRelative, systemFolders, TEMP_PREFIX, type OverlapRules } from '../src/main/files/paths';
 import { FilesReadGrants } from '../src/main/files/read-grants';
 import { filesRegistry, type RegisteredRoot } from '../src/main/files/registry';
+import { isShortcutName, MAX_SHORTCUT_BYTES, pointsElsewhere } from '../src/main/files/shortcut-target';
 import { FolderRootStore } from '../src/main/files/store';
 import { RootWatcher, type Timers, type WatchHandle } from '../src/main/files/watcher';
 
@@ -443,6 +444,118 @@ function fakeWatch() {
   };
   return { watch, made, failNext: (count: number) => (failNext = count) };
 }
+
+test.describe('shortcuts that come down on Windows', () => {
+  const share = '[InternetShortcut]\r\nURL=https://example.org/\r\nIconFile=\\\\files.example.net\\icons\\a.ico\r\n';
+  const denied = { ok: false, error: 'denied', reason: 'shortcut' };
+  const quiet = { ok: false, error: 'changed', reason: 'shortcut' };
+
+  test('one that names another computer stays away, under its own name or by a rename; the rest comes down', async () => {
+    const dir = tempFolder('shortcut');
+    const root = rootAt(dir);
+    const disk = new FilesDisk({ platform: 'win32', rootOf: () => root });
+    expect(await writeFile(disk, root, 'link.url', share)).toEqual(denied);
+    expect(readdirSync(dir)).toEqual([]);
+    value(await writeFile(disk, root, 'link.txt', share));
+    expect(await disk.move(root, 'link.txt', 'other.url', null)).toEqual(denied);
+    expect(await disk.move(root, 'link.txt', 'other.url', null)).toEqual(quiet);
+    expect(readdirSync(dir)).toEqual(['link.txt']);
+    value(await writeFile(disk, root, 'site.url', '[InternetShortcut]\r\nURL=https://example.org/\r\nIconFile=https://example.org/favicon.ico\r\n'));
+    // The user's own, made here: moved with its folder's changes like any file.
+    writeFileSync(path.join(dir, 'mine.url'), share);
+    value(await disk.move(root, 'mine.url', 'renamed.url', null));
+  });
+
+  test('is said once per version, also after a restart, and not fetched again to look', async () => {
+    const dir = tempFolder('shortcut-once');
+    const root = rootAt(dir);
+    const store = new FolderRootStore(tempFolder('shortcut-store'));
+    const start = () => new FilesDisk({ platform: 'win32', rootOf: () => root, noteHeldBack: (id, relative, version) => store.noteHeldBack(id, relative, version) });
+    const first = start();
+    expect(await writeFile(first, root, 'link.url', share)).toEqual(denied);
+    // The next pass hears it before it sends a byte.
+    expect(await first.beginWrite(root, 'link.url', { expect: null, mtimeMs: 1_700_000_000_123, size: Buffer.byteLength(share) })).toEqual(quiet);
+    const second = start();
+    expect(await writeFile(second, root, 'link.url', share)).toEqual(quiet);
+    expect(await writeFile(second, root, 'link.url', `${share}IconIndex=1\r\n`)).toEqual(denied);
+    expect(await writeFile(second, root, 'other.url', share)).toEqual(denied);
+    // One that names no other computer any more comes down.
+    value(await writeFile(second, root, 'link.url', '[InternetShortcut]\r\nURL=https://example.org/\r\n'));
+    // Forgotten with the root's record.
+    await store.removeState(root.root.id);
+    expect(await writeFile(start(), root, 'other.url', share)).toEqual(denied);
+  });
+
+  test('which shortcuts name another computer', () => {
+    const elsewhere = [
+      'IconFile=\\\\server\\share\\a.ico',
+      'IconFile=//server/share/a.ico',
+      'URL=file://server/share/a.exe',
+      'URL=file:////server/share/a.exe',
+      'URL=file:%5C%5Cserver%5Cshare',
+      'URL=search-ms:query=a&crumb=location:\\\\server\\share',
+      'IconResource=\\\\?\\UNC\\server\\share\\a.dll,0',
+      'IconFile=\\\\server@SSL\\DavWWWRoot\\a.ico',
+      '<simpleLocation><url>http://server/dav</url></simpleLocation>',
+    ];
+    const here = [
+      'URL=https://example.org/a//b',
+      'URL=file:///C:/Users/me/a.txt',
+      'URL=file://C:/Users/me/a.txt',
+      'IconFile=C:\\Windows\\System32\\shell32.dll',
+      'IconResource=%SystemRoot%\\system32\\imageres.dll,-3',
+      'cscript.exe //NoLogo "C:\\tools\\a.vbs"',
+      'IconFile=\\\\?\\C:\\icons\\a.ico',
+      'URL=\\\\wsl.localhost\\Ubuntu\\home',
+      '<url>C:\\Users\\me\\Documents</url><x xmlns="http://schemas.microsoft.com/windows/2009/library"/>',
+    ];
+    for (const text of elsewhere) for (const encoding of ['latin1', 'utf16le'] as const) expect(pointsElsewhere(Buffer.from(text, encoding)), `${encoding}: ${text}`).toBe(true);
+    for (const text of here) for (const encoding of ['latin1', 'utf16le'] as const) expect(pointsElsewhere(Buffer.from(text, encoding)), `${encoding}: ${text}`).toBe(false);
+    // Too large to look through.
+    expect(pointsElsewhere(new Uint8Array(MAX_SHORTCUT_BYTES + 1))).toBe(true);
+    expect(['a.LNK', 'desktop.ini', 'Desktop.INI', 'a.library-ms'].every(isShortcutName)).toBe(true);
+    expect(['a.txt', 'lnk', 'desktop.ini.txt'].some(isShortcutName)).toBe(false);
+  });
+
+  test('a .lnk to a local drive may carry the share its own computer had there, and nothing else', () => {
+    const link = (localPath: string) => {
+      const header = Buffer.alloc(0x4c);
+      header.writeUInt32LE(0x4c, 0);
+      header.writeUInt32LE(0x2, 20);
+      const base = Buffer.from(`${localPath}\0`, 'latin1');
+      const name = Buffer.from('\\\\LAPTOP\\Users\0', 'latin1');
+      const share = Buffer.concat([Buffer.alloc(20), name]);
+      share.writeUInt32LE(share.length, 0);
+      share.writeUInt32LE(20, 8);
+      const info = Buffer.alloc(0x1c);
+      info.writeUInt32LE(0x1c + base.length + share.length, 0);
+      info.writeUInt32LE(0x1c, 4);
+      info.writeUInt32LE(0x3, 8);
+      info.writeUInt32LE(0x1c, 16);
+      info.writeUInt32LE(0x1c + base.length, 20);
+      return Buffer.concat([header, info, base, share]);
+    };
+    expect(pointsElsewhere(link('C:\\Users\\me\\plan.docx'))).toBe(false);
+    expect(pointsElsewhere(link(''))).toBe(true);
+    expect(pointsElsewhere(link('\\\\server\\share\\plan.docx'))).toBe(true);
+    expect(pointsElsewhere(Buffer.concat([link('C:\\a'), Buffer.from('\\\\server\\share\\a.ico')]))).toBe(true);
+  });
+
+  test("a .lnk's icon place counts also when the length in front of it reads as a colon", () => {
+    const link = (icon: string) => {
+      const header = Buffer.alloc(0x4c);
+      header.writeUInt32LE(0x4c, 0);
+      header.writeUInt32LE(0x40 | 0x80, 20);
+      const length = Buffer.alloc(2);
+      length.writeUInt16LE(icon.length);
+      return Buffer.concat([header, length, Buffer.from(icon, 'utf16le')]);
+    };
+    const remote = '//server/share/'.padEnd(58, 'a');
+    expect(String.fromCharCode(remote.length)).toBe(':');
+    expect(pointsElsewhere(link(remote))).toBe(true);
+    expect(pointsElsewhere(link('C:\\Program Files\\App\\app.exe'))).toBe(false);
+  });
+});
 
 test.describe('the watcher', () => {
   test('a burst of changes is one batch, without main\'s temporary files or lock files', () => {

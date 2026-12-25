@@ -35,6 +35,9 @@ export const MAX_STATE_CHARS = 128 * 1024 * 1024;
 const READ_TRIES = 4;
 const READ_PAUSE_MS = 150;
 
+/** Held back shortcuts remembered per root. Past this the oldest is forgotten, and said once more. */
+const MAX_HELD_BACK = 1000;
+
 export function validRootId(id: unknown): id is string {
   return typeof id === 'string' && ROOT_ID.test(id);
 }
@@ -77,6 +80,10 @@ export class FolderRootStore {
   stateFile(id: string): string {
     if (!validRootId(id)) throw new Error('Not a root id');
     return path.join(this.folder, 'state', `${id}.json`);
+  }
+
+  private heldBackFile(id: string): string {
+    return this.stateFile(id).replace(/\.json$/, '.held.json');
   }
 
   /** One change at a time: two saves of the list mustn't cross. */
@@ -171,7 +178,7 @@ export class FolderRootStore {
       const all = await this.readAll();
       const gone = all.filter(match);
       if (gone.length > 0) await this.writeAll(all.filter((root) => !match(root)));
-      for (const root of gone) await rm(this.stateFile(root.id), { force: true });
+      for (const root of gone) await this.removeFiles(root.id);
       // It may name the same folders.
       await rm(this.damagedFile, { force: true });
       return gone;
@@ -195,7 +202,33 @@ export class FolderRootStore {
   }
 
   removeState(id: string): Promise<void> {
-    return this.serial(() => rm(this.stateFile(id), { force: true }));
+    return this.serial(() => this.removeFiles(id));
+  }
+
+  private async removeFiles(id: string): Promise<void> {
+    await rm(this.stateFile(id), { force: true });
+    await rm(this.heldBackFile(id), { force: true });
+  }
+
+  /**
+   * Notes which version of a shortcut was held back at a path (disk.ts), so the user hears of it
+   * once, also after a restart. True when that version was noted before.
+   */
+  noteHeldBack(id: string, relative: string, version: string): Promise<boolean> {
+    return this.serial(async () => {
+      const file = this.heldBackFile(id);
+      let held = new Map<string, string>();
+      try {
+        held = new Map(JSON.parse(await readFile(file, 'utf8')) as [string, string][]);
+      } catch {
+        // None yet, or damaged: said once more.
+      }
+      if (held.get(relative) === version) return true;
+      held.delete(relative);
+      held.set(relative, version);
+      await this.writeAtomic(file, JSON.stringify([...held].slice(-MAX_HELD_BACK)));
+      return false;
+    });
   }
 
   /** Everything here, for a wipe. */

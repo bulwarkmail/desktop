@@ -66,7 +66,10 @@ function countSteps() {
 }
 function show(name) {
   // A line under a field is about what was typed then, not the next time the page shows.
-  if (name !== shown) for (const field of Object.values(FIELDS)) setError(field, null);
+  if (name !== shown) {
+    for (const field of Object.values(FIELDS)) setError(field, null);
+    setQuestion(null);
+  }
   shown = name;
   for (const form of document.forms) form.hidden = form.id !== name;
   countSteps();
@@ -122,6 +125,16 @@ function setError(field, key) {
 }
 for (const field of Object.values(FIELDS)) byId(field).addEventListener('input', () => setError(field, null));
 
+/** "Continue anyway?" is up: the button says so, and the next Continue goes on without a check. */
+let askedAnyway = false;
+/** The question about an address that leads to a sign-in on another host. Null clears it. */
+function setQuestion(host) {
+  askedAnyway = host !== null;
+  byId('url-question').textContent = askedAnyway ? text.signInElsewhere.replace('{host}', () => host) : '';
+  byId('server-continue').textContent = askedAnyway ? text.continueAnyway : text.continueLabel;
+}
+byId('url').addEventListener('input', () => setQuestion(null));
+
 /** The latest choice sent to main: an earlier answer arriving late is ignored. */
 let request = 0;
 
@@ -150,6 +163,12 @@ async function choose(choice, form) {
     return;
   }
   if (form === 'choice') show('server');
+  if (result.error === 'sign_in_elsewhere') {
+    setQuestion(result.host);
+    byId(field).focus();
+    return;
+  }
+  setQuestion(null);
   setError(field, ERRORS[result.error] ?? 'invalid');
   byId(field).focus();
 }
@@ -162,7 +181,7 @@ byId('choice').addEventListener('submit', (event) => {
 });
 byId('server').addEventListener('submit', (event) => {
   event.preventDefault();
-  void choose({ mode: 'instance', url: byId('url').value }, 'server');
+  void choose({ mode: 'instance', url: byId('url').value, ...(askedAnyway ? { anyway: true } : {}) }, 'server');
 });
 byId('account').addEventListener('submit', (event) => {
   event.preventDefault();

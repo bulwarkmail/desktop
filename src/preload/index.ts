@@ -65,6 +65,7 @@ import {
   type NativeMenuItem,
   type PrivacyState,
   type RecentFileAttachResult,
+  type RecentFilesAccess,
   type RecentFilesResult,
   type SaveAsBegin,
   type SaveAsRequest,
@@ -462,6 +463,10 @@ if (allowedOrigin && /^https?:$/.test(window.location.protocol) && window.locati
       /** Main wants a click or key press of its own for each: a script alone gets `gesture`. */
       list: (): Promise<RecentFilesResult> => ipcRenderer.invoke(CHANNEL.recentFilesList),
       attach: (id: string): Promise<RecentFileAttachResult> => ipcRenderer.invoke(CHANNEL.recentFilesAttach, id),
+      /** Whether this server has the user's yes, for the settings. */
+      accessState: (): Promise<RecentFilesAccess> => ipcRenderer.invoke(CHANNEL.recentFilesAccess),
+      /** Takes it back: every id from a list before stops working, and the next list asks again. */
+      revokeAccess: (): Promise<void> => ipcRenderer.invoke(CHANNEL.recentFilesRevoke),
     },
     lifecycle: {
       /**
@@ -497,6 +502,7 @@ if (allowedOrigin && /^https?:$/.test(window.location.protocol) && window.locati
         markInSync: (rootId: string, path: string, identity: string, expect: FilesExpect) => ipcRenderer.invoke(CHANNEL.filesDriveMarkInSync, rootId, path, identity, expect),
         onFetch: (listener: (request: FilesFetchRequest) => void) => subscribe(CHANNEL.filesDriveFetch, listener),
         onFetchCancel: (listener: (fetchId: string) => void) => subscribe(CHANNEL.filesDriveFetchCancel, listener),
+        onHeldBack: (listener: (event: { rootId: string; path: string }) => void) => subscribe(CHANNEL.filesDriveHeldBack, listener),
         supply: (fetchId: string, offset: number, data: Uint8Array) => ipcRenderer.invoke(CHANNEL.filesDriveSupply, fetchId, offset, data),
         fail: (fetchId: string, error: 'offline' | 'missing' | 'failed') => ipcRenderer.send(CHANNEL.filesDriveFail, fetchId, error),
         setLetter: (letter: string | null) => ipcRenderer.invoke(CHANNEL.filesDriveSetLetter, letter, clicked()),
