@@ -184,6 +184,10 @@ class Updater {
   private installing = false;
   private readiness = NOT_READY;
   private lastCheckAt = 0;
+  /** Counts the checks: a later one makes what an earlier one finds worthless. */
+  private checkRun = 0;
+  /** The check still asking, also one whose answer no longer counts: electron-updater hands a second caller the first one's answer. */
+  private looking: Promise<void> | null = null;
   private readonly kind: InstallKind = detectKind();
   private readonly testFeed: string | undefined = __BULWARK_UPDATER_TEST__ ? argValue('bulwark-test-update-feed') : undefined;
 
@@ -468,6 +472,11 @@ class Updater {
     if (!acceptDownload({ allowed: this.allowed, wanted: this.wanted, version: info.version, current: app.getVersion(), channel: this.channel })) {
       updater.autoInstallOnAppQuit = false;
       this.ready({ type: 'reset' });
+      // Unless it's an earlier one, and the one that is wanted is still coming down.
+      if (this.status === 'downloading' && (!this.wanted || this.wanted.version === info.version)) {
+        this.wanted = null;
+        this.setStatus('idle');
+      }
       return;
     }
     // On macOS this is what makes electron-updater hand the zip to Squirrel, right after.
@@ -591,25 +600,51 @@ class Updater {
       this.setStatus('error', undefined, undefined, 'update-refused');
       return this.state();
     }
+    const channel = this.channel;
+    this.lastChannel = channel;
+    this.setStatus('checking');
+    this.checkRun += 1;
+    const look: Promise<void> = this.look(updater, channel, this.checkRun, this.looking).finally(() => {
+      if (this.looking === look) this.looking = null;
+    });
+    this.looking = look;
+    await look;
+    return this.state();
+  }
+
+  /** The channel or a policy moved since this check began, or another check has. Whoever moved it checks again. */
+  private outdated(channel: UpdateChannel, run: number): boolean {
+    if (run !== this.checkRun) return true;
+    if (this.allowed && channel === this.channel) return false;
+    if (this.status === 'checking') this.setStatus('idle');
+    return true;
+  }
+
+  private async look(updater: AppUpdater, channel: UpdateChannel, run: number, before: Promise<void> | null): Promise<void> {
+    if (before) {
+      await before;
+      if (this.outdated(channel, run)) return;
+      this.setStatus('checking');
+    }
     this.guard?.startCheck();
     // `update-downloaded` puts this back. A download from another channel doesn't count.
     updater.autoInstallOnAppQuit = false;
-    const channel = this.channel;
-    this.lastChannel = channel;
     updater.allowPrerelease = channel === 'beta';
     // Lets an older stable release reach `judgeFeedVersion`. Nothing downloads on its own.
     updater.allowDowngrade = true;
-    this.setStatus('checking');
     try {
-      if ((await this.pointFeed(updater, channel)) === 'none') {
+      const feed = await this.pointFeed(updater, channel);
+      if (this.outdated(channel, run)) return;
+      if (feed === 'none') {
         this.setStatus('up-to-date');
-        return this.state();
+        return;
       }
       const result = await updater.checkForUpdates();
+      if (this.outdated(channel, run)) return;
       const version = result?.updateInfo.version;
       if (!version) {
         this.setStatus('up-to-date');
-        return this.state();
+        return;
       }
       const verdict = judgeFeedVersion(app.getVersion(), version, channel);
       if (verdict === 'older-offer') {
@@ -624,9 +659,8 @@ class Updater {
         this.notifyAvailable(version);
       }
     } catch (error) {
-      this.onError(error);
+      if (!this.outdated(channel, run)) this.onError(error);
     }
-    return this.state();
   }
 
   /** One notice per version, and none on an MSI: that's for IT, not for the person using it. */

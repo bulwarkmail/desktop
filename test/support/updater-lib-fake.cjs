@@ -97,6 +97,7 @@ const autoUpdater = {
     try {
       const url = autoUpdater.manifestUrl();
       const text = await executor.request({ protocol: url.protocol, hostname: url.hostname, path: url.pathname });
+      await lib().hold;
       const version = /^version:\s*(\S+)/m.exec(text)[1];
       autoUpdater.info = { version, url: new URL(/url:\s*(\S+)/.exec(text)[1], url), sha512: /sha512:\s*(\S+)/.exec(text)[1] };
       return { updateInfo: { version } };

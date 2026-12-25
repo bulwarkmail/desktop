@@ -84,6 +84,8 @@ interface Lib {
   feeds: { provider: string; url?: string }[];
   /** The next this many reads of the executor throw. */
   throwOnExecutor: number;
+  /** A check has its answer only once this settles. */
+  hold?: Promise<void>;
 }
 
 interface Run {
@@ -311,6 +313,21 @@ test('the page\'s own link to the release goes out as the page\'s, the menu\'s a
   const release = 'https://github.com/bulwarkmail/desktop/releases/tag/v9.9.9';
   expect(run.harness.opened).toEqual([release, release]);
   expect(run.harness.openedFor).toEqual([{ from: FROM_PAGE.sender, origin: 'https://mail.example' }, null]);
+});
+
+test('leaving beta during a check downloads nothing of beta, and asks again for stable', async () => {
+  const run = await start({ sig: 'good', install: true, channel: 'beta', version: '2.0.0-beta.1', feed: atomFeed('v2.0.0-beta.1') });
+  let answer = () => {};
+  run.lib.hold = new Promise((resolve) => (answer = resolve));
+  const first = run.handlers[CHANNEL.updatesCheck]();
+  await expect.poll(() => run.lib.checks).toBe(1);
+  const change = run.handlers[CHANNEL.updatesSetChannel](FROM_PAGE, undefined, 'stable');
+  await expect.poll(() => run.states.at(-1)?.channel).toBe('stable');
+  answer();
+  await Promise.all([first, change]);
+  expect(run.lib.downloads).toBe(0);
+  expect(run.lib.checks).toBe(2);
+  expect(last(run).status).toBe('up-to-date');
 });
 
 test('a Windows installer nothing could check is offered as a download, and fetched once', async () => {
