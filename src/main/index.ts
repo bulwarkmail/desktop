@@ -1063,8 +1063,10 @@ if (gotLock) {
     // The question about a wiped folder still in use is the only window while it's up: its
     // answer decides whether the start goes on or quits.
     if (waitingForFolder) return;
-    // Closing to the tray hides the main window, so this means there's nothing left.
-    if (process.platform !== 'darwin') app.quit();
+    // Closing to the tray hides the main window, so this means there's nothing left. On macOS the
+    // app stays for the Dock to open its window again, once there is a main window to open: the
+    // welcome page and the error pages have nothing behind them.
+    if (process.platform !== 'darwin' || !mainWindowAllowed) app.quit();
   });
 
   app.on('activate', () => {
