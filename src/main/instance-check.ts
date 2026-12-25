@@ -8,9 +8,25 @@
  * same proxy and certificate checks, and plain Node tests can reach it.
  */
 
-export type InstanceCheck = { ok: true } | { ok: false; error: 'unreachable' | 'not_bulwark' };
+export type InstanceCheck =
+  | { ok: true }
+  | { ok: false; error: 'unreachable' | 'not_bulwark' }
+  /** Sent on to a page on another host, as a sign-in in front of the webmail does: the user decides. */
+  | { ok: false; error: 'sign_in_elsewhere'; host: string };
 
-export type CheckFetch = (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => Promise<Response>;
+/** `landedOn`: the URL the answer came from. Electron's fetch leaves `Response.url` empty. */
+export type CheckFetch = (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => Promise<Response & { landedOn?: string }>;
+
+/** Where a request ended, from the redirects seen on the way. */
+export function landedOn(url: string, redirects: ReadonlyMap<string, string>): string {
+  let at = new URL(url).toString();
+  const seen = new Set<string>();
+  while (redirects.has(at) && !seen.has(at)) {
+    seen.add(at);
+    at = redirects.get(at)!;
+  }
+  return at;
+}
 
 export const INSTANCE_CHECK_TIMEOUT_MS = 5000;
 const MAX_BODY = 256 * 1024;
@@ -39,13 +55,23 @@ export function configUrls(instanceUrl: string): string[] {
   return nearby === root ? [root] : [nearby, root];
 }
 
-type Answer = 'bulwark' | 'other' | 'gated';
+type Answer = 'bulwark' | 'other' | 'gated' | 'refused' | { elsewhere: string };
+
+/** The other host whose page answered, or null. The same host under https or another path isn't elsewhere. */
+function pageElsewhere(asked: string, response: Response & { landedOn?: string }): string | null {
+  if (!response.landedOn || !response.ok || !/^text\/html\b/i.test(response.headers.get('content-type') ?? '')) return null;
+  const { host } = new URL(response.landedOn);
+  return host && host !== new URL(asked).host ? host : null;
+}
 
 async function ask(fetcher: CheckFetch, url: string, signal: AbortSignal): Promise<Answer> {
   const response = await fetcher(url, { signal, headers: { accept: 'application/json' } });
   // A sign-in in front of the whole site (Windows sign-in, a proxy's): nothing to read, but there.
   if ((response.status === 401 && response.headers.has('www-authenticate')) || response.status === 407) return 'gated';
+  if (response.status === 401) return 'refused';
   if (!response.ok) return 'other';
+  const elsewhere = pageElsewhere(url, response);
+  if (elsewhere) return { elsewhere };
   if (Number(response.headers.get('content-length') ?? 0) > MAX_BODY) return 'other';
   const text = await response.text();
   if (text.length > MAX_BODY) return 'other';
@@ -54,6 +80,12 @@ async function ask(fetcher: CheckFetch, url: string, signal: AbortSignal): Promi
   } catch {
     return 'other';
   }
+}
+
+/** Where the address itself leads a browser: some proxies refuse a request for JSON with a 401 and send only a page on to the sign-in. */
+async function askPage(fetcher: CheckFetch, url: string, signal: AbortSignal): Promise<Answer> {
+  const elsewhere = pageElsewhere(url, await fetcher(url, { signal, headers: { accept: 'text/html' } }));
+  return elsewhere ? { elsewhere } : 'other';
 }
 
 /**
@@ -80,6 +112,8 @@ export async function checkInstance(instanceUrl: string, fetcher: CheckFetch, ti
   const timedOut = new Promise<'timeout'>((resolve) => controller.signal.addEventListener('abort', () => resolve('timeout'), { once: true }));
   try {
     let answered = false;
+    let refused = false;
+    let elsewhere: string | null = null;
     for (const url of configUrls(instanceUrl)) {
       let answer: Answer | 'timeout';
       try {
@@ -90,10 +124,20 @@ export async function checkInstance(instanceUrl: string, fetcher: CheckFetch, ti
         if (!answered) return { ok: false, error: 'unreachable' };
         break;
       }
-      if (answer === 'timeout') return { ok: false, error: answered ? 'not_bulwark' : 'unreachable' };
+      if (answer === 'timeout') {
+        if (elsewhere) break;
+        return { ok: false, error: answered ? 'not_bulwark' : 'unreachable' };
+      }
       if (answer === 'bulwark' || answer === 'gated') return { ok: true };
       answered = true;
+      if (answer === 'refused') refused = true;
+      else if (typeof answer === 'object') elsewhere ??= answer.elsewhere;
     }
+    if (!elsewhere && refused) {
+      const page = await Promise.race([askPage(fetcher, instanceUrl, controller.signal).catch(() => 'other' as const), timedOut]);
+      if (typeof page === 'object') elsewhere = page.elsewhere;
+    }
+    if (elsewhere) return { ok: false, error: 'sign_in_elsewhere', host: elsewhere };
     return { ok: false, error: 'not_bulwark' };
   } finally {
     clearTimeout(timer);

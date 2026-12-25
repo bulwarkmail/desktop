@@ -54,7 +54,7 @@ import { RestartLimit } from './server-start-watch';
 import { ServerRegistry } from './servers';
 import { StateFile } from './state';
 import { strings, uiLanguageNow, unsentDetail } from './strings';
-import { checkInstance, findBasePath } from './instance-check';
+import { checkInstance, findBasePath, landedOn, type CheckFetch } from './instance-check';
 import { noteFirstRun } from './features/first-run';
 import { useWelcomeMenu } from './welcome-menu';
 import { changeConnectionUrl, loadErrorPage, noteLoadErrorPage, retryTarget, showsLoadError } from './load-error';
@@ -665,6 +665,16 @@ const WELCOME_SIZE = { width: 600, height: 640 };
 /** The address typed on the first screen, for the sign-in page. Kept in memory only. */
 let welcomeEmail: string | null = null;
 
+/** The check's fetch, in a session of its own, which also says where the answer came from. */
+function instanceCheckFetch(): CheckFetch {
+  const session = electronSession.fromPartition(INSTANCE_CHECK_PARTITION);
+  const redirects = new Map<string, string>();
+  session.webRequest.onBeforeRedirect({ urls: ['http://*/*', 'https://*/*'] }, (details) => {
+    redirects.set(details.url, details.redirectURL);
+  });
+  return async (url, init) => Object.assign(await session.fetch(url, { ...init, cache: 'no-store' }), { landedOn: landedOn(url, redirects) });
+}
+
 /** The first run asks which of the two the user wants, starting from what is set now. A forced InstanceUrl skips this. */
 function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { kind: 'welcome' }>): void {
   const questions = privacy.firstRunQuestions();
@@ -705,7 +715,9 @@ function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { 
   window.once('closed', () => ipcMain.removeAllListeners(CHANNEL.welcomeOpenLink));
 
   let latestChoice = 0;
-  ipcMain.handle(CHANNEL.welcomeChoose, async (event, choice: { mode?: unknown; url?: unknown; email?: unknown }) => {
+  /** The address the page asks "Continue anyway?" about: only that one goes on without a check. */
+  let askedAbout: string | null = null;
+  ipcMain.handle(CHANNEL.welcomeChoose, async (event, choice: { mode?: unknown; url?: unknown; email?: unknown; anyway?: unknown }) => {
     if (event.sender !== window.webContents || !event.senderFrame?.url.startsWith('data:')) throw new Error('Not allowed');
     const thisChoice = ++latestChoice;
     let instanceUrl: string | undefined;
@@ -723,10 +735,14 @@ function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { 
       if (!decision.urlLocked && !jmapServerAllowed(policies.snapshot.AllowedJmapServers.value, parsed.value)) return { ok: false, error: 'policy' };
       // A typed address has to be a Bulwark that answers: a typo would open an empty window.
       // The admin's locked one isn't the user's to fix, and gets the window's error page instead.
-      if (!decision.urlLocked) {
-        const check = await checkInstance(parsed.value, (url, init) => electronSession.fromPartition(INSTANCE_CHECK_PARTITION).fetch(url, { ...init, cache: 'no-store' }));
+      if (!decision.urlLocked && !(choice.anyway === true && askedAbout === parsed.value)) {
+        askedAbout = null;
+        const check = await checkInstance(parsed.value, instanceCheckFetch());
         if (thisChoice !== latestChoice) return { ok: false, error: 'superseded' };
-        if (!check.ok) return { ok: false, error: check.error };
+        if (!check.ok) {
+          if (check.error === 'sign_in_elsewhere') askedAbout = parsed.value;
+          return check;
+        }
       }
       instanceUrl = parsed.value;
     } else {
