@@ -615,6 +615,24 @@ test.describe('the folders, the policy and a wipe', () => {
     expect(readdirSync(picked)).toEqual(['mine.txt']);
   });
 
+  test("a list that can't be read isn't written over, and a damaged one goes aside", async () => {
+    const { data, store, folders } = await world();
+    const list = path.join(data, 'files-sync', 'roots.json');
+    const request = { account: 'acct-1', remoteId: null, remoteLabel: 'Files' };
+    const first = await folders.add(tempFolder('list1'), request);
+    // Another program holds it: here, no right to read it.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      chmodSync(list, 0o000);
+      await expect(folders.add(tempFolder('list2'), request)).rejects.toThrow();
+      chmodSync(list, 0o600);
+      expect((await store.list()).map((stored) => stored.id)).toEqual([first.id]);
+    }
+    writeFileSync(list, '{"roots":[{"id"');
+    const second = await folders.add(tempFolder('list3'), request);
+    expect((await store.list()).map((stored) => stored.id)).toEqual([second.id]);
+    expect(readFileSync(path.join(data, 'files-sync', 'roots.damaged.json'), 'utf8')).toBe('{"roots":[{"id"');
+  });
+
   test('pausing is kept, and stops writes going on', async () => {
     const { store, disk, folders } = await world();
     const picked = tempFolder('pause');

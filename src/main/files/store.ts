@@ -9,8 +9,9 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
 import { removeOwn } from '../remove-tree';
 
 export interface StoredFolderRoot {
@@ -29,6 +30,10 @@ export interface StoredFolderRoot {
 const ROOT_ID = /^[A-Za-z0-9_-]{8,64}$/;
 /** The engine's record of a big tree is big, but not this big. */
 export const MAX_STATE_CHARS = 128 * 1024 * 1024;
+
+/** A scanner or a backup holds a file for a moment. */
+const READ_TRIES = 4;
+const READ_PAUSE_MS = 150;
 
 export function validRootId(id: unknown): id is string {
   return typeof id === 'string' && ROOT_ID.test(id);
@@ -64,6 +69,11 @@ export class FolderRootStore {
     return path.join(this.folder, 'roots.json');
   }
 
+  /** A list that couldn't be made out, kept beside the new one. */
+  private get damagedFile(): string {
+    return path.join(this.folder, 'roots.damaged.json');
+  }
+
   stateFile(id: string): string {
     if (!validRootId(id)) throw new Error('Not a root id');
     return path.join(this.folder, 'state', `${id}.json`);
@@ -84,13 +94,19 @@ export class FolderRootStore {
     }
   }
 
-  /** Temp and rename: a crash mid-write leaves the old file. */
+  /** Temp and rename: a crash mid-write leaves the old file. Synced first, or a power cut could leave an empty one. */
   private async writeAtomic(file: string, text: string): Promise<void> {
     await this.ready();
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const temp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
     try {
-      await writeFile(temp, text, { mode: 0o600 });
+      const handle = await open(temp, 'w', 0o600);
+      try {
+        await handle.writeFile(text);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
       await rename(temp, file);
     } catch (error) {
       await rm(temp, { force: true }).catch(() => {});
@@ -98,12 +114,32 @@ export class FolderRootStore {
     }
   }
 
+  /** Null: there is none yet. Throws when it's there and can't be read. */
+  private async readRootsFile(): Promise<string | null> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await readFile(this.rootsFile, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        if (attempt >= READ_TRIES) throw error;
+        await pause(READ_PAUSE_MS);
+      }
+    }
+  }
+
+  /**
+   * Throws when the list can't be read: taken for an empty one, the next change would write it
+   * back without the folders in it. One that makes no sense goes aside, and there's none.
+   */
   private async readAll(): Promise<StoredFolderRoot[]> {
+    const text = await this.readRootsFile();
+    if (text === null) return [];
     try {
-      const parsed = JSON.parse(await readFile(this.rootsFile, 'utf8')) as { roots?: unknown };
-      return Array.isArray(parsed.roots) ? parsed.roots.filter(validStored) : [];
-    } catch {
-      // None yet, or cut off: as good as none. The folders themselves are untouched.
+      const { roots } = JSON.parse(text) as { roots: unknown[] };
+      return roots.filter(validStored);
+    } catch (error) {
+      console.warn(`The list of synced folders is damaged and was put aside: ${(error as Error).message}`);
+      await rename(this.rootsFile, this.damagedFile);
       return [];
     }
   }
@@ -136,6 +172,8 @@ export class FolderRootStore {
       const gone = all.filter(match);
       if (gone.length > 0) await this.writeAll(all.filter((root) => !match(root)));
       for (const root of gone) await rm(this.stateFile(root.id), { force: true });
+      // It may name the same folders.
+      await rm(this.damagedFile, { force: true });
       return gone;
     });
   }
