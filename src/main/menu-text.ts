@@ -401,6 +401,19 @@ export function safeImageName(name: unknown, mimeType: unknown): string | null {
   return `${base || 'image'}.${extension}`;
 }
 
+/**
+ * What becomes of a download: null when it isn't one Save image started, else the name to save it
+ * under, or a refusal. `chain` is every address it went through, the one the user picked first.
+ */
+export function imageDownload(
+  download: { chain: readonly string[]; name: unknown; mimeType: unknown },
+  pending: Set<string>,
+  mayFetch: (url: string) => boolean,
+): { name: string | null } | null {
+  if (!pending.delete(download.chain[0])) return null;
+  return { name: download.chain.every(mayFetch) ? safeImageName(download.name, download.mimeType) : null };
+}
+
 const OPENABLE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:', 'sms:', 'xmpp:', 'webcal:']);
 
 /** Whether a link gets Open and Copy: something the OS can open, outside the app. */
