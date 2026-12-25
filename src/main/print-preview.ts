@@ -50,6 +50,7 @@ import { pdfFileName } from './menu-text';
 import { showMessageBox } from './message-box';
 import { native } from './native';
 import type { WindowsPrintResult } from './native-loader';
+import { tellPdfNotSaved } from './print';
 import {
   countPdfPages,
   defaultChoices,
@@ -694,8 +695,10 @@ export class PrintPreviews {
       this.hide(preview);
       try {
         await writeFile(answer.filePath, result.data);
-      } catch {
+      } catch (error) {
+        console.error('A PDF could not be saved:', error);
         this.close(preview, 'failed');
+        tellPdfNotSaved(preview.parent, answer.filePath);
         return true;
       }
       this.close(preview, 'saved');

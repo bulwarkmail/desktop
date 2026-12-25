@@ -12,6 +12,7 @@ const MUST_KEEP: Record<string, readonly string[]> = {
   contextSearchMail: ['{text}'],
   printPagesMany: ['{count}'],
   printPagesInvalid: ['{count}'],
+  printSaveFailedTitle: ['{name}'],
 };
 
 export function labelKeepsPlaceholders(key: string, value: string): boolean {
