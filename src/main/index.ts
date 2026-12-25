@@ -970,7 +970,7 @@ function openDeepLink(link: WindowLink): void {
   if (!linkLimit.allow(Date.now())) return;
   const target = `${windows.originUrl()}${appPathOfDeepLink(link)}`;
   if (link.kind === 'message') {
-    windows.open({ type: 'message', url: target, key: deepLinkWindowKey(link.emailId) });
+    windows.open({ type: 'message', url: target, key: deepLinkWindowKey(link) });
     return;
   }
   const main = windows.mainWindow();

@@ -145,8 +145,9 @@ export function appPathOfDeepLink(link: WindowLink): string {
 }
 
 /** The window a message link opens in: the one "Open in new window" uses for it (lib/popout/open.ts). */
-export function deepLinkWindowKey(emailId: string): string {
-  return `bulwark-message-${emailId.replace(/\W/g, '_')}`;
+export function deepLinkWindowKey(link: Extract<WindowLink, { kind: 'message' }>): string {
+  const name = [link.emailId, link.account ?? '', link.owner ?? ''].map((part) => part.replace(/\W/g, '_')).join('-').replace(/-+$/, '');
+  return `bulwark-message-${name}`;
 }
 
 /** A web page can fire links in a loop. Past this they're dropped. */
