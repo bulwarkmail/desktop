@@ -11,9 +11,11 @@ import { CHANNEL, type OsCommand, type OsSettings, type OsStatus, type OsSummary
 import { LinkRateLimit } from '../deep-link';
 import type { ManagedWindow } from '../windows';
 import type { FeatureContext } from './index';
-import { cleanSettingsPatch, currentOsSettings, defaultSettings, onlyMessageFiles, toastCopyText } from './os-rules';
+import { cleanSettingsPatch, currentOsSettings, defaultSettings, onlyMessageFiles, PAUSE_UNTIL_TURNED_ON, toastCopyText } from './os-rules';
 
 const EMPTY_SUMMARY: OsSummary = { unread: [], recent: [], nextEvent: null };
+/** How often to look whether a pause is over: one long timer may not count the computer's sleep. */
+const PAUSE_LOOK_MS = 60_000;
 
 /** What a main window's page has said since it loaded. */
 interface MainPage {
@@ -48,6 +50,7 @@ export class OsHub extends EventEmitter<{
   private lockState: 'unknown' | 'open' | 'page' | 'main' = 'unknown';
   private summaryNow: OsSummary = EMPTY_SUMMARY;
   private badgeNow = 0;
+  private pauseTimer: ReturnType<typeof setTimeout> | null = null;
   shortcutActive = false;
   /**
    * This start came from the login entry made for "Open again after a restart" alone: the
@@ -73,6 +76,7 @@ export class OsHub extends EventEmitter<{
   constructor(readonly ctx: FeatureContext) {
     super();
     this.setMaxListeners(20);
+    this.watchPause();
     ctx.windows.on('created', (managed) => {
       if (managed.type !== 'main') return;
       const { webContents } = managed.window;
@@ -97,6 +101,19 @@ export class OsHub extends EventEmitter<{
       if (next.open && this.lockState === 'unknown') this.setLockState('open');
       if (next.listens && !this.receiver) this.receive(next.contents, next.opensMessageFiles);
     });
+  }
+
+  /** Waits for the end of a pause to announce it: the tray's menu is built ahead. */
+  private watchPause(): void {
+    if (this.pauseTimer) clearTimeout(this.pauseTimer);
+    this.pauseTimer = null;
+    const until = this.pausedUntil();
+    if (until === null || until >= PAUSE_UNTIL_TURNED_ON) return;
+    this.pauseTimer = setTimeout(() => {
+      this.watchPause();
+      if (!this.pauseTimer) this.announce();
+    }, Math.min(until - Date.now(), PAUSE_LOOK_MS));
+    this.pauseTimer.unref?.();
   }
 
   private isMainPage(contents: WebContents): boolean {
@@ -141,6 +158,7 @@ export class OsHub extends EventEmitter<{
   setPaused(until: number | null): void {
     this.ctx.state.data.osPausedUntil = until;
     this.ctx.state.touch();
+    this.watchPause();
     this.announce();
   }
 

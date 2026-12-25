@@ -700,6 +700,16 @@ test.describe('two main windows', () => {
   });
 });
 
+test('the end of a pause is announced, also of one from the last run', async () => {
+  const windows = Object.assign(new EventEmitter(), { mainWindow: () => undefined, broadcast: () => {} });
+  const start = (data: object) => new OsHub({ windows, state: { data, touch() {}, save() {} }, showMain() {} } as unknown as FeatureContext);
+  const ended = (os: OsHub) => new Promise<number | null>((resolve) => os.once('status', (status) => resolve(status.pausedUntil)));
+  const os = start({});
+  os.setPaused(Date.now() + 200);
+  expect(await ended(os)).toBe(null);
+  expect(await ended(start({ osPausedUntil: Date.now() + 200 }))).toBe(null);
+});
+
 test.describe('a new message with parameters for a plugin', () => {
   const setup = () => {
     const sent: unknown[] = [];
