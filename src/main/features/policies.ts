@@ -34,6 +34,7 @@ import {
 } from '../../shared/policy-schema';
 import { NO_INTEGRATED_SIGN_IN } from '../client-auth';
 import { senderAllowed } from '../ipc';
+import { isRefusedPluginRequest } from '../navigation-rules';
 import type { PluginPolicyCheck } from '../plugins';
 import {
   REAL_REGISTRY_TARGETS,
@@ -372,15 +373,7 @@ function blockPluginsOnInstance(ctx: FeatureContext): void {
     const parsed = parseUrl(url);
     if (!parsed) return true;
     if (parsed.origin !== ctx.origin) return false;
-    if (mode === 'off' && parsed.pathname.startsWith('/plugin-sandbox')) return true;
-    const bundle = /^\/api\/admin\/plugins\/([^/]+)\/bundle$/.exec(parsed.pathname);
-    if (!bundle) return false;
-    try {
-      return !pluginAllowedByPolicy(mode, policies.snapshot.PluginAllowlist.value, decodeURIComponent(bundle[1]));
-    } catch {
-      // %E0 and the like: a name that can't be decoded is on no list.
-      return true;
-    }
+    return isRefusedPluginRequest(parsed.pathname, mode, (slug) => pluginAllowedByPolicy(mode, policies.snapshot.PluginAllowlist.value, slug));
   });
 }
 

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
 import { fingerprintOf, generateCertificate } from '../src/main/cert';
-import { externalOpenAllowed, isJmapProxyPath, isSsoStart, looksLikeProviderLogout, parse, shownHost, SHOWN_HOST_MAX, UNCLICKED_OPEN_MAX, UNCLICKED_OPEN_MS } from '../src/main/navigation-rules';
+import { externalOpenAllowed, isJmapProxyPath, isRefusedPluginRequest, isSsoStart, looksLikeProviderLogout, parse, shownHost, SHOWN_HOST_MAX, UNCLICKED_OPEN_MAX, UNCLICKED_OPEN_MS } from '../src/main/navigation-rules';
 import { isPrivateAddress, isPrivateHost, isRealHostname, serverOrigin } from '../src/main/server-address';
 import { CorsInjector } from '../src/main/cors';
 import { DIALOG_LIMITS } from '../src/main/dialog-window-rules';
@@ -175,6 +175,17 @@ test.describe('navigation rules', () => {
     const url = new URL('https://evil.example/authorize?redirect_uri=https://evil.example/cb');
     expect(isSsoStart(url, origin)).toBe(false);
     expect(isSsoStart(new URL('https://example.com/page'), origin)).toBe(false);
+  });
+
+  test('the plugin policy holds for a webmail under a path as well', () => {
+    const listed = (slug: string) => slug === 'notes';
+    for (const base of ['', '/mail', '/apps/mail']) {
+      expect(isRefusedPluginRequest(`${base}/plugin-sandbox-privileged`, 'off', () => false)).toBe(true);
+      expect(isRefusedPluginRequest(`${base}/plugin-sandbox`, 'allowlist', listed)).toBe(false);
+      expect(isRefusedPluginRequest(`${base}/api/admin/plugins/notes/bundle`, 'allowlist', listed)).toBe(false);
+      expect(isRefusedPluginRequest(`${base}/api/admin/plugins/other/bundle`, 'allowlist', listed)).toBe(true);
+      expect(isRefusedPluginRequest(`${base}/api/admin/plugins/other/bundle`, 'allowed', listed)).toBe(false);
+    }
   });
 
   test('the forwarding route is recognised, also after the URL parser tidied it', () => {

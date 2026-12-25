@@ -13,6 +13,24 @@ export function isJmapProxyPath(pathname: string): boolean {
   return pathname === '/__jmap' || pathname.startsWith('/__jmap/');
 }
 
+/**
+ * Whether a request on the webmail's own site is for a plugin the policy doesn't let run. The
+ * webmail can sit under a path of its own, which isn't known yet when its first requests go out,
+ * so its routes count wherever they are.
+ */
+export function isRefusedPluginRequest(pathname: string, mode: 'allowed' | 'allowlist' | 'off', allowed: (slug: string) => boolean): boolean {
+  if (mode === 'allowed') return false;
+  if (mode === 'off' && pathname.includes('/plugin-sandbox')) return true;
+  const bundle = /\/api\/admin\/plugins\/([^/]+)\/bundle$/.exec(pathname);
+  if (!bundle) return false;
+  try {
+    return !allowed(decodeURIComponent(bundle[1]));
+  } catch {
+    // %E0 and the like: a name that can't be decoded is on no list.
+    return true;
+  }
+}
+
 export function sameOrigin(url: URL | null, origin: string): boolean {
   return !!url && url.origin === origin;
 }
