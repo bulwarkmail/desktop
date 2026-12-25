@@ -317,18 +317,21 @@ export function setupEdit(hub: OsHub): EditHandle {
     return agreed !== undefined && agreed === versionOf(session, name);
   };
 
-  /** Before a session's folder goes: what was saved in it and can't be offered moves to Documents. */
-  const moveOut = async (session: LiveSession): Promise<void> => {
+  /**
+   * Before a session's folder goes: what was saved in it and can't be offered moves to Documents.
+   * True when it took time, in which the session's own file may have been saved: look again.
+   */
+  const moveOut = async (session: LiveSession): Promise<boolean> => {
     const { record } = session;
     const folder = folderOf(record);
-    if (hub.locked || record.closing === 'forced' || moving.has(folder) || sharesFolder(session)) return;
+    if (hub.locked || record.closing === 'forced' || moving.has(folder) || sharesFolder(session)) return false;
     const names = refusedOf(session).filter((name) => !isDropped(session, name));
-    if (names.length === 0) return;
+    if (names.length === 0) return false;
     moving.add(folder);
     try {
       const wanted = () => !hub.locked && sessions.has(record.id) && record.closing !== 'forced';
       const moved = await moveRefused(folder, names, app.getPath('documents'), { held: writerHolds, wanted });
-      if (moved.count === 0) return;
+      if (moved.count === 0) return true;
       const text = strings();
       driveNotice()?.(text.editMovedTitle, text.filesRescuedBody(moved.count, moved.folder), () => {
         void shell.openPath(moved.folder);
@@ -338,6 +341,7 @@ export function setupEdit(hub: OsHub): EditHandle {
     } finally {
       moving.delete(folder);
     }
+    return true;
   };
 
   /** A folder a program still holds: the poll tries it again. */
@@ -395,7 +399,7 @@ export function setupEdit(hub: OsHub): EditHandle {
     let removed = false;
     for (const session of [...sessions.values()]) {
       const { record } = session;
-      if (record.closing === 'release') await moveOut(session);
+      if (record.closing === 'release' && await moveOut(session)) await settle(session);
       // Saved or opened again, or gone, while files were moving.
       if (record.closing && sessions.has(record.id) && removeSession(session, record.closing)) removed = true;
     }
@@ -837,7 +841,7 @@ export function setupEdit(hub: OsHub): EditHandle {
     await settle(session);
     claims.delete(session.record.id);
     if (!isChanged(session.record)) {
-      await moveOut(session);
+      if (await moveOut(session)) await settle(session);
       // Taken up again while files were moving.
       if (claimedNow(session.record)) return;
     }
@@ -861,12 +865,17 @@ export function setupEdit(hub: OsHub): EditHandle {
     const session = typeof id === 'string' ? sessions.get(id) : undefined;
     if (hub.locked || !session || session.record.origin !== origin) return { held: [], refused: true };
     await settle(session);
-    if (isChanged(session.record)) {
+    const agreed = isChanged(session.record);
+    if (agreed) {
       const text = strings();
       const yes = await ask(text.editDiscardTitle.replaceAll('{name}', session.record.name), `${text.editDiscardDetail} ${text.editOutsideNote}`, text.editDiscardConfirm);
       if (!yes) return { held: [], refused: true };
     }
-    await moveOut(session);
+    if (await moveOut(session)) {
+      await settle(session);
+      // Saved while files were moving, and nobody was asked about that.
+      if (!agreed && isChanged(session.record)) return { held: [], refused: true };
+    }
     const gone = removeSession(session);
     announce();
     return { held: gone ? [] : heldNames(session) };
