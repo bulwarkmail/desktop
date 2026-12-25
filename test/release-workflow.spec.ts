@@ -434,6 +434,12 @@ test('only a push to main reaches the beta environment; a hand-pushed beta tag i
   expect(tagBranch).toMatch(/case "\$version" in\n\s+\*-\*\)\n\s+echo "::error title=Beta tag pushed by hand::[^\n]*"\n\s+exit 1/);
 });
 
+// GitHub keeps one waiting job per group and cancels it for a newer one: a stable release shares
+// its group with no beta.
+test('a stable release waits for no beta to publish, and no beta takes its place', () => {
+  expect(job('release')).toContain("    concurrency:\n      group: publish-${{ github.ref_type == 'tag' && github.ref || 'beta' }}-${{ github.repository }}\n      cancel-in-progress: false\n");
+});
+
 // Everything the signing step runs is code-owned, not a list that can miss a file (review 6, M1).
 test('CODEOWNERS names the owner for the whole tree', () => {
   const owners = readFileSync(path.join(ROOT, '.github', 'CODEOWNERS'), 'utf8').replace(/\r\n/g, '\n');

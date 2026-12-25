@@ -713,9 +713,10 @@ jobs:
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Once it starts, it finishes. A newer run's publish waits its turn.
+    # Once it starts, it finishes. A newer beta's publish waits its turn. A group holds one waiting
+    # job, and a newer one takes its place, so each stable tag has a group of its own.
     concurrency:
-      group: publish-${{ github.repository }}
+      group: publish-${{ github.ref_type == 'tag' && github.ref || 'beta' }}-${{ github.repository }}
       cancel-in-progress: false
     # Betas wait for nobody, as asked. A stable release only waits if someone has created this
     # environment with reviewers: see the README.
