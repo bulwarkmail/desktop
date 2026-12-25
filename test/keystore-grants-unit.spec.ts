@@ -35,7 +35,7 @@ function start(answer: ConsentAnswer = 'always', options: Partial<ConsentOptions
     now: () => time,
     ...options,
   });
-  return { state, asked, consent, idle: () => { time += UNWRAP_GRANT_IDLE_MS + 1; } };
+  return { state, asked, consent, idle: () => { time += UNWRAP_GRANT_IDLE_MS + 1; }, pass: (ms: number) => { time += ms; } };
 }
 
 test('Always allow survives idle, lock and restart, only for this site and certificate', async () => {
@@ -172,6 +172,16 @@ test('Deny at the rate limit takes back Always allow, even for a different messa
   for (let i = 0; i < RATE_CAP_PER_MINUTE; i++) await next.consent.forUse(SITE, CERT, 'unwrap', null, quiet);
   await expect(next.consent.forUse(SITE, CERT, 'unwrap', null, { message: 'one' })).rejects.toThrow('keystore:cancelled');
   await expect(start().consent.forUse(SITE, CERT, 'unwrap', null, { message: 'two', quiet: true })).rejects.toThrow('keystore:ask-first');
+});
+
+test('Deny at the rate limit ends the 15 minutes too, also for a different message once the rate is down', async () => {
+  const answers: ConsentAnswer[] = ['session', 'deny'];
+  const { consent, pass } = start('deny', { rememberUnwrap: () => false, ask: async () => answers.shift()! });
+  for (let i = 0; i < RATE_CAP_PER_MINUTE; i++) await consent.forUse(SITE, CERT, 'unwrap', null, { message: String(i) });
+  await expect(consent.forUse(SITE, CERT, 'unwrap', null, { message: 'one' })).rejects.toThrow('keystore:cancelled');
+  expect(answers).toEqual([]);
+  pass(61_000);
+  await expect(consent.forUse(SITE, CERT, 'unwrap', null, { message: 'two', quiet: true })).rejects.toThrow('keystore:ask-first');
 });
 
 test('a failed save grants nothing, a failed revocation blocks use and can be retried', async () => {

@@ -167,8 +167,14 @@ test.describe('bulwark: links only show things', () => {
     expect(commandFromUrl('bulwark://message/a@b.example/c')).toBeNull();
   });
 
+  test('a mail link with a long text opens', () => {
+    const url = `mailto:a@example.org?body=${encodeURIComponent('\u20ac'.repeat(64 * 1024))}`;
+    expect(commandFromUrl(url)).toEqual({ type: 'mailto', url });
+  });
+
   test('a huge link is refused', () => {
-    expect(commandFromUrl(`mailto:a@example.org?body=${'x'.repeat(9000)}`)).toBeNull();
+    expect(commandFromUrl(`mailto:a@example.org?body=${'x'.repeat(1024 * 1024)}`)).toBeNull();
+    expect(commandFromUrl(`webcal://example.org/${'x'.repeat(9000)}`)).toBeNull();
   });
 });
 
@@ -467,6 +473,11 @@ test.describe('toast', () => {
     expect((xml as string & { isWellFormed(): boolean }).isWellFormed()).toBe(true);
   });
 
+  test('a subject with a character XML does not allow keeps the rest', () => {
+    const xml = buildToastXml({ ...toast, body: 'Offer\ufffe for\uffff you\u0001' }, SECRET, true);
+    expect(xml).toContain('Offer for you');
+  });
+
   test('where the activator isn\'t known to answer, Reply opens the composer: no field to lose text in', () => {
     const xml = buildToastXml(toast, SECRET, false);
     expect(xml).not.toContain('<input');
@@ -624,6 +635,92 @@ test.describe('the lock in main', () => {
   });
 });
 
+test.describe('two main windows', () => {
+  const setup = () => {
+    const open: { type: string; window: { webContents: EventEmitter } }[] = [];
+    const windows = new EventEmitter() as EventEmitter & { mainWindow: () => unknown; broadcast: () => void };
+    windows.mainWindow = () => open[0]?.window;
+    windows.broadcast = () => {};
+    const os = new OsHub({ windows, state: { data: {}, touch() {}, save() {} }, showMain() {} } as unknown as FeatureContext);
+    const add = () => {
+      const sent: unknown[] = [];
+      const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, send: (_channel: string, command: unknown) => sent.push(command) });
+      const managed = { type: 'main', window: { webContents: contents } };
+      open.push(managed);
+      windows.emit('created', managed);
+      const load = () => {
+        contents.emit('did-navigate');
+        os.subscribe(contents as never, { messageFileWindows: true });
+        os.setLockedByPage(false, contents as never);
+      };
+      const close = () => {
+        open.splice(open.indexOf(managed), 1);
+        windows.emit('closed', managed);
+      };
+      return { contents, sent, load, close };
+    };
+    return { os, add };
+  };
+
+  test('opening a second one leaves the app open, reloading the first asks it again', () => {
+    const { os, add } = setup();
+    const first = add();
+    first.load();
+    const second = add();
+    second.load();
+    expect(os.locked).toBe(false);
+    first.contents.emit('did-navigate');
+    expect(os.locked).toBe(true);
+    // The first goes before it has said so again: the second is the main window, and has.
+    first.close();
+    expect(os.locked).toBe(false);
+  });
+
+  test('commands go to the window that is left when either one closes', () => {
+    const command = { type: 'navigate' as const, target: 'calendar' as const };
+    const one = setup();
+    const stays = one.add();
+    stays.load();
+    const extra = one.add();
+    extra.load();
+    extra.close();
+    one.os.dispatch(command);
+    expect(stays.sent).toEqual([command]);
+
+    const other = setup();
+    const goes = other.add();
+    goes.load();
+    const left = other.add();
+    left.load();
+    goes.close();
+    expect(other.os.messageFileWindows).toBe(true);
+    other.os.dispatch(command);
+    expect(left.sent).toEqual([command]);
+    expect(goes.sent).toEqual([]);
+  });
+
+  test('a lock ends what a page said before it', () => {
+    const { os, add } = setup();
+    const first = add();
+    first.load();
+    const second = add();
+    second.load();
+    os.setLockedByPage(true, second.contents as never);
+    first.close();
+    expect(os.locked).toBe(true);
+  });
+});
+
+test('the end of a pause is announced, also of one from the last run', async () => {
+  const windows = Object.assign(new EventEmitter(), { mainWindow: () => undefined, broadcast: () => {} });
+  const start = (data: object) => new OsHub({ windows, state: { data, touch() {}, save() {} }, showMain() {} } as unknown as FeatureContext);
+  const ended = (os: OsHub) => new Promise<number | null>((resolve) => os.once('status', (status) => resolve(status.pausedUntil)));
+  const os = start({});
+  os.setPaused(Date.now() + 200);
+  expect(await ended(os)).toBe(null);
+  expect(await ended(start({ osPausedUntil: Date.now() + 200 }))).toBe(null);
+});
+
 test.describe('a new message with parameters for a plugin', () => {
   const setup = () => {
     const sent: unknown[] = [];
@@ -763,6 +860,13 @@ test.describe('images made in code', () => {
 
 test.describe('start at login on Linux', () => {
   const onPath = (names: string[]) => (name: string) => names.includes(name);
+
+  test('a path with a space or another character with a meaning is written so that the desktop finds it', () => {
+    const exec = (file: string) => /^Exec=(.*)$/m.exec(linuxAutostartEntry(file))![1];
+    expect(exec('/home/a/Bulwark-1.2.3-x86_64.AppImage')).toBe(`/home/a/Bulwark-1.2.3-x86_64.AppImage ${LOGIN_FLAG}`);
+    expect(exec('/home/a/My Apps/Bulwark.AppImage')).toBe(`"/home/a/My Apps/Bulwark.AppImage" ${LOGIN_FLAG}`);
+    expect(exec('/home/a/100% $x/Bulwark')).toBe(`"/home/a/100%% \\\\$x/Bulwark" ${LOGIN_FLAG}`);
+  });
 
   test('a deb or rpm starts by the name it put on PATH', () => {
     for (const packageType of ['deb', 'rpm']) {

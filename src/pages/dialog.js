@@ -243,7 +243,7 @@ async function main() {
     }
     if (event.key === 'Tab') {
       // Tab goes round the card and nowhere else.
-      const stops = [...card.querySelectorAll('button:not([tabindex="-1"]), [tabindex="0"]')].filter((el) => el.offsetParent !== null);
+      const stops = [...card.querySelectorAll('button:not([tabindex="-1"]), input, [tabindex="0"]')].filter((el) => el.offsetParent !== null);
       if (stops.length === 0) return;
       const at = stops.indexOf(document.activeElement);
       event.preventDefault();

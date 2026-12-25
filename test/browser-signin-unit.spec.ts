@@ -457,6 +457,27 @@ test.describe('the password page, for a server with no OAuth', () => {
     await expect.poll(() => portState(port)).toBe('closed');
   });
 
+  test('a double click on the button is one attempt, and the last post gets its answer', async () => {
+    const { signIn, port, token, flowId } = await page();
+    const nonce = nonceOf((await raw(port, token)).body);
+    const next = signIn.nextPassword(flowId, OWNER);
+    const first = post(port, token, nonce);
+    await next;
+    const second = post(port, token, nonce);
+    // Answered once the second post took its place.
+    expect((await first).status).toBe(409);
+    signIn.answerPassword(flowId, OWNER, { ok: false, error: 'invalid_credentials' });
+    const wrong = await second;
+    expect(wrong.status).toBe(401);
+    expect(wrong.body).toContain(html(EN.wrongPassword));
+    // Nothing of the second post is left to try: what comes next is the next form's.
+    const after = signIn.nextPassword(flowId, OWNER);
+    const retry = post(port, token, nonceOf(wrong.body), {}, { username: 'a@example.org', password: 'right' });
+    expect(await after).toEqual({ ok: true, username: 'a@example.org', password: 'right' });
+    signIn.answerPassword(flowId, OWNER, { ok: true });
+    expect((await retry).status).toBe(200);
+  });
+
   test('asks for the code when the server wants one', async () => {
     const { signIn, port, token, flowId } = await page();
     const nonce = nonceOf((await raw(port, token)).body);

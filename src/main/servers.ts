@@ -154,6 +154,8 @@ export class ServerRegistry {
       const other = serverOrigin(url);
       if (!other?.startsWith('https:') || other === origin) continue;
       if (state.data.corsOrigins.includes(other) || this.declined.has(other) || this.asking.has(other)) continue;
+      // A yes would change nothing: the policy keeps every request from it.
+      if (this.options.isAllowedByPolicy && !this.options.isAllowedByPolicy(other)) continue;
       this.asking.add(other);
       try {
         const host = new URL(other).host;

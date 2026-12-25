@@ -40,6 +40,8 @@ function isReopenTabKey(value: string | null | undefined, platform: string): boo
 /** Same as HANDOFF_MAX_BYTES in the webmail: it wouldn't take more. */
 export const MAX_LAUNCH_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_URL_LENGTH = 8192;
+/** Room for the longest body the webmail takes from a mail link, 64 K characters, each of them up to nine percent-encoded. */
+const MAX_MAILTO_LENGTH = 640 * 1024;
 
 export function defaultSettings(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): OsSettings {
   // Plain GNOME has no tray at all: closing into nothing would look like a quit that isn't one.
@@ -267,7 +269,7 @@ export function focusAssistCheck(quietState: () => Promise<{ profile: number; no
 
 /** A mailto: or webcal: link. bulwark: links have their one parser, src/main/deep-link.ts. */
 export function commandFromUrl(raw: string): OsCommand | null {
-  if (raw.length > MAX_URL_LENGTH) return null;
+  if (raw.length > MAX_MAILTO_LENGTH) return null;
   let url: URL;
   try {
     url = new URL(raw);
@@ -275,6 +277,7 @@ export function commandFromUrl(raw: string): OsCommand | null {
     return null;
   }
   if (url.protocol === 'mailto:') return { type: 'mailto', url: raw };
+  if (raw.length > MAX_URL_LENGTH) return null;
   if (url.protocol === 'webcal:' || url.protocol === 'webcals:') return { type: 'webcal', url: raw };
   return null;
 }
@@ -494,8 +497,9 @@ export function safeDragFileName(name: unknown): string {
 function xml(raw: string): string {
   // A lone surrogate from a cut-off subject would make the whole toast invalid XML.
   const text = (raw as string & { toWellFormed(): string }).toWellFormed();
+  // The characters XML 1.0 leaves out: Windows refuses the whole toast for one of them.
   // eslint-disable-next-line no-control-regex
-  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/[&<>"']/g, (c: string) => `&#${c.charCodeAt(0)};`);
+  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '').replace(/[&<>"']/g, (c: string) => `&#${c.charCodeAt(0)};`);
 }
 
 export const REPLY_INPUT = 'reply';
@@ -843,7 +847,17 @@ export function linuxAutostartExec(facts: { appImage?: string; packageType?: str
   return facts.execPath;
 }
 
+/**
+ * A program in an entry's Exec line, by the Desktop Entry specification: quoted when it has a
+ * character with a meaning there, `%` doubled, and a backslash written twice once more, as in
+ * every string value of such a file.
+ */
+function desktopExecArg(arg: string): string {
+  const quoted = /[\s"'\\><~|&;$*?#()`]/.test(arg) ? `"${arg.replace(/["`$\\]/g, '\\$&')}"` : arg;
+  return quoted.replace(/\\/g, '\\\\').replace(/%/g, '%%');
+}
+
 /** The autostart entry where the OS has no login item API. */
 export function linuxAutostartEntry(exec: string): string {
-  return `[Desktop Entry]\nType=Application\nName=Bulwark\nExec=${exec} ${LOGIN_FLAG}\nIcon=bulwark\nX-GNOME-Autostart-enabled=true\nHidden=false\nNoDisplay=false\n`;
+  return `[Desktop Entry]\nType=Application\nName=Bulwark\nExec=${desktopExecArg(exec)} ${LOGIN_FLAG}\nIcon=bulwark\nX-GNOME-Autostart-enabled=true\nHidden=false\nNoDisplay=false\n`;
 }

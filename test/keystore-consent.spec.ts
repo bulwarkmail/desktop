@@ -241,12 +241,13 @@ test.describe('using a key', () => {
     expect(asked.at(-1)).toMatchObject({ kind: 'sign', overRate: false });
   });
 
-  test('past the cap, Deny stops it for the session', async () => {
+  test('past the cap, Deny stops that message for the session and asks again for the next', async () => {
     const { consent, asked } = harness(['session', 'deny']);
-    for (let use = 0; use < RATE_CAP_PER_MINUTE; use += 1) await consent.forUse(ORIGIN, CERT, 'unwrap', null);
-    await expect(consent.forUse(ORIGIN, CERT, 'unwrap', null)).rejects.toThrow(refused);
-    await expect(consent.forUse(ORIGIN, CERT, 'unwrap', null)).rejects.toThrow(refused);
+    for (let use = 0; use < RATE_CAP_PER_MINUTE; use += 1) await consent.forUse(ORIGIN, CERT, 'unwrap', null, { message: String(use) });
+    await expect(consent.forUse(ORIGIN, CERT, 'unwrap', null, { message: 'one' })).rejects.toThrow(refused);
+    await expect(consent.forUse(ORIGIN, CERT, 'unwrap', null, { message: 'one' })).rejects.toThrow(refused);
     expect(asked).toHaveLength(2);
+    await expect(consent.forUse(ORIGIN, CERT, 'unwrap', null, { message: 'two', quiet: true })).rejects.toThrow('keystore:ask-first');
   });
 
   test('repeated cancels at the OS prompt count as a Deny for that message, and a success resets the count', async () => {

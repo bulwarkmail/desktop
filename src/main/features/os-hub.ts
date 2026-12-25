@@ -9,10 +9,24 @@ import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { CHANNEL, type OsCommand, type OsSettings, type OsStatus, type OsSummary, type QuickComposeStatus } from '../../shared/bridge';
 import { LinkRateLimit } from '../deep-link';
+import type { ManagedWindow } from '../windows';
 import type { FeatureContext } from './index';
-import { cleanSettingsPatch, currentOsSettings, defaultSettings, onlyMessageFiles, toastCopyText } from './os-rules';
+import { cleanSettingsPatch, currentOsSettings, defaultSettings, onlyMessageFiles, PAUSE_UNTIL_TURNED_ON, toastCopyText } from './os-rules';
 
 const EMPTY_SUMMARY: OsSummary = { unread: [], recent: [], nextEvent: null };
+/** How often to look whether a pause is over: one long timer may not count the computer's sleep. */
+const PAUSE_LOOK_MS = 60_000;
+
+/** What a main window's page has said since it loaded. */
+interface MainPage {
+  contents: WebContents;
+  /** It said it's open, and nothing has locked since. */
+  open: boolean;
+  /** It listens to commands. */
+  listens: boolean;
+  /** It opens an .eml in a message window of its own (an older page shows it in the main window). */
+  opensMessageFiles: boolean;
+}
 
 export class OsHub extends EventEmitter<{
   settings: [OsSettings, Partial<OsSettings>];
@@ -26,7 +40,7 @@ export class OsHub extends EventEmitter<{
   private readonly defaults = defaultSettings(process.platform, process.env);
   private readonly pending: OsCommand[] = [];
   private receiver: WebContents | null = null;
-  /** The receiving page opens an .eml in a message window of its own (an older page shows it in the main window). */
+  /** The receiving page's `opensMessageFiles`. */
   private receiverOpensMessageFiles = false;
   /**
    * Fails closed. `unknown` until the main window's page has said, and again after it
@@ -36,6 +50,7 @@ export class OsHub extends EventEmitter<{
   private lockState: 'unknown' | 'open' | 'page' | 'main' = 'unknown';
   private summaryNow: OsSummary = EMPTY_SUMMARY;
   private badgeNow = 0;
+  private pauseTimer: ReturnType<typeof setTimeout> | null = null;
   shortcutActive = false;
   /**
    * This start came from the login entry made for "Open again after a restart" alone: the
@@ -53,24 +68,60 @@ export class OsHub extends EventEmitter<{
    * foreground, so a plain focus only flashes the taskbar button.
    */
   toFront: (() => void) | null = null;
+  /** Every main window's page. File > New window opens more of them, and any can become `mainWindow()`. */
+  private readonly mainPages = new Map<ManagedWindow, MainPage>();
   /** Any web page can fire `bulwark://new` in a loop, and each would take the focus. */
   private readonly newMessageLimit = new LinkRateLimit();
 
   constructor(readonly ctx: FeatureContext) {
     super();
     this.setMaxListeners(20);
+    this.watchPause();
     ctx.windows.on('created', (managed) => {
       if (managed.type !== 'main') return;
       const { webContents } = managed.window;
+      const page: MainPage = { contents: webContents, open: false, listens: false, opensMessageFiles: false };
+      this.mainPages.set(managed, page);
       // A new page listens anew. A route change in the page isn't a navigation here.
       webContents.on('did-navigate', () => {
+        page.open = false;
+        page.listens = false;
         if (this.receiver === webContents) this.receiver = null;
-        if (this.lockState === 'open') this.setLockState('unknown');
+        if (this.lockState === 'open' && this.isMainPage(webContents)) this.setLockState('unknown');
       });
     });
     ctx.windows.on('closed', (managed) => {
-      if (managed.type === 'main') this.receiver = null;
+      if (managed.type !== 'main') return;
+      const closed = this.mainPages.get(managed);
+      this.mainPages.delete(managed);
+      if (closed && this.receiver === closed.contents) this.receiver = null;
+      // Another main window takes over. Its page has said all this already and won't say it again.
+      const next = this.pageOfMainWindow();
+      if (!next) return;
+      if (next.open && this.lockState === 'unknown') this.setLockState('open');
+      if (next.listens && !this.receiver) this.receive(next.contents, next.opensMessageFiles);
     });
+  }
+
+  /** Waits for the end of a pause to announce it: the tray's menu is built ahead. */
+  private watchPause(): void {
+    if (this.pauseTimer) clearTimeout(this.pauseTimer);
+    this.pauseTimer = null;
+    const until = this.pausedUntil();
+    if (until === null || until >= PAUSE_UNTIL_TURNED_ON) return;
+    this.pauseTimer = setTimeout(() => {
+      this.watchPause();
+      if (!this.pauseTimer) this.announce();
+    }, Math.min(until - Date.now(), PAUSE_LOOK_MS));
+    this.pauseTimer.unref?.();
+  }
+
+  private isMainPage(contents: WebContents): boolean {
+    return this.ctx.windows.mainWindow()?.webContents === contents;
+  }
+
+  private pageOfMainWindow(): MainPage | undefined {
+    return [...this.mainPages.values()].find(({ contents }) => this.isMainPage(contents));
   }
 
   settings(): OsSettings {
@@ -107,6 +158,7 @@ export class OsHub extends EventEmitter<{
   setPaused(until: number | null): void {
     this.ctx.state.data.osPausedUntil = until;
     this.ctx.state.touch();
+    this.watchPause();
     this.announce();
   }
 
@@ -139,11 +191,15 @@ export class OsHub extends EventEmitter<{
    * which is why the app lock's own state is kept with setLockedByMain.
    */
   setLockedByPage(locked: boolean, contents: WebContents): void {
+    const pages = [...this.mainPages.values()];
     if (locked) {
+      for (const page of pages) page.open = false;
       if (this.lockState !== 'main') this.setLockState('page');
       return;
     }
-    if (this.lockState === 'main' || this.ctx.windows.mainWindow()?.webContents !== contents) return;
+    const page = pages.find((one) => one.contents === contents);
+    if (page) page.open = true;
+    if (this.lockState === 'main' || !this.isMainPage(contents)) return;
     this.setLockState('open');
   }
 
@@ -219,10 +275,15 @@ export class OsHub extends EventEmitter<{
 
   /** The main window's page says it listens. Only that page: pop-outs don't act on these. */
   subscribe(contents: WebContents, options?: unknown): void {
-    const main = this.ctx.windows.mainWindow();
-    if (!main || main.webContents !== contents) return;
+    const opensMessageFiles = !!options && typeof options === 'object' && (options as { messageFileWindows?: unknown }).messageFileWindows === true;
+    const page = [...this.mainPages.values()].find((one) => one.contents === contents);
+    if (page) Object.assign(page, { listens: true, opensMessageFiles });
+    if (this.isMainPage(contents)) this.receive(contents, opensMessageFiles);
+  }
+
+  private receive(contents: WebContents, opensMessageFiles: boolean): void {
     this.receiver = contents;
-    this.receiverOpensMessageFiles = !!options && typeof options === 'object' && (options as { messageFileWindows?: unknown }).messageFileWindows === true;
+    this.receiverOpensMessageFiles = opensMessageFiles;
     this.flush();
   }
 

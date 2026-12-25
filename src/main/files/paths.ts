@@ -109,7 +109,7 @@ export interface OverlapRules {
   appFolders: readonly string[];
   /** Folders that may not be picked, nor anything containing them, but what's inside is fine. */
   noContain: readonly string[];
-  /** Folders whose whole tree is off limits: the OS's own. */
+  /** Folders whose whole tree is off limits, but for the home folder and what's in a `noContain` folder: the OS's own. */
   system: readonly string[];
   /** Roots there already, both kinds. */
   roots: readonly string[];
@@ -129,7 +129,11 @@ export function overlapReason(folder: string, rules: OverlapRules): string | nul
   if (within(resolved, rules.home, platform)) return 'home';
   for (const root of rules.roots) if (within(root, resolved, platform) || within(resolved, root, platform)) return 'root';
   for (const own of rules.appFolders) if (own && (within(own, resolved, platform) || within(resolved, own, platform))) return 'app';
-  for (const system of rules.system) if (system && within(system, resolved, platform)) return 'system';
+  // Some Linux systems keep the home folders in /var and mount drives in /run/media.
+  const open = [rules.home, ...rules.noContain].filter((value) => value && within(value, resolved, platform));
+  for (const system of rules.system) {
+    if (system && within(system, resolved, platform) && !open.some((value) => within(system, value, platform))) return 'system';
+  }
   for (const folderOf of rules.noContain) if (folderOf && within(resolved, folderOf, platform)) return 'system';
   return null;
 }
@@ -152,6 +156,6 @@ export function systemFolders(platform: NodeJS.Platform, env: NodeJS.ProcessEnv,
   }
   return {
     system: ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/var', '/proc', '/sys', '/dev', '/boot', '/run', '/opt', '/snap', '/srv', '/root'],
-    noContain: ['/home', '/media', '/mnt', '/tmp'],
+    noContain: ['/home', '/var/home', '/media', '/run/media', '/mnt', '/tmp'],
   };
 }

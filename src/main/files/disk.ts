@@ -18,10 +18,11 @@
 
 import { randomBytes } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
-import { link, lstat, mkdir, open, readdir, realpath, rename, rm, statfs, unlink, utimes, type FileHandle } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readdir, realpath, rename, rm, statfs, unlink, utimes, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { FilesError, FilesExpect, FilesLocalEntry, FilesResult } from '../../shared/bridge';
 import { removeTree } from '../remove-tree';
+import { hasUnsyncedContent, isJunkName } from './drive-rescue';
 import { comparable, isTempName, joinRelative, splitRelative, TEMP_PREFIX } from './paths';
 import type { RegisteredRoot } from './registry';
 
@@ -84,6 +85,14 @@ export function entryOf(relative: string, stats: BigIntStats, placeholder?: File
   };
 }
 
+/** A file on the drive with content Files doesn't have, junk aside. */
+function isUnsynced({ kind, path: relative, placeholder }: FilesLocalEntry): boolean {
+  if (kind === 'directory' || isJunkName(path.posix.basename(relative))) return false;
+  return hasUnsyncedContent(placeholder ? { ...placeholder, placeholder: placeholder.identity !== null } : null);
+}
+
+const versionOf = (entry: FilesLocalEntry): string => `${entry.fileId} ${entry.size} ${entry.mtimeMs}`;
+
 export function validExpect(value: unknown): value is FilesExpect {
   const expect = value as FilesExpect;
   return !!expect && typeof expect === 'object' && typeof expect.fileId === 'string' && Number.isFinite(expect.size) && Number.isFinite(expect.mtimeMs);
@@ -134,6 +143,8 @@ export interface DiskOptions {
 
 export class FilesDisk {
   private readonly writes = new Map<string, Write>();
+  /** The drive: files a root's last scan showed with content Files doesn't have, by path, with the version it saw. */
+  private readonly seenUnsynced = new Map<string, Map<string, string>>();
   private readonly platform: NodeJS.Platform;
   private readonly now: () => number;
 
@@ -203,7 +214,7 @@ export class FilesDisk {
   /**
    * Everything under a folder, without links and without main's own temporary files. A folder
    * that can't be read fails the whole scan: leaving it out would read as everything in it
-   * deleted.
+   * deleted. The same when the folder itself went, or another took its place, meanwhile.
    */
   async scan(root: RegisteredRoot, under: unknown = ''): Promise<FilesResult<FilesLocalEntry[]>> {
     const found = await this.resolve(root, under ?? '', true);
@@ -215,7 +226,14 @@ export class FilesDisk {
     const walked = await this.walk(absolute, parts, async (child, childParts, childStats) => {
       entries.push(entryOf(joinRelative(childParts), childStats, this.placeholderOf(root, child)));
     });
-    return walked ? fail(walked) : ok(entries);
+    if (walked) return fail(walked);
+    const problem = await this.rootProblem(root);
+    if (problem) return fail(problem);
+    const now = await lstat(absolute, { bigint: true }).catch(() => null);
+    if (!now) return fail('missing');
+    if (fileIdOf(now) !== fileIdOf(stats)) return fail('inactive');
+    if (root.placeholderState && parts.length === 0) this.seenUnsynced.set(root.root.id, new Map(entries.filter(isUnsynced).map((entry) => [entry.path, versionOf(entry)])));
+    return ok(entries);
   }
 
   /** Every file and folder below, links and temporary files left out. Answers the first error. */
@@ -342,7 +360,9 @@ export class FilesDisk {
   /**
    * A folder root's file or folder goes to the OS's trash, and to a plain delete when there's
    * none or it refused (`deleted` says which). A folder with a link anywhere in it is refused:
-   * a delete must never reach through one.
+   * a delete must never reach through one. The drive has no trash, so a folder there is
+   * `changed` when a file in it holds something Files doesn't have and the page's last scan
+   * didn't show it so: the folder's own facts don't tell.
    */
   async remove(root: RegisteredRoot, relative: unknown, expect: unknown): Promise<FilesResult<'trash' | 'deleted'>> {
     if (relative === '') return fail('denied');
@@ -354,9 +374,16 @@ export class FilesDisk {
     if (expect && expectProblem(stats, expect as FilesExpect)) return fail('changed');
     if (stats.isDirectory()) {
       let links = 0;
-      const walked = await this.walk(absolute, [], async () => {}, { links: () => { links += 1; } });
+      let unsynced = false;
+      const seen = this.seenUnsynced.get(root.root.id);
+      const walked = await this.walk(absolute, found.value.parts, async (child, childParts, childStats) => {
+        if (!root.placeholderState) return;
+        const entry = entryOf(joinRelative(childParts), childStats, this.placeholderOf(root, child));
+        if (isUnsynced(entry) && seen?.get(entry.path) !== versionOf(entry)) unsynced = true;
+      }, { links: () => { links += 1; } });
       if (links > 0) return fail('outside');
       if (walked) return fail(walked);
+      if (unsynced) return fail('changed');
     }
     if (root.root.kind === 'folder' && this.options.trash) {
       try {
@@ -398,7 +425,8 @@ export class FilesDisk {
     const temp = path.join(folder, `${TEMP_PREFIX}${randomBytes(8).toString('hex')}`);
     let handle: FileHandle;
     try {
-      handle = await open(temp, 'wx');
+      // A new version of a file: only this user's until it has that file's permissions (commitWrite).
+      handle = await open(temp, 'wx', stats ? 0o600 : 0o666);
     } catch (error) {
       return fail(errorOf(error, this.platform));
     }
@@ -464,6 +492,8 @@ export class FilesDisk {
       if (stats?.isDirectory()) return fail('exists');
       const problem = expectProblem(stats, write.expect);
       if (problem) return fail(problem);
+      // Windows has none of these. Nor has a FAT disk, which may refuse.
+      if (stats && this.platform !== 'win32') await chmod(write.temp, Number(stats.mode & 0o777n)).catch(() => {});
       try {
         await this.putInPlace(write, absolute);
       } catch (error) {

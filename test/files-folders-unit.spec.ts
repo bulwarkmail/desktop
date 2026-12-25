@@ -1,11 +1,11 @@
 // Files on this computer, main's disk side, with no Electron: paths, which folders may be a
 // root, the disk calls against temporary folders, the watcher's batches, the read URLs, and
 // what removing, the policy and a wipe take. Only temporary folders.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import type { FilesExpect, FilesLocalEntry, FilesResult } from '../src/shared/bridge';
+import type { FilesExpect, FilesLocalEntry, FilesPlaceholderState, FilesResult } from '../src/shared/bridge';
 import { FilesDisk } from '../src/main/files/disk';
 import { FolderRoots } from '../src/main/files/folder-roots';
 import { isLockFileName, overlapReason, splitRelative, systemFolders, TEMP_PREFIX, type OverlapRules } from '../src/main/files/paths';
@@ -141,6 +141,14 @@ test.describe('which folders may be a root', () => {
     expect(overlapReason('/home', linux)).toBe('home');
     expect(overlapReason('/', linux)).toBe('volume');
   });
+
+  test('Linux with the home folders in /var and drives in /run/media: those can be picked, the rest of both can\'t', () => {
+    const atomic = { platform: 'linux' as const, home: '/var/home/ann', appFolders: ['/var/home/ann/.config/Bulwark'], roots: [], ...systemFolders('linux', {}, '/var/home/ann') };
+    for (const folder of ['/var/home/ann/Sync', '/run/media/ann/USB/Projects', '/run/media/ann/USB']) expect(overlapReason(folder, atomic)).toBeNull();
+    for (const folder of ['/var', '/var/home', '/var/home/ann']) expect(overlapReason(folder, atomic)).toBe('home');
+    for (const folder of ['/var/lib/flatpak', '/var/homes', '/run', '/run/media', '/run/user/1000', '/etc']) expect(overlapReason(folder, atomic)).toBe('system');
+    expect(overlapReason('/var/home/ann/.config/Bulwark/files', atomic)).toBe('app');
+  });
 });
 
 test.describe('on the disk', () => {
@@ -186,6 +194,24 @@ test.describe('on the disk', () => {
     // Up front too: expecting nothing where something is.
     expect(errorOf(await disk.beginWrite(root, 'report.txt', { expect: null, mtimeMs: 1, size: 1 }))).toBe('exists');
     expect(tempsIn(dir)).toEqual([]);
+  });
+
+  test('a new version of a file keeps its permissions, and a new file gets the usual ones', async () => {
+    test.skip(process.platform === 'win32', 'Windows has no such permissions');
+    const dir = tempFolder('mode');
+    const root = rootAt(dir);
+    const disk = diskFor(root);
+    const modeOf = (name: string) => statSync(path.join(dir, name)).mode & 0o777;
+    writeFileSync(path.join(dir, 'usual.txt'), 'x');
+    for (const [name, mode] of [['private.txt', 0o600], ['script.sh', 0o755]] as const) {
+      writeFileSync(path.join(dir, name), 'old');
+      chmodSync(path.join(dir, name), mode);
+      value(await writeFile(disk, root, name, 'from Files', expectOf(value(await disk.stat(root, name))!)));
+      expect(readFileSync(path.join(dir, name), 'utf8')).toBe('from Files');
+      expect(modeOf(name), name).toBe(mode);
+    }
+    value(await writeFile(disk, root, 'new.txt', 'from Files'));
+    expect(modeOf('new.txt')).toBe(modeOf('usual.txt'));
   });
 
   test('a write past its size is cut off, and an aborted one leaves nothing', async () => {
@@ -251,6 +277,33 @@ test.describe('on the disk', () => {
     expect(driveTrashed).toEqual([]);
   });
 
+  test("a drive folder stays while a file in it holds what Files doesn't have", async () => {
+    const dir = tempFolder('drive-remove');
+    mkdirSync(path.join(dir, 'Project', 'sub'), { recursive: true });
+    for (const file of ['a.txt', 'sub/b.txt', 'sub/~$b.docx']) writeFileSync(path.join(dir, 'Project', file), 'text');
+    const synced = { identity: 'node', inSync: true, hydrated: true, pin: 'unspecified' as const };
+    const states: Record<string, FilesPlaceholderState> = { 'a.txt': synced, 'b.txt': synced, '~$b.docx': { ...synced, identity: null, inSync: false } };
+    const root: RegisteredRoot = { ...rootAt(dir, 'drive'), placeholderState: (absolute) => states[path.basename(absolute)] ?? null };
+    const disk = diskFor(root);
+    const folder = expectOf(value(await disk.stat(root, 'Project'))!);
+
+    // Edited in place, a level down: the folder itself looks the same.
+    states['b.txt'] = { ...synced, inSync: false };
+    expect(errorOf(await disk.remove(root, 'Project', folder))).toBe('changed');
+    // Made here and never uploaded.
+    states['b.txt'] = { ...synced, identity: null, inSync: false };
+    expect(errorOf(await disk.remove(root, 'Project', folder))).toBe('changed');
+    expect(existsSync(path.join(dir, 'Project', 'a.txt'))).toBe(true);
+
+    // The page saw it like that and still wants the folder gone; what's saved after that it hasn't seen.
+    value(await disk.scan(root));
+    writeFileSync(path.join(dir, 'Project', 'sub', 'b.txt'), 'saved after the scan');
+    expect(errorOf(await disk.remove(root, 'Project', folder))).toBe('changed');
+    value(await disk.scan(root));
+    expect(value(await disk.remove(root, 'Project', folder))).toBe('deleted');
+    expect(existsSync(path.join(dir, 'Project'))).toBe(false);
+  });
+
   test('a link or junction is outside: not listed, not read through, not written or deleted through', async () => {
     const dir = tempFolder('links');
     const elsewhere = tempFolder('elsewhere');
@@ -304,6 +357,33 @@ test.describe('on the disk', () => {
     value(await disk.commitWrite(active));
     expect(tempsIn(path.join(dir, 'deep'))).toEqual([]);
     expect(await disk.cleanTemps(rootAt(path.join(dir, 'not-there')))).toBe(-1);
+  });
+
+  test('a folder that is renamed, unplugged or replaced while a scan runs gives no list', async () => {
+    const dir = tempFolder('goes');
+    const inUse = path.join(dir, 'synced');
+    const aside = path.join(dir, 'renamed');
+    mkdirSync(inUse);
+    for (const file of ['a.txt', 'b.txt', 'c.txt']) writeFileSync(path.join(inUse, file), 'x');
+    // The first file the scan comes to: the folder goes, and with `then` something else is there.
+    const scanWhile = (then?: () => void) => {
+      let looked = false;
+      const root: RegisteredRoot = {
+        ...rootAt(inUse),
+        placeholderState: () => {
+          if (!looked) {
+            renameSync(inUse, aside);
+            then?.();
+          }
+          looked = true;
+          return null;
+        },
+      };
+      return diskFor(root).scan(root);
+    };
+    expect(errorOf(await scanWhile())).toBe('inactive');
+    renameSync(aside, inUse);
+    expect(errorOf(await scanWhile(() => mkdirSync(inUse)))).toBe('inactive');
   });
 
   test('a paused root or one that\'s gone answers inactive', async () => {
@@ -541,6 +621,24 @@ test.describe('the folders, the policy and a wipe', () => {
     expect(await store.loadState(root.id)).toBeNull();
     expect(errorOf(await disk.commitWrite(write))).toBe('missing');
     expect(readdirSync(picked)).toEqual(['mine.txt']);
+  });
+
+  test("a list that can't be read isn't written over, and a damaged one goes aside", async () => {
+    const { data, store, folders } = await world();
+    const list = path.join(data, 'files-sync', 'roots.json');
+    const request = { account: 'acct-1', remoteId: null, remoteLabel: 'Files' };
+    const first = await folders.add(tempFolder('list1'), request);
+    // Another program holds it: here, no right to read it.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      chmodSync(list, 0o000);
+      await expect(folders.add(tempFolder('list2'), request)).rejects.toThrow();
+      chmodSync(list, 0o600);
+      expect((await store.list()).map((stored) => stored.id)).toEqual([first.id]);
+    }
+    writeFileSync(list, '{"roots":[{"id"');
+    const second = await folders.add(tempFolder('list3'), request);
+    expect((await store.list()).map((stored) => stored.id)).toEqual([second.id]);
+    expect(readFileSync(path.join(data, 'files-sync', 'roots.damaged.json'), 'utf8')).toBe('{"roots":[{"id"');
   });
 
   test('pausing is kept, and stops writes going on', async () => {

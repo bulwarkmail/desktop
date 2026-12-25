@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { expect, test } from '@playwright/test';
 import { build, type Plugin } from 'esbuild';
 import { CHANNEL, type UpdateState } from '../src/shared/bridge';
+import { linuxAutostartEntry } from '../src/main/features/os-rules';
 import { fromBase64, toBase64 } from '../src/main/pqc/bytes';
 import { expectedManifestNames, newSigningKey, signManifest } from '../src/main/update-signature';
 import type { UpdaterHarness } from './support/updater-stubs';
@@ -84,6 +85,10 @@ interface Lib {
   feeds: { provider: string; url?: string }[];
   /** The next this many reads of the executor throw. */
   throwOnExecutor: number;
+  /** A check has its answer only once this settles. */
+  hold?: Promise<void>;
+  /** The AppImage's path after the install, when it gets another name. */
+  renamed?: string;
 }
 
 interface Run {
@@ -311,6 +316,61 @@ test('the page\'s own link to the release goes out as the page\'s, the menu\'s a
   const release = 'https://github.com/bulwarkmail/desktop/releases/tag/v9.9.9';
   expect(run.harness.opened).toEqual([release, release]);
   expect(run.harness.openedFor).toEqual([{ from: FROM_PAGE.sender, origin: 'https://mail.example' }, null]);
+});
+
+test('an install that gives the AppImage another name keeps start at login', async () => {
+  const config = mkdtempSync(path.join(work, 'config-'));
+  const entry = path.join(config, 'autostart', 'bulwark.desktop');
+  const before = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = config;
+  try {
+    const run = await start({ sig: 'good', install: true });
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, linuxAutostartEntry(process.env.APPIMAGE!));
+    run.lib.renamed = '/home/a/Bulwark-9.9.9-x86_64.AppImage';
+    await run.handlers[CHANNEL.updatesCheck]();
+    await expect.poll(() => last(run).status).toBe('ready');
+    run.handlers[CHANNEL.updatesRestart]();
+    for (const listener of run.harness.appEvents['will-quit'] ?? []) listener();
+    expect(readFileSync(entry, 'utf8')).toBe(linuxAutostartEntry(run.lib.renamed));
+  } finally {
+    if (before === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = before;
+  }
+});
+
+test('leaving beta during a check downloads nothing of beta, and asks again for stable', async () => {
+  const run = await start({ sig: 'good', install: true, channel: 'beta', version: '2.0.0-beta.1', feed: atomFeed('v2.0.0-beta.1') });
+  let answer = () => {};
+  run.lib.hold = new Promise((resolve) => (answer = resolve));
+  const first = run.handlers[CHANNEL.updatesCheck]();
+  await expect.poll(() => run.lib.checks).toBe(1);
+  const change = run.handlers[CHANNEL.updatesSetChannel](FROM_PAGE, undefined, 'stable');
+  await expect.poll(() => run.states.at(-1)?.channel).toBe('stable');
+  answer();
+  await Promise.all([first, change]);
+  expect(run.lib.downloads).toBe(0);
+  expect(run.lib.checks).toBe(2);
+  expect(last(run).status).toBe('up-to-date');
+});
+
+test('updates turned off by policy during a check download nothing, and go on once they are allowed again', async () => {
+  const run = await start({ sig: 'good', install: true });
+  let answer = () => {};
+  run.lib.hold = new Promise((resolve) => (answer = resolve));
+  const check = run.handlers[CHANNEL.updatesCheck]();
+  await expect.poll(() => run.lib.checks).toBe(1);
+  run.harness.autoUpdate = false;
+  run.harness.policyChanged!();
+  answer();
+  await check;
+  expect(run.lib.downloads).toBe(0);
+  expect(last(run).status).toBe('off');
+  run.harness.autoUpdate = true;
+  run.harness.policyChanged!();
+  await run.handlers[CHANNEL.updatesCheck]();
+  await expect.poll(() => last(run).status).toBe('ready');
+  expect(run.lib.downloads).toBe(1);
 });
 
 test('a Windows installer nothing could check is offered as a download, and fetched once', async () => {

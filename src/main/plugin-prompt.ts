@@ -1,16 +1,29 @@
 /** What the install prompt says. No Electron at runtime here, so tests can load it. */
 
 import type { MessageBoxOptions } from 'electron';
+import { oneLine } from './dialog-window-rules';
+
+/** For a name, and for what a permission is called. */
+const MAX_TEXT = 100;
+/** Characters for the list of permissions, and for what an update adds: with all the rest they fit in what the dialog shows (DIALOG_LIMITS.message). */
+const PERMISSIONS_ROOM = 900;
+const ADDED_ROOM = 400;
 
 export interface PromptText {
   pluginInstallTitle: (name: string) => string;
-  pluginPublisher: (publisher: string, verified: boolean) => string;
+  pluginPublisher: (publisher: string) => string;
+  /** A line of its own, always there: a publisher picks the name above it. */
+  pluginVerified: string;
+  pluginNotVerified: string;
+  pluginGithub: (login: string) => string;
   pluginNoPublisher: string;
   pluginPermissions: string;
   pluginNoPermissions: string;
   pluginPrivileged: string;
   /** What `keystore` is called when the server's list has no text for it. */
   pluginKeystore: string;
+  /** Below a list that is too long to show. */
+  pluginMorePermissions: (count: number) => string;
   /** Above what an update adds. */
   pluginNewPermissions: string;
   install: string;
@@ -35,6 +48,7 @@ export interface PluginDetail {
 export interface PluginFacts {
   name: string;
   publisher: string | null;
+  githubLogin: string | null;
   verified: boolean;
   /** Text where the server has one, the permission's own name otherwise. */
   permissions: string[];
@@ -52,8 +66,9 @@ function stringList(value: unknown): string[] {
 
 export function pluginFacts(detail: PluginDetail, slug: string): PluginFacts {
   const author = detail.extension?.author;
-  const nameOf = (value: unknown) => (typeof value === 'string' && value ? value : null);
-  const version = nameOf(detail.preview?.version);
+  // One line each: a break in one could pass for a line of the prompt.
+  const nameOf = (value: unknown) => oneLine(value, MAX_TEXT) || null;
+  const version = typeof detail.preview?.version === 'string' && detail.preview.version ? detail.preview.version : null;
   const privileged = detail.bundle?.manifest?.tier === 'privileged';
   const details = detail.extension?.permissionDetails ?? [];
   const titles = new Map<string, string>();
@@ -68,12 +83,14 @@ export function pluginFacts(detail: PluginDetail, slug: string): PluginFacts {
   const declared = [...new Set([...stringList(detail.bundle?.manifest?.permissions), ...stringList(detail.bundle?.manifest?.optionalPermissions)])]
     .filter((id) => id !== 'keystore' || privileged);
   const ids = [...new Set([...titles.keys(), ...declared])].filter((id) => id !== 'keystore' || privileged);
-  const titleOf = (id: string) => titles.get(id) ?? id;
+  const shown = (value: string) => nameOf(value) ?? '?';
+  const titleOf = (id: string) => shown(titles.get(id) ?? id);
   return {
     name: nameOf(detail.extension?.name) ?? nameOf(detail.bundle?.manifest?.name) ?? slug,
     publisher: nameOf(author?.displayName) ?? nameOf(author?.githubLogin),
+    githubLogin: nameOf(author?.githubLogin),
     verified: author?.verified === true,
-    permissions: [...untitled, ...ids.map(titleOf)],
+    permissions: [...untitled.map(shown), ...ids.map(titleOf)],
     permissionIds: ids,
     added: stringList(detail.bundle?.addedPermissions).filter((id) => ids.includes(id)).map(titleOf),
     privileged,
@@ -84,12 +101,29 @@ export function pluginFacts(detail: PluginDetail, slug: string): PluginFacts {
 export function pluginPrompt(facts: PluginFacts, text: PromptText): MessageBoxOptions {
   const named = (permission: string) => (permission === 'keystore' ? text.pluginKeystore : permission);
   const bullet = (permission: string) => `• ${named(permission)}`;
+  const bullets = (permissions: readonly string[], room: number) => {
+    const lines: string[] = [];
+    for (const line of permissions.map(bullet)) {
+      room -= line.length + 1;
+      if (room < 0) break;
+      lines.push(line);
+    }
+    const more = permissions.length - lines.length;
+    return more > 0 ? [...lines, text.pluginMorePermissions(more)] : lines;
+  };
+  const publisher = facts.publisher
+    ? [
+        text.pluginPublisher(facts.publisher),
+        facts.verified ? text.pluginVerified : text.pluginNotVerified,
+        ...(!facts.verified && facts.githubLogin ? [text.pluginGithub(facts.githubLogin)] : []),
+      ]
+    : [text.pluginNoPublisher];
   const lines = [
-    facts.publisher ? text.pluginPublisher(facts.publisher, facts.verified) : text.pluginNoPublisher,
+    ...(facts.privileged ? [text.pluginPrivileged, ''] : []),
+    ...publisher,
     '',
-    ...(facts.permissions.length > 0 ? [text.pluginPermissions, ...facts.permissions.map(bullet)] : [text.pluginNoPermissions]),
-    ...(facts.added.length > 0 ? ['', text.pluginNewPermissions, ...facts.added.map(bullet)] : []),
-    ...(facts.privileged ? ['', text.pluginPrivileged] : []),
+    ...(facts.permissions.length > 0 ? [text.pluginPermissions, ...bullets(facts.permissions, PERMISSIONS_ROOM)] : [text.pluginNoPermissions]),
+    ...(facts.added.length > 0 ? ['', text.pluginNewPermissions, ...bullets(facts.added, ADDED_ROOM)] : []),
   ];
   return {
     type: facts.privileged ? 'warning' : 'question',

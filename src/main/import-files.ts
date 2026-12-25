@@ -17,7 +17,8 @@
  *   be the path that was confirmed, inside its root. Swapping a folder for a link after
  *   confirming gets 403.
  * - A 404 is only for what is really gone, since the import moves past it for good. A file
- *   that can't be read right now gets a 503, and the page tries again.
+ *   that can't be read right now gets a 503, and the page tries again. So does a confirmed
+ *   file or folder that isn't there: a network drive that dropped out looks the same.
  * - Nothing in the request path touches the disk synchronously: a network path must not be
  *   able to hold main.
  * - Maildir messages are looked up by position in the confirmed folder's own listing.
@@ -203,7 +204,12 @@ export class ImportGrants {
     return new Response(null, { status, headers: this.headers() });
   }
 
-  private async handleFor(grant: Grant): Promise<FileHandle | null> {
+  /** 403 is final. What may only be out of reach for a moment is worth another try. */
+  private refuseFor(failure: ValidationFailure): Response {
+    return this.refuse(failure === 'in-use' || failure === 'gone' ? 503 : 403);
+  }
+
+  private async handleFor(grant: Grant): Promise<FileHandle | ValidationFailure> {
     const known = this.handles.get(grant.token);
     if (known) {
       // Most recently used last, so the oldest closes first.
@@ -211,7 +217,8 @@ export class ImportGrants {
       this.handles.set(grant.token, known);
       return known;
     }
-    if (await validateConfirmed(grant.file)) return null;
+    const failure = await validateConfirmed(grant.file);
+    if (failure) return failure;
     const handle = await open(grant.file.path, 'r');
     this.handles.set(grant.token, handle);
     if (this.handles.size > MAX_OPEN) {
@@ -220,6 +227,12 @@ export class ImportGrants {
       await oldestHandle.close().catch(() => undefined);
     }
     return handle;
+  }
+
+  /** A handle that failed once can stay broken, as after a lost connection: the next read opens the file again. */
+  private forget(token: string, handle: FileHandle): void {
+    if (this.handles.get(token) === handle) this.handles.delete(token);
+    void handle.close().catch(() => undefined);
   }
 
   private async serveRange(grant: Grant, range: string | null): Promise<Response> {
@@ -232,12 +245,17 @@ export class ImportGrants {
     const length = end - start + 1;
     if (length > MAX_RANGE) return this.refuse(416);
     const handle = await this.handleFor(grant);
-    if (!handle) return this.refuse(403);
-    // Thunderbird compacted the folder: positions mean nothing any more. Appending is harmless.
-    if ((await handle.stat()).size < grant.size) return this.refuse(409);
+    if (typeof handle === 'string') return this.refuseFor(handle);
     const bytes = Buffer.allocUnsafe(length);
-    const { bytesRead } = await handle.read(bytes, 0, length, start);
-    if (bytesRead !== length) return this.refuse(409);
+    try {
+      // Thunderbird compacted the folder: positions mean nothing any more. Appending is harmless.
+      if ((await handle.stat()).size < grant.size) return this.refuse(409);
+      const { bytesRead } = await handle.read(bytes, 0, length, start);
+      if (bytesRead !== length) return this.refuse(409);
+    } catch (error) {
+      this.forget(grant.token, handle);
+      throw error;
+    }
     return new Response(bytes, {
       status: 206,
       headers: this.headers({ 'content-range': `bytes ${start}-${end}/${grant.size}`, 'content-length': String(length) }),
@@ -248,8 +266,7 @@ export class ImportGrants {
     const entry = grant.entries?.[index];
     if (!entry) return this.refuse(404);
     const failure = await validateConfirmed(grant.file);
-    if (failure === 'in-use') return this.refuse(503);
-    if (failure) return this.refuse(403);
+    if (failure) return this.refuseFor(failure);
     const target = path.join(grant.file.path, 'cur', entry.name);
     try {
       // A message replaced by a link is not a message.

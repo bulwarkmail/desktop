@@ -109,7 +109,6 @@ export interface CrashRun {
 }
 
 const RUNS_FILE = 'runs.json';
-const MAX_RUNS = 50;
 
 export function crashPageOf(origin: string): string {
   return createHash('sha256').update(origin).digest('hex').slice(0, 16);
@@ -124,11 +123,22 @@ export function readCrashRuns(dir: string): CrashRun[] {
   }
 }
 
+/**
+ * The runs that still say whose a crash file is, oldest first: those within the age a crash file
+ * can reach, the one that was going on when that age began, and of several in a row for one page
+ * the first.
+ */
+function neededRuns(runs: readonly CrashRun[], now: number): CrashRun[] {
+  const ordered = [...runs].sort((a, b) => a.at - b.at);
+  const first = ordered.findLastIndex((run) => run.at <= now - CRASH_LIMITS.ageMs);
+  return ordered.slice(Math.max(first, 0)).filter((run, index, all) => run.page !== all[index - 1]?.page);
+}
+
 /** This run is for `origin`: noted at its start, the newest last. */
 export function noteCrashRun(dir: string, origin: string, at = Date.now()): void {
   try {
     mkdirSync(dir, { recursive: true });
-    const runs = [...readCrashRuns(dir), { page: crashPageOf(origin), at }].slice(-MAX_RUNS);
+    const runs = neededRuns([...readCrashRuns(dir), { page: crashPageOf(origin), at }], at);
     writeFileSync(path.join(dir, RUNS_FILE), JSON.stringify(runs));
   } catch (error) {
     console.warn('The crash files\' run list could not be written:', error);

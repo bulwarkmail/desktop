@@ -309,7 +309,8 @@ export class KeystoreConsent {
       onDeny: () => {
         if (use === 'unwrap') {
           this.refuseMessage(messageKey);
-          if (this.options.saved?.has(origin, certificate.id)) this.forgetUnwrap(origin, certificate.id);
+          // Also the 15 minutes: they'd count again for the next message once the rate is down.
+          this.forgetUnwrap(origin, certificate.id);
         }
         this.noteDenial(key);
       },

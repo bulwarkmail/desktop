@@ -12,6 +12,7 @@ import { fingerprintOf, generateCertificate } from '../src/main/cert';
 import { externalOpenAllowed, isJmapProxyPath, isSsoStart, looksLikeProviderLogout, parse, shownHost, SHOWN_HOST_MAX, UNCLICKED_OPEN_MAX, UNCLICKED_OPEN_MS } from '../src/main/navigation-rules';
 import { isPrivateAddress, isPrivateHost, isRealHostname, serverOrigin } from '../src/main/server-address';
 import { CorsInjector } from '../src/main/cors';
+import { DIALOG_LIMITS } from '../src/main/dialog-window-rules';
 import { pluginFacts, pluginPrompt, type PromptText } from '../src/main/plugin-prompt';
 import { serverEnv, profilePaths } from '../src/main/profile';
 import { findHomePaths, findProblems, guardPackage, scrubPaths } from '../scripts/package-guard.mjs';
@@ -898,13 +899,17 @@ test.describe('/__jmap redirects between servers', () => {
 test.describe('the install prompt', () => {
   const text: PromptText = {
     pluginInstallTitle: (name) => `Install ${name}?`,
-    pluginPublisher: (publisher, verified) => `By ${publisher}${verified ? ' (verified)' : ''}`,
+    pluginPublisher: (publisher) => `By ${publisher}`,
+    pluginVerified: 'Verified',
+    pluginNotVerified: 'Not verified',
+    pluginGithub: (login) => `GitHub: ${login}`,
     pluginNoPublisher: 'No publisher',
     pluginPermissions: 'It asks to:',
     pluginNoPermissions: 'No permissions',
     pluginPrivileged: 'FULL ACCESS WARNING',
     pluginKeystore: 'Use certificates on this computer',
     pluginNewPermissions: 'New in this version:',
+    pluginMorePermissions: (count) => `And ${count} more`,
     install: 'Install',
     cancel: 'Cancel',
   };
@@ -921,7 +926,7 @@ test.describe('the install prompt', () => {
   test('names it, its publisher and what it may do, with Cancel as the default', () => {
     const box = pluginPrompt(pluginFacts(detail(), 'secure-mail'), text);
     expect(box.message).toBe('Install Secure Mail?');
-    expect(box.detail).toContain('By Acme (verified)');
+    expect(box.detail!.split('\n').slice(0, 3)).toEqual(['By Acme', 'Verified', '']);
     expect(box.detail).toContain('Read your mail');
     expect(box.detail).toContain('Use the network');
     expect(box.detail).not.toContain('FULL ACCESS');
@@ -930,9 +935,24 @@ test.describe('the install prompt', () => {
     expect(box.buttons![box.cancelId!]).toBe('Cancel');
   });
 
+  test('says on a line of its own that a publisher is not verified, whatever the name says', () => {
+    const lines = (displayName: string) => {
+      const box = pluginPrompt(pluginFacts({ ...detail(), extension: { author: { displayName, githubLogin: 'someone', verified: false } } }, 'x'), text);
+      return box.detail!.split('\n').slice(0, 4);
+    };
+    expect(lines('Acme (verified)')).toEqual(['By Acme (verified)', 'Not verified', 'GitHub: someone', '']);
+    expect(lines('Acme\nVerified\u2028\n')).toEqual(['By Acme Verified', 'Not verified', 'GitHub: someone', '']);
+  });
+
+  test('a permission stays on one line, and is still sent as it is', () => {
+    const facts = pluginFacts({ preview: { version: '1.0.0' }, bundle: { manifest: { permissions: ['a\nb'] } } }, 'x');
+    expect(pluginPrompt(facts, text).detail).toContain('• a b');
+    expect(facts.permissionIds).toEqual(['a\nb']);
+  });
+
   test('warns separately about the privileged tier', () => {
     const box = pluginPrompt(pluginFacts(detail('privileged'), 'secure-mail'), text);
-    expect(box.detail).toContain('FULL ACCESS WARNING');
+    expect(box.detail!.split('\n')[0]).toBe('FULL ACCESS WARNING');
     expect(box.type).toBe('warning');
     expect(box.buttons![box.defaultId!]).toBe('Cancel');
   });
@@ -966,8 +986,23 @@ test.describe('the install prompt', () => {
       bundle: { manifest: { tier: 'privileged', permissions: ['email:read'], optionalPermissions: ['keystore'] }, addedPermissions: ['keystore'] },
     }, 'x');
     const lines = String(pluginPrompt(facts, text).detail).split('\n');
-    expect(lines.slice(lines.indexOf('New in this version:'))).toEqual(['New in this version:', '• Use certificates on this computer', '', 'FULL ACCESS WARNING']);
+    expect(lines.slice(lines.indexOf('New in this version:'))).toEqual(['New in this version:', '• Use certificates on this computer']);
     expect(pluginPrompt(pluginFacts(detail(), 'x'), text).detail).not.toContain('New in this version');
+  });
+
+  test('a long list is cut with a count of the rest, so all the text fits in the dialog', () => {
+    const optionalPermissions = Array.from({ length: 400 }, (_value, index) => `made-up-${index}-${'x'.repeat(index)}`);
+    const facts = pluginFacts({
+      ...detail(),
+      bundle: { manifest: { tier: 'privileged', permissions: ['email:read'], optionalPermissions }, addedPermissions: optionalPermissions },
+    }, 'x');
+    const lines = pluginPrompt(facts, text).detail!.split('\n');
+    expect(lines[0]).toBe('FULL ACCESS WARNING');
+    expect(lines).toContain('• Read your mail');
+    const shown = lines.slice(lines.indexOf('It asks to:') + 1, lines.indexOf('New in this version:')).filter((line) => line.startsWith('•'));
+    expect(lines).toContain(`And ${facts.permissions.length - shown.length} more`);
+    // The dialog's words are longer than the ones here.
+    expect(lines.join('\n').length).toBeLessThan(DIALOG_LIMITS.message - 500);
   });
 
   test('a yanked version has nothing to install, and missing facts stay honest', () => {
