@@ -172,6 +172,9 @@ async function start(init: InitMessage): Promise<void> {
 
   // The same as the generated server.js.
   server.keepAliveTimeout = 65_000;
+  // Node ends a request that takes longer than five minutes to arrive. An upload to a plain http
+  // mail server comes in no faster than that server takes it.
+  server.requestTimeout = 0;
   const listening = new Promise<boolean>((resolve) => {
     server.once('error', (error: NodeJS.ErrnoException) => {
       send({ type: 'fatal', code: error.code, error: error.message });
