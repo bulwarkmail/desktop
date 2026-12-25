@@ -898,7 +898,10 @@ test.describe('/__jmap redirects between servers', () => {
 test.describe('the install prompt', () => {
   const text: PromptText = {
     pluginInstallTitle: (name) => `Install ${name}?`,
-    pluginPublisher: (publisher, verified) => `By ${publisher}${verified ? ' (verified)' : ''}`,
+    pluginPublisher: (publisher) => `By ${publisher}`,
+    pluginVerified: 'Verified',
+    pluginNotVerified: 'Not verified',
+    pluginGithub: (login) => `GitHub: ${login}`,
     pluginNoPublisher: 'No publisher',
     pluginPermissions: 'It asks to:',
     pluginNoPermissions: 'No permissions',
@@ -921,13 +924,28 @@ test.describe('the install prompt', () => {
   test('names it, its publisher and what it may do, with Cancel as the default', () => {
     const box = pluginPrompt(pluginFacts(detail(), 'secure-mail'), text);
     expect(box.message).toBe('Install Secure Mail?');
-    expect(box.detail).toContain('By Acme (verified)');
+    expect(box.detail!.split('\n').slice(0, 3)).toEqual(['By Acme', 'Verified', '']);
     expect(box.detail).toContain('Read your mail');
     expect(box.detail).toContain('Use the network');
     expect(box.detail).not.toContain('FULL ACCESS');
     expect(box.type).toBe('question');
     expect(box.buttons![box.defaultId!]).toBe('Cancel');
     expect(box.buttons![box.cancelId!]).toBe('Cancel');
+  });
+
+  test('says on a line of its own that a publisher is not verified, whatever the name says', () => {
+    const lines = (displayName: string) => {
+      const box = pluginPrompt(pluginFacts({ ...detail(), extension: { author: { displayName, githubLogin: 'someone', verified: false } } }, 'x'), text);
+      return box.detail!.split('\n').slice(0, 4);
+    };
+    expect(lines('Acme (verified)')).toEqual(['By Acme (verified)', 'Not verified', 'GitHub: someone', '']);
+    expect(lines('Acme\nVerified\u2028\n')).toEqual(['By Acme Verified', 'Not verified', 'GitHub: someone', '']);
+  });
+
+  test('a permission stays on one line, and is still sent as it is', () => {
+    const facts = pluginFacts({ preview: { version: '1.0.0' }, bundle: { manifest: { permissions: ['a\nb'] } } }, 'x');
+    expect(pluginPrompt(facts, text).detail).toContain('• a b');
+    expect(facts.permissionIds).toEqual(['a\nb']);
   });
 
   test('warns separately about the privileged tier', () => {

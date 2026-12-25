@@ -124,7 +124,10 @@ const en = {
   serverLanDetail: (host: string) =>
     `${shownHost(host)} is on a private network. Bulwark only connects to private addresses that you allow. Allow this if you know this server.`,
   pluginInstallTitle: (name: string) => `Install the plugin "${name}"?`,
-  pluginPublisher: (publisher: string, verified: boolean) => `Published by ${publisher}${verified ? ' (verified)' : ''}. Its signature is checked.`,
+  pluginPublisher: (publisher: string) => `Published by "${publisher}". Its signature is checked.`,
+  pluginVerified: 'The directory has verified this publisher.',
+  pluginNotVerified: 'The directory has not verified this publisher.',
+  pluginGithub: (login: string) => `GitHub account: ${login}`,
   pluginNoPublisher: 'The directory names no publisher. Its signature is checked.',
   pluginPermissions: 'It asks to:',
   pluginNoPermissions: 'It asks for no special permissions.',
@@ -526,7 +529,10 @@ const de: typeof en = {
   serverLanDetail: (host) =>
     `${shownHost(host)} liegt in einem privaten Netzwerk. Bulwark verbindet sich nur mit privaten Adressen, die Sie zulassen. Lassen Sie das zu, wenn Sie diesen Server kennen.`,
   pluginInstallTitle: (name) => `Das Plugin „${name}“ installieren?`,
-  pluginPublisher: (publisher, verified) => `Herausgeber: ${publisher}${verified ? ' (verifiziert)' : ''}. Seine Signatur wird geprüft.`,
+  pluginPublisher: (publisher) => `Herausgeber: „${publisher}“. Die Signatur des Plugins wird geprüft.`,
+  pluginVerified: 'Das Verzeichnis hat diesen Herausgeber verifiziert.',
+  pluginNotVerified: 'Das Verzeichnis hat diesen Herausgeber nicht verifiziert.',
+  pluginGithub: (login) => `GitHub-Konto: ${login}`,
   pluginNoPublisher: 'Das Verzeichnis nennt keinen Herausgeber. Die Signatur wird geprüft.',
   pluginPermissions: 'Es möchte:',
   pluginNoPermissions: 'Es fragt nach keinen besonderen Berechtigungen.',
