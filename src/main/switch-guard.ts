@@ -2,7 +2,8 @@
  * Command-line switches a production build refuses, with or without a policy. Each of
  * these lets whoever starts the app, or a shortcut someone edited, script the page,
  * read its traffic or aim it elsewhere: a debugging port, another profile, a proxy,
- * host rules, turned-off certificate checks or sandboxing, features switched on or off.
+ * host rules, turned-off certificate checks or sandboxing, features and page settings
+ * switched on or off, a log or a trace of what it does, a plain key store.
  * The fuses already cover Node's own. No Electron here, so tests can load it.
  *
  * Chromium reads some of these before any of our code runs (the sandbox, V8's flags,
@@ -45,6 +46,8 @@ const DENIED: readonly RegExp[] = [
   /^disable-blink-features$/,
   /^enable-experimental-web-platform-features$/,
   /^enable-unsafe/,
+  /^blink-settings$/,
+  /^enable-automation$/,
   /^js-flags$/,
   /^load-extension$/,
   /^disable-extensions/,
@@ -58,6 +61,10 @@ const DENIED: readonly RegExp[] = [
   /^cipher-suite-blacklist$/,
   /^log-net-log$/,
   /^net-log/,
+  /^enable-logging$/,
+  /^log-file$/,
+  /^trace-/,
+  /^enable-tracing/,
   /^origin-to-force-quic/,
   /^user-agent$/,
 ];
@@ -81,8 +88,16 @@ function switchName(arg: string, platform: NodeJS.Platform): string | null {
   return match ? bare(match[1]).replace(/^-+/, '').toLowerCase() : null;
 }
 
+/**
+ * `--password-store` picks where Chromium keeps its key on Linux. A keyring named there is how
+ * the app finds one on a desktop Electron doesn't know; anything else, `basic` first of all,
+ * keeps the key in the open.
+ */
+const KEYRINGS = /=(?:gnome-libsecret|kwallet[56]?)$/i;
+
 function isDenied(arg: string, platform: NodeJS.Platform): boolean {
   const name = switchName(arg, platform);
+  if (name === 'password-store') return !KEYRINGS.test(bare(arg));
   return !!name && DENIED.some((pattern) => pattern.test(name));
 }
 

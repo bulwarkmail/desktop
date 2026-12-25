@@ -16,6 +16,7 @@ import { pluginFacts, pluginPrompt, type PromptText } from '../src/main/plugin-p
 import { serverEnv, profilePaths } from '../src/main/profile';
 import { findHomePaths, findProblems, guardPackage, scrubPaths } from '../scripts/package-guard.mjs';
 import { cascadeFrom, centreIn, CASCADE_PX, isOnSomeDisplay, placeWindow } from '../src/main/window-placement';
+import { deniedSwitches, withoutDeniedSwitches } from '../src/main/switch-guard';
 import { forwardJmap, isJmapRoute, parseJmapRoute, safeContentType } from '../src/server/jmap-proxy';
 import { isAdminLogin, isImageOptimizer, sanitizeRequest } from '../src/server/sanitize';
 
@@ -975,5 +976,23 @@ test.describe('the install prompt', () => {
     expect(bare.name).toBe('bare-slug');
     expect(pluginPrompt(bare, text).detail).toContain('No publisher');
     expect(pluginPrompt(bare, text).detail).toContain('No permissions');
+  });
+});
+
+test.describe('the switches a production build starts without', () => {
+  const EXE = 'Bulwark.exe';
+
+  test('page settings, logs, traces and automation, in the forms Chromium reads', () => {
+    for (const arg of ['--blink-settings=x=false', '--BLINK-SETTINGS=x=false', '--blink-settings', '--enable-logging=file', '--log-file=x.log', '--trace-startup=*', '--trace-startup-file=x', '--enable-automation']) {
+      expect(withoutDeniedSwitches([EXE, arg, 'bulwark://x'], 'linux'), arg).toEqual([EXE, 'bulwark://x']);
+    }
+    for (const arg of ['/blink-settings=x', '-blink-settings=x']) expect(deniedSwitches([EXE, arg], 'win32'), arg).toEqual(['blink-settings']);
+    expect(deniedSwitches([EXE, '--', '--blink-settings=x'], 'linux')).toEqual([]);
+  });
+
+  test('a key store of its own only when it is one of the keyrings', () => {
+    for (const arg of ['--password-store=basic', '--password-store', '--password-store=']) expect(deniedSwitches([EXE, arg], 'linux'), arg).toEqual(['password-store']);
+    const keyrings = [EXE, '--password-store=gnome-libsecret', '--password-store=kwallet6'];
+    expect(withoutDeniedSwitches(keyrings, 'linux')).toEqual(keyrings);
   });
 });
