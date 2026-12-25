@@ -27,7 +27,7 @@ import { showMessageBox } from './message-box';
 import { strings, unsentDetail } from './strings';
 import type { ChromeColours, ThemeController } from './theme';
 import { fitInto, isOnSomeDisplay, placeWindow, type Rect } from './window-placement';
-import { chromeOptionsFor, MAC_TITLE_BAR_CSS, MainStart, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, unsavedTitleFor, windowTypeOf, TITLE_BAR_HEIGHT } from './window-logic';
+import { chromeOptionsFor, MAC_TITLE_BAR_CSS, MainStart, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath, TITLE_BAR_HEIGHT } from './window-logic';
 
 export { MAC_TITLE_BAR_HEIGHT, TITLE_BAR_HEIGHT } from './window-logic';
 
@@ -156,6 +156,8 @@ export interface WindowManagerOptions {
   theme: ThemeController;
   session: Session;
   origin: string;
+  /** The path of the address the user gave, without a slash at the end: a webmail can be under one. */
+  addressPath: string;
   mode: Mode;
   preloadPath: string;
   /** Asked at each new window: the DeveloperToolsAvailability policy can change while the app runs. */
@@ -207,6 +209,8 @@ export class WindowManager extends EventEmitter<{
   private restoreDeferred = false;
   private readonly startedAt = Date.now();
   private readonly mainStart = new MainStart();
+  /** The path the webmail is under, once the server said so (instance-check.ts `findBasePath`). */
+  private basePath = '';
 
   constructor(private readonly options: WindowManagerOptions) {
     super();
@@ -820,7 +824,7 @@ export class WindowManager extends EventEmitter<{
       clearTimeout(limit);
       if (this.spare?.window === window) this.spare = null;
     });
-    void window.loadURL(`${this.options.origin}/popout/spare`).catch(() => {});
+    void window.loadURL(this.appUrl('/popout/spare')).catch(() => {});
   }
 
   /** The spare page has loaded and waits. */
@@ -961,7 +965,7 @@ export class WindowManager extends EventEmitter<{
         let url = managed.url;
         try {
           const current = window.webContents.getURL();
-          if (new URL(current).origin === this.options.origin && windowTypeOf(new URL(current).pathname) === type) url = current;
+          if (new URL(current).origin === this.options.origin && windowTypeOf(this.appPath(new URL(current).pathname)) === type) url = current;
         } catch {
           // Still loading: what it was opened with.
         }
@@ -970,7 +974,7 @@ export class WindowManager extends EventEmitter<{
         entries.push({ type, url: managed.url, key: key ?? undefined, bounds, maximized: window.isMaximized() });
       }
       for (const url of managed.restoreUrls ?? []) {
-        const kind = windowTypeOf(new URL(url).pathname);
+        const kind = windowTypeOf(this.appPath(new URL(url).pathname));
         entries.push({ type: kind, url, key: `restored:${url}`, bounds: type === kind ? bounds : undefined, maximized: type === kind && window.isMaximized() });
       }
     }
@@ -1081,7 +1085,7 @@ export class WindowManager extends EventEmitter<{
     if (entry.type === 'settings') return false;
     try {
       const url = new URL(entry.url);
-      return url.protocol === 'https:' && url.origin === this.options.origin && windowTypeOf(url.pathname) === entry.type;
+      return url.protocol === 'https:' && url.origin === this.options.origin && windowTypeOf(this.appPath(url.pathname)) === entry.type;
     } catch {
       return false;
     }
@@ -1158,7 +1162,17 @@ export class WindowManager extends EventEmitter<{
     return !this.all().some((w) => w.window.isVisible());
   }
 
-  originUrl(): string {
-    return this.options.origin;
+  setBasePath(basePath: string): void {
+    this.basePath = basePath;
+  }
+
+  /** The address of one of the app's own paths, such as `/popout/compose`. */
+  appUrl(path: string): string {
+    return `${this.options.origin}${this.basePath}${path}`;
+  }
+
+  /** The path of a page of the app's, as at the root of its site. */
+  appPath(pathname: string): string {
+    return withoutBasePath(pathname, this.options.addressPath);
   }
 }

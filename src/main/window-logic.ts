@@ -150,7 +150,13 @@ export function unsavedTitleFor(text: { unsavedTitle: string; unsavedDocuments: 
   return documents.length > 0 && documents.length >= failed ? text.unsavedDocuments.replaceAll('{names}', documents.join(', ')) : text.unsavedTitle;
 }
 
-/** The window type a same-origin URL belongs in. Locale prefix optional. */
+/** A path of the app's as at the root of its site: `/mail/settings` is `/settings` for a webmail under `/mail`. */
+export function withoutBasePath(pathname: string, basePath: string): string {
+  if (!basePath || (pathname !== basePath && !pathname.startsWith(`${basePath}/`))) return pathname;
+  return pathname.slice(basePath.length) || '/';
+}
+
+/** The window type a same-origin URL belongs in, by its path without the base path. Locale prefix optional. */
 export function windowTypeOf(pathname: string): WindowType {
   const path = pathname.replace(/^\/[a-zA-Z]{2}(?:-[a-zA-Z]{2,4})?(?=\/)/, '');
   if (/^\/popout\/message(\/|$)/.test(path)) return 'message';

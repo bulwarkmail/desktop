@@ -263,7 +263,7 @@ export const contextMenuFeature: Feature = {
     if (asksForDictionaries) onDictionaryMissing((language) => windows.broadcast(CHANNEL.spellMissing, language));
     ctx.handle(CHANNEL.spellListMissing, () => (asksForDictionaries ? missingDictionaries() : []));
     ctx.on(CHANNEL.spellAllowDownload, () => {
-      void outsideHostsAllowed(() => session.fetch(new URL('/api/config', origin).toString())).then((allowed) => {
+      void outsideHostsAllowed(() => session.fetch(windows.appUrl('/api/config'))).then((allowed) => {
         if (!allowed) return;
         openDictionaryDownloads(session);
         applySpellLanguages();

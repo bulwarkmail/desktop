@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { checkInstance, configUrls, looksLikeBulwarkConfig, type CheckFetch } from '../src/main/instance-check';
+import { checkInstance, configUrls, findBasePath, looksLikeBulwarkConfig, type CheckFetch } from '../src/main/instance-check';
 import { changeConnectionUrl, LOAD_ERROR_TEXT, loadErrorPage, loadErrorTextFor, noteLoadErrorPage, retryTarget, showsLoadError, showsLoadErrorPage } from '../src/main/load-error';
 
 const LANGUAGES = ['ar', 'ca', 'cs', 'da', 'de', 'en', 'es', 'et', 'fa', 'fr', 'he', 'hu', 'it', 'ja', 'ko', 'lv', 'mn', 'nb', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'th', 'tr', 'uk', 'vi', 'zh', 'zh-TW'];
@@ -51,6 +51,18 @@ test.describe('checking an organisation address before the first run takes it', 
     expect(await checkInstance('https://example.com/', server({ 'https://example.com/api/config': () => new Response('nope', { status: 404 }) }))).toEqual({ ok: false, error: 'not_bulwark' });
     expect(await checkInstance('https://example.com/', server({ 'https://example.com/api/config': () => json({ status: 'ok' }) }))).toEqual({ ok: false, error: 'not_bulwark' });
     expect(await checkInstance('https://example.com/', server({ 'https://example.com/api/config': () => json(BULWARK_CONFIG, 500) }))).toEqual({ ok: false, error: 'not_bulwark' });
+  });
+
+  test('the path a webmail is under is told from a page of one at the root', async () => {
+    const html = () => new Response('<!doctype html><title>Webmail</title>', { status: 200, headers: { 'content-type': 'text/html' } });
+    const underPath = server({ 'https://example.org/mail/api/config': () => json(BULWARK_CONFIG) });
+    expect(await findBasePath('https://example.org/mail/', underPath)).toBe('/mail');
+    expect(await findBasePath('https://example.org/login/', server({ 'https://example.org/login/api/config': html }))).toBe('');
+    // No answer yet: not known, so it is asked again.
+    expect(await findBasePath('https://example.org/mail/', server({}))).toBeNull();
+    const atRoot = server({});
+    expect(await findBasePath('https://example.org/', atRoot)).toBe('');
+    expect(atRoot.asked).toEqual([]);
   });
 
   test('a webmail under a path is asked there first, then at the root of its site', async () => {

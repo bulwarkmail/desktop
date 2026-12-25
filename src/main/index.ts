@@ -53,7 +53,7 @@ import { startServerProcess, ServerStartError, type ServerProcess } from './serv
 import { ServerRegistry } from './servers';
 import { StateFile } from './state';
 import { strings, uiLanguageNow, unsentDetail } from './strings';
-import { checkInstance } from './instance-check';
+import { checkInstance, findBasePath } from './instance-check';
 import { noteFirstRun } from './features/first-run';
 import { useWelcomeMenu } from './welcome-menu';
 import { changeConnectionUrl, loadErrorPage, noteLoadErrorPage, retryTarget, showsLoadError } from './load-error';
@@ -297,6 +297,7 @@ function createWindowManager(mode: Mode, origin: string, session: Electron.Sessi
     theme,
     session,
     origin,
+    addressPath: new URL(startUrl).pathname.replace(/\/+$/, ''),
     mode,
     preloadPath: PRELOAD,
     // Opening them is up to features/dev-tools.ts; only the policy keeps them out of a window altogether.
@@ -635,7 +636,19 @@ async function bootInstance(instanceUrl: string, theme: ThemeController): Promis
   setupFeatures(ctx);
   windows.on('created', ({ window }) => watchForFailedLoads(window, origin, instanceUrl));
   mainWindowAllowed = true;
-  windows.open({ type: 'main', url: takeResumeUrl(stateFile, 'instance', origin, Date.now()) ?? instanceUrl });
+  const main = windows.open({ type: 'main', url: takeResumeUrl(stateFile, 'instance', origin, Date.now()) ?? instanceUrl });
+  // Once the page is there: whatever it took to reach the server is settled by then.
+  let pathFound = false;
+  const findPath = () => {
+    if (pathFound) return;
+    void findBasePath(instanceUrl, (url, init) => session.fetch(url, { ...init, cache: 'no-store' })).then((path) => {
+      if (path === null) return;
+      pathFound = true;
+      windows.setBasePath(path);
+    });
+  };
+  main.webContents.once('did-finish-load', findPath);
+  windows.on('sessionReady', findPath);
 }
 
 /** The first-run window, the same on every page. A small screen gets less, and the page scrolls. */
@@ -970,7 +983,7 @@ function openDeepLink(link: WindowLink): void {
     return;
   }
   if (!linkLimit.allow(Date.now())) return;
-  const target = `${windows.originUrl()}${appPathOfDeepLink(link)}`;
+  const target = windows.appUrl(appPathOfDeepLink(link));
   if (link.kind === 'message') {
     windows.open({ type: 'message', url: target, key: deepLinkWindowKey(link) });
     return;

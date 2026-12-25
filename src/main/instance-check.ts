@@ -56,6 +56,23 @@ async function ask(fetcher: CheckFetch, url: string, signal: AbortSignal): Promi
   }
 }
 
+/**
+ * The path a webmail is under, without a slash at the end: `/mail` for https://example.org/mail/,
+ * nothing at the root of its site. An address can also name a page of a webmail at the root, such
+ * as https://example.org/login/, so the server is asked. Null: it gave no answer.
+ */
+export async function findBasePath(instanceUrl: string, fetcher: CheckFetch, timeoutMs = INSTANCE_CHECK_TIMEOUT_MS): Promise<string | null> {
+  const path = new URL(instanceUrl).pathname.replace(/\/+$/, '');
+  if (!path) return '';
+  try {
+    const answer = await ask(fetcher, configUrls(instanceUrl)[0], AbortSignal.timeout(timeoutMs));
+    if (answer === 'gated') return null;
+    return answer === 'bulwark' ? path : '';
+  } catch {
+    return null;
+  }
+}
+
 export async function checkInstance(instanceUrl: string, fetcher: CheckFetch, timeoutMs = INSTANCE_CHECK_TIMEOUT_MS): Promise<InstanceCheck> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
