@@ -8,24 +8,22 @@
  * same proxy and certificate checks, and plain Node tests can reach it.
  */
 
+import { isSsoStart } from './navigation-rules';
+
 export type InstanceCheck =
   | { ok: true }
   | { ok: false; error: 'unreachable' | 'not_bulwark' }
   /** Sent on to a page on another host, as a sign-in in front of the webmail does: the user decides. */
   | { ok: false; error: 'sign_in_elsewhere'; host: string };
 
-/** `landedOn`: the URL the answer came from. Electron's fetch leaves `Response.url` empty. */
-export type CheckFetch = (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => Promise<Response & { landedOn?: string }>;
+/** `sentTo`: the URLs a request was sent on to, in order. Electron's fetch leaves `Response.url` empty. */
+export type CheckFetch = (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => Promise<Response & { sentTo?: string[] }>;
 
-/** Where a request ended, from the redirects seen on the way. */
-export function landedOn(url: string, redirects: ReadonlyMap<string, string>): string {
-  let at = new URL(url).toString();
-  const seen = new Set<string>();
-  while (redirects.has(at) && !seen.has(at)) {
-    seen.add(at);
-    at = redirects.get(at)!;
-  }
-  return at;
+/** Where a request was sent on to, in order, from the redirects seen on the way. */
+export function sentTo(url: string, redirects: ReadonlyMap<string, string>): string[] {
+  const urls = new Set<string>();
+  for (let at = redirects.get(new URL(url).toString()); at !== undefined && !urls.has(at); at = redirects.get(at)) urls.add(at);
+  return [...urls];
 }
 
 export const INSTANCE_CHECK_TIMEOUT_MS = 5000;
@@ -57,11 +55,18 @@ export function configUrls(instanceUrl: string): string[] {
 
 type Answer = 'bulwark' | 'other' | 'gated' | 'refused' | { elsewhere: string };
 
-/** The other host whose page answered, or null. The same host under https or another path isn't elsewhere. */
-function pageElsewhere(asked: string, response: Response & { landedOn?: string }): string | null {
-  if (!response.landedOn || !response.ok || !/^text\/html\b/i.test(response.headers.get('content-type') ?? '')) return null;
-  const { host } = new URL(response.landedOn);
-  return host && host !== new URL(asked).host ? host : null;
+/**
+ * The other host whose sign-in page answered, or null. Only a sign-in the window follows as well
+ * (navigation.ts): an https request that names a way back to this address. Any other page elsewhere
+ * is none, and going on would open an empty window.
+ */
+function pageElsewhere(asked: string, response: Response & { sentTo?: string[] }): string | null {
+  if (!response.sentTo?.length || !response.ok || !/^text\/html\b/i.test(response.headers.get('content-type') ?? '')) return null;
+  const { origin, host } = new URL(asked);
+  const away = response.sentTo.map((url) => new URL(url)).filter((url) => url.origin !== origin);
+  if (away.length === 0 || !isSsoStart(away[0], origin) || away.some((url) => url.protocol !== 'https:')) return null;
+  const last = new URL(response.sentTo.at(-1)!).host;
+  return last === host ? null : last;
 }
 
 async function ask(fetcher: CheckFetch, url: string, signal: AbortSignal): Promise<Answer> {

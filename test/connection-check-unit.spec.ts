@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { checkInstance, configUrls, findBasePath, landedOn, looksLikeBulwarkConfig, type CheckFetch } from '../src/main/instance-check';
+import { checkInstance, configUrls, findBasePath, looksLikeBulwarkConfig, sentTo, type CheckFetch } from '../src/main/instance-check';
 import { changeConnectionUrl, LOAD_ERROR_TEXT, loadErrorPage, loadErrorTextFor, noteLoadErrorPage, retryTarget, showsLoadError, showsLoadErrorPage } from '../src/main/load-error';
 
 const LANGUAGES = ['ar', 'ca', 'cs', 'da', 'de', 'en', 'es', 'et', 'fa', 'fr', 'he', 'hu', 'it', 'ja', 'ko', 'lv', 'mn', 'nb', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'th', 'tr', 'uk', 'vi', 'zh', 'zh-TW'];
@@ -87,28 +87,35 @@ test.describe('checking an organisation address before the first run takes it', 
     expect(await checkInstance('https://mail.example.org/', bare)).toEqual({ ok: false, error: 'not_bulwark' });
   });
 
-  const signInPage = (at: string) => () => Object.assign(new Response('<!doctype html><title>Sign in</title>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }), { landedOn: at });
+  const signInPage = (...urls: string[]) => () => Object.assign(new Response('<!doctype html><title>Sign in</title>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }), { sentTo: urls });
 
   test('an address that leads to a sign-in page on another host names that host, for the user to decide', async () => {
-    const login = signInPage('https://login.example.net/authorize?client_id=x');
+    const login = signInPage('https://login.example.net/authorize?client_id=x&redirect_uri=https%3A%2F%2Fmail.example.org%2Foauth2%2Fcallback', 'https://login.example.net/signin');
     expect(await checkInstance('https://mail.example.org/', server({ 'https://mail.example.org/api/config': login }))).toEqual({ ok: false, error: 'sign_in_elsewhere', host: 'login.example.net' });
     // A proxy that refuses a request for JSON and sends only a page on to the sign-in.
     const refused = () => new Response('{}', { status: 401 });
     expect(await checkInstance('https://mail.example.org/', server({ 'https://mail.example.org/api/config': refused, 'https://mail.example.org/': login }))).toEqual({ ok: false, error: 'sign_in_elsewhere', host: 'login.example.net' });
   });
 
+  test('a page elsewhere the window would not open is refused as before, not asked about', async () => {
+    const back = 'redirect_uri=https%3A%2F%2Fmail.example.org%2Fcallback';
+    for (const urls of [['https://www.example.org/'], ['https://login.example.net/?redirect_uri=https%3A%2F%2Fother.example%2F'], [`http://login.example.net/authorize?${back}`], [`https://login.example.net/authorize?${back}`, 'http://login.example.net/']]) {
+      expect(await checkInstance('https://mail.example.org/', server({ 'https://mail.example.org/api/config': signInPage(...urls) })), urls.join(' ')).toEqual({ ok: false, error: 'not_bulwark' });
+    }
+  });
+
   test('a page on the same host is no sign-in elsewhere, and a Bulwark on another host is one', async () => {
     const samePlace = signInPage('https://mail.example.org/login');
     expect(await checkInstance('https://mail.example.org/', server({ 'https://mail.example.org/api/config': samePlace }))).toEqual({ ok: false, error: 'not_bulwark' });
-    const moved = () => Object.assign(json(BULWARK_CONFIG), { landedOn: 'https://webmail.example.org/api/config' });
+    const moved = () => Object.assign(json(BULWARK_CONFIG), { sentTo: ['https://webmail.example.org/api/config'] });
     expect(await checkInstance('https://mail.example.org/', server({ 'https://mail.example.org/api/config': moved }))).toEqual({ ok: true });
   });
 
-  test('the redirects on the way say where an answer came from', () => {
+  test('the redirects on the way say where a request was sent on to', () => {
     const redirects = new Map([['https://a.example/x', 'https://a.example/y'], ['https://a.example/y', 'https://b.example/'], ['https://loop.example/', 'https://loop.example/']]);
-    expect(landedOn('https://a.example/x', redirects)).toBe('https://b.example/');
-    expect(landedOn('https://c.example', redirects)).toBe('https://c.example/');
-    expect(landedOn('https://loop.example/', redirects)).toBe('https://loop.example/');
+    expect(sentTo('https://a.example/x', redirects)).toEqual(['https://a.example/y', 'https://b.example/']);
+    expect(sentTo('https://c.example', redirects)).toEqual([]);
+    expect(sentTo('https://loop.example', redirects)).toEqual(['https://loop.example/']);
   });
 
   test('a certificate the system does not trust is unreachable, not let through', async () => {

@@ -54,7 +54,7 @@ import { RestartLimit } from './server-start-watch';
 import { ServerRegistry } from './servers';
 import { StateFile } from './state';
 import { strings, uiLanguageNow, unsentDetail } from './strings';
-import { checkInstance, findBasePath, landedOn, type CheckFetch } from './instance-check';
+import { checkInstance, findBasePath, sentTo, type CheckFetch } from './instance-check';
 import { noteFirstRun } from './features/first-run';
 import { useWelcomeMenu } from './welcome-menu';
 import { changeConnectionUrl, loadErrorPage, noteLoadErrorPage, retryTarget, showsLoadError } from './load-error';
@@ -665,14 +665,14 @@ const WELCOME_SIZE = { width: 600, height: 640 };
 /** The address typed on the first screen, for the sign-in page. Kept in memory only. */
 let welcomeEmail: string | null = null;
 
-/** The check's fetch, in a session of its own, which also says where the answer came from. */
+/** The check's fetch, in a session of its own, which also says where the request was sent on to. */
 function instanceCheckFetch(): CheckFetch {
   const session = electronSession.fromPartition(INSTANCE_CHECK_PARTITION);
   const redirects = new Map<string, string>();
   session.webRequest.onBeforeRedirect({ urls: ['http://*/*', 'https://*/*'] }, (details) => {
     redirects.set(details.url, details.redirectURL);
   });
-  return async (url, init) => Object.assign(await session.fetch(url, { ...init, cache: 'no-store' }), { landedOn: landedOn(url, redirects) });
+  return async (url, init) => Object.assign(await session.fetch(url, { ...init, cache: 'no-store' }), { sentTo: sentTo(url, redirects) });
 }
 
 /** The first run asks which of the two the user wants, starting from what is set now. A forced InstanceUrl skips this. */
