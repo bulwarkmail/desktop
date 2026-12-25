@@ -61,6 +61,11 @@ export interface ShellState {
   approvedServers: ApprovedServer[];
   /** Every server origin an account uses, for the CORS headers. */
   corsOrigins: string[];
+  /**
+   * For each of `corsOrigins`, the servers whose session needs it: the origin itself, and those that
+   * name it for downloads and the like (servers.ts). None for one stored before this was kept.
+   */
+  originUsers?: Record<string, string[]>;
   /** Per window type. A quick composer keeps its own: it's small, and other composers aren't. */
   windowBounds: Partial<Record<WindowType | 'quickComposer', StoredBounds>>;
   theme?: ThemeColours;

@@ -274,6 +274,7 @@ function forgetShellRecords(state: StateFile, origin: string | null): void {
     // Which servers this device signed in to through the browser.
     delete data.signInPorts;
     data.corsOrigins = [];
+    delete data.originUsers;
     data.approvedServers = [];
   }
   data.overlayByOrigin = origin === null ? {} : Object.fromEntries(Object.entries(data.overlayByOrigin ?? {}).filter(([owner]) => owner !== origin));
