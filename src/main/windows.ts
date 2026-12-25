@@ -117,6 +117,8 @@ export interface ManagedWindow {
   flushable?: boolean;
   /** Saved: the next close goes straight through. */
   flushed?: boolean;
+  /** Closing: it saves, or its question is on screen. Another close meanwhile adds nothing. */
+  savingToClose?: boolean;
   /** The Window menu's name for it, from its page: the view and account, a subject. */
   menuName?: string;
   /** Asked and not answered yet. */
@@ -452,6 +454,8 @@ export class WindowManager extends EventEmitter<{
         return;
       }
       event.preventDefault();
+      if (managed.savingToClose) return;
+      managed.savingToClose = true;
       void this.flushWindow(managed).then(async (answers) => {
         if (window.isDestroyed()) return;
         const { failed, unsent, documents } = sumAnswers(answers);
@@ -459,6 +463,8 @@ export class WindowManager extends EventEmitter<{
         if (window.isDestroyed()) return;
         managed.flushed = true;
         window.close();
+      }).finally(() => {
+        managed.savingToClose = false;
       });
     });
     // The page's own window.close() goes straight through, with no 'close' on the window.
