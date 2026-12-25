@@ -10,13 +10,16 @@
  * edit Windows saw). Files the computer makes for itself (desktop.ini, Office's owner files,
  * main's own temporary files) never count.
  *
+ * Copying takes time, and nothing stops the user from saving meanwhile: the folder is looked at
+ * again after each round, until nothing in it waits any more.
+ *
  * Pins ("Always keep on this device") go with a sign-out as a list of paths, and come back at
  * the next sign-in when the page places those paths again.
  *
  * No Electron here: plain Node, tested with a fake helper and the real one.
  */
 
-import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, utimesSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, utimesSync } from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { NativePlaceholderInfo } from '../native-loader';
@@ -27,6 +30,8 @@ export const RESCUE_FOLDER = 'Bulwark – not uploaded';
 export const MAX_KEPT_PINS = 5000;
 /** How many entries the search for pins looks at. The one for files that aren't uploaded has no such limit. */
 const MAX_WALK = 200_000;
+/** Rounds of copying at most: a file that never rests counts as not copied. */
+const MAX_ROUNDS = 5;
 
 const JUNK = [/^desktop\.ini$/i, /^thumbs\.db$/i, /^\.ds_store$/i, /^~\$/, /^~wrl.*\.tmp$/i, /^\.~lock\..*#$/i, /^\.bulwark-sync-/i];
 
@@ -140,30 +145,83 @@ export interface Rescued {
 /**
  * Copies what isn't in Files yet to `<documents>\Bulwark – not uploaded\<date>\<path in the drive>`.
  * A copy, read whole and written as a plain file: moving a placeholder out of a sync root would
- * carry its reparse point along. Null when there was nothing to copy.
+ * carry its reparse point along. What is saved in the drive meanwhile is copied too, a file saved
+ * again under a second name. Null when there was nothing to copy.
  */
 export async function rescueUnsynced(dir: string, info: PlaceholderInfo, documents: string, now = new Date()): Promise<Rescued | null> {
-  const { files, unread } = unsyncedFiles(dir, info);
   const folder = path.join(documents, RESCUE_FOLDER, dateFolder(now));
+  /** The version of each file that is copied. */
+  const done = new Map<string, string>();
   let count = 0;
-  let failed = unread;
-  for (const relative of files) {
-    const source = path.join(dir, ...relative.split('/'));
-    try {
-      const facts = lstatSync(source);
-      if (!facts.isFile()) continue;
-      const target = freeName(path.join(folder, ...relative.split('/')));
-      mkdirSync(path.dirname(target), { recursive: true });
-      await pipeline(createReadStream(source), createWriteStream(target, { flags: 'wx' }));
-      try {
-        utimesSync(target, facts.atime, facts.mtime);
-      } catch {
-        // The time is a nicety.
-      }
-      count += 1;
-    } catch {
-      failed += 1;
+  for (let round = 1; ; round++) {
+    // No wait between the last look and the answer: the caller removes the folder right after.
+    const { files, unread } = unsyncedFiles(dir, info);
+    const waiting = files.filter((relative) => done.get(relative) !== versionAt(absoluteOf(dir, relative)));
+    if (waiting.length === 0 || round > MAX_ROUNDS) {
+      const failed = unread + waiting.length;
+      return count + failed > 0 ? { folder, count, failed } : null;
     }
+    let retry = false;
+    for (const relative of waiting) {
+      const copied = await copyOut(absoluteOf(dir, relative), path.join(folder, ...relative.split('/')));
+      if (copied !== 'failed') retry = true;
+      if (typeof copied === 'string') continue;
+      done.set(relative, copied.version);
+      if (copied.written) count += 1;
+    }
+    // None of them can be read: the next look is the last.
+    if (!retry) round = MAX_ROUNDS;
   }
-  return count + failed > 0 ? { folder, count, failed } : null;
+}
+
+const absoluteOf = (dir: string, relative: string): string => path.join(dir, ...relative.split('/'));
+
+/** What tells one save of a file from the next. Null: nothing there, or it can't be looked at. */
+function versionAt(file: string): string | null {
+  try {
+    const facts = lstatSync(file, { bigint: true });
+    return `${facts.ino} ${facts.size} ${facts.mtimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
+/** One file, whole. `again`: it was saved while it was read. No half copy stays. */
+async function copyOut(source: string, wanted: string): Promise<{ version: string; written: boolean } | 'again' | 'failed'> {
+  const version = versionAt(source);
+  if (version === null) return 'failed';
+  const target = freeName(wanted);
+  const made = { target: false };
+  const undo = () => {
+    // Only what this made: with wx an open that found a file there fails.
+    if (!made.target) return;
+    try {
+      rmSync(target, { force: true });
+    } catch {
+      // Held for a moment: a copy too many, nothing lost.
+    }
+  };
+  try {
+    const facts = lstatSync(source);
+    if (!facts.isFile()) return { version, written: false };
+    mkdirSync(path.dirname(target), { recursive: true });
+    const output = createWriteStream(target, { flags: 'wx' });
+    output.once('open', () => (made.target = true));
+    await pipeline(createReadStream(source), output);
+    const after = versionAt(source);
+    // Gone since: what was read is all there is.
+    if (after !== null && after !== version) {
+      undo();
+      return 'again';
+    }
+    try {
+      utimesSync(target, facts.atime, facts.mtime);
+    } catch {
+      // The time is a nicety.
+    }
+    return { version, written: true };
+  } catch {
+    undo();
+    return 'failed';
+  }
 }

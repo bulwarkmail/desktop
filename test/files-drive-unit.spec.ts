@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -1267,6 +1267,49 @@ test.describe("copying out what isn't uploaded before a drive's folder goes", ()
   };
   test.afterAll(() => {
     for (const dir of folders) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const plain = { ...synced, placeholder: false, inSync: false };
+  const copied = (documents: string) => Object.fromEntries(readdirSync(documents, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => [entry.name, readFileSync(path.join(entry.parentPath, entry.name), 'utf8')]));
+
+  test('what is saved in the drive while the files are copied is copied too', async () => {
+    const drive = temp('drive');
+    const documents = temp('documents');
+    writeFileSync(path.join(drive, 'big.bin'), Buffer.alloc(8 * 1024 * 1024));
+    writeFileSync(path.join(drive, 'notes.txt'), 'first');
+    const running = rescueUnsynced(drive, () => plain, documents);
+    // The list is made by now, and the first file is on its way.
+    writeFileSync(path.join(drive, 'new.txt'), 'made meanwhile');
+    writeFileSync(path.join(drive, 'notes.txt'), 'saved again');
+    expect(await running).toMatchObject({ count: 3, failed: 0 });
+    expect(copied(documents)).toMatchObject({ 'new.txt': 'made meanwhile', 'notes.txt': 'saved again' });
+  });
+
+  test('a file saved again after it was copied is copied under a second name', async () => {
+    const drive = temp('drive');
+    const documents = temp('documents');
+    writeFileSync(path.join(drive, 'notes.txt'), 'first');
+    let looks = 0;
+    const info = () => {
+      looks += 1;
+      // The second look at the folder comes after the first round.
+      if (looks === 2) writeFileSync(path.join(drive, 'notes.txt'), 'saved again');
+      return plain;
+    };
+    expect(await rescueUnsynced(drive, info, documents)).toMatchObject({ count: 2, failed: 0 });
+    expect(copied(documents)).toEqual({ 'notes.txt': 'first', 'notes (2).txt': 'saved again' });
+  });
+
+  test('a file saved again at every look counts as failed', async () => {
+    const drive = temp('drive');
+    const info = () => {
+      appendFileSync(path.join(drive, 'log.txt'), 'x');
+      return plain;
+    };
+    writeFileSync(path.join(drive, 'log.txt'), 'x');
+    expect(await rescueUnsynced(drive, info, temp('documents'))).toMatchObject({ failed: 1 });
   });
 
   test("a folder that can't be read counts as failed, so the drive's folder stays", async () => {
