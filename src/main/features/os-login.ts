@@ -10,6 +10,7 @@ import { autostartFile } from '../autostart-file';
 import type { OsHub } from './os-hub';
 import { linuxAutostartEntry, linuxAutostartExec, LOGIN_FLAG } from './os-rules';
 import { osRegistrationAllowed } from '../installed';
+import { followStartAtLogin } from '../login-entry';
 
 // A development run can't overwrite an installed app's entry, and is easy to find.
 export const DEV_LOGIN_ITEM_NAME = 'Bulwark Dev';
@@ -74,9 +75,5 @@ export function readLoginItem(): { openAtLogin: boolean; executableWillLaunchAtL
 }
 
 export function setupLogin(hub: OsHub): void {
-  // An uninstall took the entry, or an update moved the path: an installed app puts it back.
-  if (osRegistrationAllowed() && hub.settings().startAtLogin) applyLoginItem(true);
-  hub.on('settings', (settings, changed) => {
-    if ('startAtLogin' in changed) applyLoginItem(settings.startAtLogin);
-  });
+  followStartAtLogin(hub, applyLoginItem, osRegistrationAllowed());
 }

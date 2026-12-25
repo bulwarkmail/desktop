@@ -5,6 +5,7 @@
  */
 
 import type { Mode } from '../shared/bridge';
+import { tryLoginItem, type ApplyLoginItem } from './login-entry';
 
 export interface ResumeMark {
   /**
@@ -83,10 +84,10 @@ export interface ResumeState {
  * At a start: a login entry made for the restart alone has done its job, and goes back to
  * what the user has. True when there was one, so this start is likely the one it made.
  */
-export function settleRestartLoginEntry(state: ResumeState, startAtLogin: boolean, applyLoginItem: (openAtLogin: boolean) => void): boolean {
+export function settleRestartLoginEntry(state: ResumeState, startAtLogin: boolean, applyLoginItem: ApplyLoginItem): boolean {
   const mark = state.data.resumeAfterRestart;
   if (!mark || typeof mark !== 'object' || mark.loginItem !== true) return false;
-  applyLoginItem(startAtLogin);
+  tryLoginItem(applyLoginItem, startAtLogin);
   state.data.resumeAfterRestart = { ...mark, loginItem: false };
   state.save();
   return true;
@@ -96,11 +97,12 @@ export function settleRestartLoginEntry(state: ResumeState, startAtLogin: boolea
 export function keepForRestart(
   state: ResumeState,
   page: { url: string; mode: Mode; origin: string; now: number; startAtLogin: boolean },
-  applyLoginItem: (openAtLogin: boolean) => void,
+  applyLoginItem: ApplyLoginItem,
 ): boolean {
   const mark = resumeMarkFor(page.url, page);
   if (!mark) return false;
-  if (mark.loginItem) applyLoginItem(true);
+  // Without the entry the page still opens again when the user starts the app.
+  if (mark.loginItem && !tryLoginItem(applyLoginItem, true)) mark.loginItem = false;
   state.data.resumeAfterRestart = mark;
   state.save();
   return true;

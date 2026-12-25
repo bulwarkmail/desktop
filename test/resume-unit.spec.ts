@@ -96,6 +96,17 @@ test.describe('open again after a restart: where the main window opens', () => {
 });
 
 test.describe('open again after a restart: the login entry', () => {
+  test('an entry that can\'t be written stops neither the start nor keeping the page', () => {
+    const refuse = () => {
+      throw new Error('EROFS');
+    };
+    const file = state();
+    expect(keepForRestart(file, { url: `${LOCAL}/en/mail/inbox`, mode: 'standalone', origin: LOCAL, now: NOW, startAtLogin: false }, refuse)).toBe(true);
+    expect(file.data.resumeAfterRestart).toMatchObject({ path: '/en/mail/inbox', loginItem: false });
+    const next = state({ path: '/en/mail/inbox', mode: 'standalone', at: NOW, loginItem: true });
+    expect(settleRestartLoginEntry(next, false, refuse)).toBe(true);
+  });
+
   test('the session ends: the page is kept, and with start at login off the app starts once at the next sign-in', () => {
     const file = state();
     const login: boolean[] = [];

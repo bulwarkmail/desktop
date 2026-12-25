@@ -5,6 +5,7 @@ import { inflateSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
 import type { FeatureContext } from '../src/main/features';
 import { OsHub } from '../src/main/features/os-hub';
+import { followStartAtLogin } from '../src/main/login-entry';
 import { encodePng, overlayPng, overlayText, withUnreadDot } from '../src/main/features/os-icons';
 import {
   buildToastXml,
@@ -869,6 +870,28 @@ test.describe('images made in code', () => {
     const rgba = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
     const decoded = decodePng(encodePng(rgba, 2, 1));
     expect([...decoded.rgba]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+});
+
+test.describe('start at login with an entry that can\'t be written', () => {
+  const windows = Object.assign(new EventEmitter(), { mainWindow: () => undefined, broadcast: () => {} });
+  const hub = (os: object) => new OsHub({ windows, state: { data: { os }, touch() {}, save() {} }, showMain() {} } as unknown as FeatureContext);
+  const refuse = () => {
+    throw new Error('EROFS');
+  };
+
+  test('the app starts', () => {
+    const os = hub({ startAtLogin: true });
+    expect(() => followStartAtLogin(os, refuse, true)).not.toThrow();
+    expect(os.settings().startAtLogin).toBe(true);
+  });
+
+  test('the setting stays as it was, on or off', () => {
+    for (const before of [false, true]) {
+      const os = hub({ startAtLogin: before });
+      followStartAtLogin(os, refuse, false);
+      expect(os.update({ startAtLogin: !before }).settings.startAtLogin).toBe(before);
+    }
   });
 });
 

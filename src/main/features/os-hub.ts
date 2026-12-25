@@ -29,7 +29,8 @@ interface MainPage {
 }
 
 export class OsHub extends EventEmitter<{
-  settings: [OsSettings, Partial<OsSettings>];
+  /** The settings, what changed, and the settings before. */
+  settings: [OsSettings, Partial<OsSettings>, OsSettings];
   status: [OsStatus];
   summary: [OsSummary];
   badge: [number];
@@ -135,12 +136,19 @@ export class OsHub extends EventEmitter<{
   update(patch: unknown): OsStatus {
     const clean = cleanSettingsPatch(patch);
     if (Object.keys(clean).length > 0) {
+      const before = this.settings();
       this.ctx.state.data.os = { ...this.ctx.state.data.os, ...clean };
       this.ctx.state.touch();
-      this.emit('settings', this.settings(), clean);
+      this.emit('settings', this.settings(), clean, before);
     }
     this.announce();
     return this.status();
+  }
+
+  /** From a listener of `settings` that couldn't carry a change out: the status that follows says so. */
+  takeBack(settings: Partial<OsSettings>): void {
+    this.ctx.state.data.os = { ...this.ctx.state.data.os, ...settings };
+    this.ctx.state.touch();
   }
 
   announce(): void {
