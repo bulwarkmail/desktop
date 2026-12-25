@@ -38,7 +38,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { app, autoUpdater as nativeUpdater, BrowserWindow, Notification, powerMonitor } from 'electron';
+import { app, autoUpdater as nativeUpdater, BrowserWindow, Notification, powerMonitor, type WebContents } from 'electron';
 import type { AppUpdater, CancellationToken, UpdateInfo } from 'electron-updater';
 import { CHANNEL, type UpdateChannel, type UpdateState } from '../../shared/bridge';
 import { native } from '../native';
@@ -718,8 +718,9 @@ class Updater {
     return true;
   }
 
-  openDownload(): void {
-    openExternally(this.target ? `${RELEASES_URL}/tag/v${this.target}` : `${RELEASES_URL}/latest`);
+  /** `from`: the page that asks, with the click and the limit its links have. Left out: the menu's line or the notification. */
+  openDownload(from?: WebContents): void {
+    openExternally(this.target ? `${RELEASES_URL}/tag/v${this.target}` : `${RELEASES_URL}/latest`, from, this.ctx.origin);
   }
 
   async setChannel(channel: unknown): Promise<UpdateState> {
@@ -804,7 +805,7 @@ class Updater {
     ctx.handle(CHANNEL.updatesSetChannel, (_event, _window, channel) => this.setChannel(channel));
     ctx.handle(CHANNEL.updatesInstallOlder, () => this.installOlder());
     ctx.on(CHANNEL.updatesRestart, () => this.restart());
-    ctx.on(CHANNEL.updatesOpenDownload, () => this.openDownload());
+    ctx.on(CHANNEL.updatesOpenDownload, (event) => this.openDownload(event.sender));
 
     // What this copy was at its first run decides the channel until someone chooses. Asking
     // the running version each time would drop a beta user off beta at the first stable.
