@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -26,6 +26,7 @@ import {
   driveProvider,
   DRIVE_PROVIDER,
 } from '../src/main/files/drive-places';
+import { rescueUnsynced } from '../src/main/files/drive-rescue';
 import type { NativeFetchEvent, NativeFilesModule, NativeSyncRoot } from '../src/main/native-loader';
 import { removeFilesDrive } from '../src/main/uninstall-cleanup';
 import { fakeRegistry } from './fake-registry';
@@ -1252,6 +1253,32 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
       expect(folders()).toEqual(['other@example.org']);
     } finally {
       remove();
+    }
+  });
+});
+
+test.describe("copying out what isn't uploaded before a drive's folder goes", () => {
+  const synced = { placeholder: true, inSync: true, hydrated: true, pin: 'unspecified' as const, directory: false };
+  const folders: string[] = [];
+  const temp = (name: string) => {
+    const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), `bw-rescue-${name}-`)));
+    folders.push(dir);
+    return dir;
+  };
+  test.afterAll(() => {
+    for (const dir of folders) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a folder that can't be read counts as failed, so the drive's folder stays", async () => {
+    test.skip(process.platform === 'win32' || process.getuid?.() === 0, 'needs a folder without the right to read it');
+    const drive = temp('drive');
+    mkdirSync(path.join(drive, 'closed'));
+    writeFileSync(path.join(drive, 'closed', 'draft.txt'), 'not uploaded');
+    chmodSync(path.join(drive, 'closed'), 0o000);
+    try {
+      expect(await rescueUnsynced(drive, () => synced, temp('documents'))).toMatchObject({ count: 0, failed: 1 });
+    } finally {
+      chmodSync(path.join(drive, 'closed'), 0o700);
     }
   });
 });

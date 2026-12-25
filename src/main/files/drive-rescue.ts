@@ -25,6 +25,7 @@ import type { NativePlaceholderInfo } from '../native-loader';
 export const RESCUE_FOLDER = 'Bulwark – not uploaded';
 /** At most this many pins are kept over a sign-out; a folder's pin covers what's in it. */
 export const MAX_KEPT_PINS = 5000;
+/** How many entries the search for pins looks at. The one for files that aren't uploaded has no such limit. */
 const MAX_WALK = 200_000;
 
 const JUNK = [/^desktop\.ini$/i, /^thumbs\.db$/i, /^\.ds_store$/i, /^~\$/, /^~wrl.*\.tmp$/i, /^\.~lock\..*#$/i, /^\.bulwark-sync-/i];
@@ -48,16 +49,23 @@ interface Entry {
   directory: boolean;
 }
 
-/** Everything under `dir`, links left out (a placeholder isn't one for lstat). */
-function walk(dir: string): Entry[] {
+const isGone = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT';
+
+/**
+ * Everything under `dir`, links left out (a placeholder isn't one for lstat). `unread` counts the
+ * folders and files that are there and couldn't be looked at.
+ */
+function walk(dir: string, limit = Infinity): { entries: Entry[]; unread: number } {
   const out: Entry[] = [];
+  let unread = 0;
   const queue: { absolute: string; relative: string }[] = [{ absolute: dir, relative: '' }];
-  while (queue.length > 0 && out.length < MAX_WALK) {
-    const folder = queue.shift()!;
+  for (let at = 0; at < queue.length && out.length < limit; at++) {
+    const folder = queue[at];
     let names: string[];
     try {
       names = readdirSync(folder.absolute);
-    } catch {
+    } catch (error) {
+      if (!isGone(error)) unread += 1;
       continue;
     }
     for (const name of names) {
@@ -66,7 +74,8 @@ function walk(dir: string): Entry[] {
       let facts;
       try {
         facts = lstatSync(absolute);
-      } catch {
+      } catch (error) {
+        if (!isGone(error)) unread += 1;
         continue;
       }
       if (facts.isSymbolicLink()) continue;
@@ -75,21 +84,18 @@ function walk(dir: string): Entry[] {
       if (directory) queue.push({ absolute, relative });
     }
   }
-  return out;
+  return { entries: out, unread };
 }
 
 /**
  * Files under the drive's folder whose content is here and not in Files. Ask from a process
- * connected to the sync root: to any other, Windows shows placeholders as plain files.
+ * connected to the sync root: to any other, Windows shows placeholders as plain files. `unread`:
+ * how much couldn't be looked at, and may hold more of them.
  */
-export function unsyncedFiles(dir: string, info: PlaceholderInfo): string[] {
-  if (!existsSync(dir)) return [];
-  const out: string[] = [];
-  for (const entry of walk(dir)) {
-    if (entry.directory || isJunkName(path.basename(entry.absolute))) continue;
-    if (hasUnsyncedContent(info(entry.absolute))) out.push(entry.relative);
-  }
-  return out;
+export function unsyncedFiles(dir: string, info: PlaceholderInfo): { files: string[]; unread: number } {
+  const { entries, unread } = walk(dir);
+  const files = entries.filter((entry) => !entry.directory && !isJunkName(path.basename(entry.absolute)) && hasUnsyncedContent(info(entry.absolute)));
+  return { files: files.map((entry) => entry.relative), unread };
 }
 
 /** Paths the user pinned themselves, folders and files: what "Always keep on this device" covers comes from these. */
@@ -97,7 +103,7 @@ export function pinnedPaths(dir: string, info: PlaceholderInfo): string[] {
   if (!existsSync(dir)) return [];
   const out: string[] = [];
   const pinnedFolders: string[] = [];
-  for (const entry of walk(dir)) {
+  for (const entry of walk(dir, MAX_WALK).entries) {
     // Inside a pinned folder its pin covers it already.
     if (pinnedFolders.some((folder) => entry.relative.startsWith(`${folder}/`))) continue;
     if (info(entry.absolute)?.pin !== 'pinned') continue;
@@ -127,21 +133,21 @@ export interface Rescued {
   /** Where they are now. */
   folder: string;
   count: number;
-  /** Ones that couldn't be copied (open elsewhere, unreadable): still in the drive's folder, which then stays. */
+  /** Ones that couldn't be copied (open elsewhere, unreadable), and folders that couldn't be read: still in the drive's folder, which then stays. */
   failed: number;
 }
 
 /**
- * Copies the files to `<documents>\Bulwark – not uploaded\<date>\<path in the drive>`. A copy,
- * read whole and written as a plain file: moving a placeholder out of a sync root would carry
- * its reparse point along. Null when there was nothing to copy.
+ * Copies what isn't in Files yet to `<documents>\Bulwark – not uploaded\<date>\<path in the drive>`.
+ * A copy, read whole and written as a plain file: moving a placeholder out of a sync root would
+ * carry its reparse point along. Null when there was nothing to copy.
  */
-export async function rescueFiles(dir: string, relatives: string[], documents: string, now = new Date()): Promise<Rescued | null> {
-  if (relatives.length === 0) return null;
+export async function rescueUnsynced(dir: string, info: PlaceholderInfo, documents: string, now = new Date()): Promise<Rescued | null> {
+  const { files, unread } = unsyncedFiles(dir, info);
   const folder = path.join(documents, RESCUE_FOLDER, dateFolder(now));
   let count = 0;
-  let failed = 0;
-  for (const relative of relatives) {
+  let failed = unread;
+  for (const relative of files) {
     const source = path.join(dir, ...relative.split('/'));
     try {
       const facts = lstatSync(source);

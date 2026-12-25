@@ -49,7 +49,7 @@ import type {
 } from '../../shared/bridge';
 import { filesErrorCode, type NativeFilesModule, type NativeSyncRoot } from '../native-loader';
 import { FetchRelay, type FetchFailure } from './drive-fetch';
-import { pinnedPaths, rescueFiles, unsyncedFiles, type PlaceholderInfo, type Rescued } from './drive-rescue';
+import { pinnedPaths, rescueUnsynced, type PlaceholderInfo, type Rescued } from './drive-rescue';
 import { settleLetter, type LetterSystem } from './drive-letter';
 import { claimLetterLabel, releaseLetterLabel, type LetterLabelSystem } from './drive-letter-label';
 import {
@@ -554,7 +554,7 @@ export class DriveController {
     }
     let rescued: Rescued | null = null;
     try {
-      rescued = await rescueFiles(dir, unsyncedFiles(dir, this.placeholderInfo()), this.deps.documents, new Date(this.now()));
+      rescued = await rescueUnsynced(dir, this.placeholderInfo(), this.deps.documents, new Date(this.now()));
     } catch (error) {
       this.warn(`Keeping the files that weren't uploaded failed: ${(error as Error).message}`);
       return { folder: '', count: 0, failed: 1 };
