@@ -36,6 +36,11 @@ export function isJunkName(name: string): boolean {
 
 export type PlaceholderInfo = (absolute: string) => Pick<NativePlaceholderInfo, 'placeholder' | 'inSync' | 'hydrated' | 'pin' | 'directory'> | null;
 
+/** Whether a file's content is here and not in Files. One that can't be told counts, to be safe. */
+export function hasUnsyncedContent(state: { placeholder: boolean; inSync: boolean; hydrated: boolean } | null): boolean {
+  return !state || !state.placeholder || (!state.inSync && state.hydrated);
+}
+
 interface Entry {
   absolute: string;
   /** `/` between parts, relative to the root. */
@@ -82,9 +87,7 @@ export function unsyncedFiles(dir: string, info: PlaceholderInfo): string[] {
   const out: string[] = [];
   for (const entry of walk(dir)) {
     if (entry.directory || isJunkName(path.basename(entry.absolute))) continue;
-    const state = info(entry.absolute);
-    // Unreadable: kept, to be safe.
-    if (!state || !state.placeholder || (!state.inSync && state.hydrated)) out.push(entry.relative);
+    if (hasUnsyncedContent(info(entry.absolute))) out.push(entry.relative);
   }
   return out;
 }

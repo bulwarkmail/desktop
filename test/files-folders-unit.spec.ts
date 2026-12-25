@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import type { FilesExpect, FilesLocalEntry, FilesResult } from '../src/shared/bridge';
+import type { FilesExpect, FilesLocalEntry, FilesPlaceholderState, FilesResult } from '../src/shared/bridge';
 import { FilesDisk } from '../src/main/files/disk';
 import { FolderRoots } from '../src/main/files/folder-roots';
 import { isLockFileName, overlapReason, splitRelative, systemFolders, TEMP_PREFIX, type OverlapRules } from '../src/main/files/paths';
@@ -249,6 +249,33 @@ test.describe('on the disk', () => {
     value(await writeFile(driveDisk, driveRoot, 'placeholder.txt', 'z'));
     expect(value(await driveDisk.remove(driveRoot, 'placeholder.txt', null))).toBe('deleted');
     expect(driveTrashed).toEqual([]);
+  });
+
+  test("a drive folder stays while a file in it holds what Files doesn't have", async () => {
+    const dir = tempFolder('drive-remove');
+    mkdirSync(path.join(dir, 'Project', 'sub'), { recursive: true });
+    for (const file of ['a.txt', 'sub/b.txt', 'sub/~$b.docx']) writeFileSync(path.join(dir, 'Project', file), 'text');
+    const synced = { identity: 'node', inSync: true, hydrated: true, pin: 'unspecified' as const };
+    const states: Record<string, FilesPlaceholderState> = { 'a.txt': synced, 'b.txt': synced, '~$b.docx': { ...synced, identity: null, inSync: false } };
+    const root: RegisteredRoot = { ...rootAt(dir, 'drive'), placeholderState: (absolute) => states[path.basename(absolute)] ?? null };
+    const disk = diskFor(root);
+    const folder = expectOf(value(await disk.stat(root, 'Project'))!);
+
+    // Edited in place, a level down: the folder itself looks the same.
+    states['b.txt'] = { ...synced, inSync: false };
+    expect(errorOf(await disk.remove(root, 'Project', folder))).toBe('changed');
+    // Made here and never uploaded.
+    states['b.txt'] = { ...synced, identity: null, inSync: false };
+    expect(errorOf(await disk.remove(root, 'Project', folder))).toBe('changed');
+    expect(existsSync(path.join(dir, 'Project', 'a.txt'))).toBe(true);
+
+    // The page saw it like that and still wants the folder gone; what's saved after that it hasn't seen.
+    value(await disk.scan(root));
+    writeFileSync(path.join(dir, 'Project', 'sub', 'b.txt'), 'saved after the scan');
+    expect(errorOf(await disk.remove(root, 'Project', folder))).toBe('changed');
+    value(await disk.scan(root));
+    expect(value(await disk.remove(root, 'Project', folder))).toBe('deleted');
+    expect(existsSync(path.join(dir, 'Project'))).toBe(false);
   });
 
   test('a link or junction is outside: not listed, not read through, not written or deleted through', async () => {
