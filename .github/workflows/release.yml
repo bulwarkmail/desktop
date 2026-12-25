@@ -12,10 +12,14 @@ name: Release
 # and only then publishes, so electron-updater never sees a half-filled release:
 # `gh attestation verify <file> --repo bulwarkmail/desktop`.
 #
-# Signing: Windows signs every build through Azure Artifact Signing when the repository has
-# the AZURE_* secrets, and is unsigned otherwise (see the windows job). macOS signs with the
-# Developer ID and notarizes every build, betas too, when the repository has the MAC_* and
-# APPLE_* secrets, and is ad-hoc signed otherwise. Betas publish with nobody looking. The
+# Signing: on main and on a release tag, the windows and macos jobs only pack the app, unsigned
+# and with no secret. The windows-sign and macos-sign jobs take it from there: they run in the
+# `signing` environment, which holds the AZURE_*, MAC_* and APPLE_* secrets and admits only main
+# and v* tags, build nothing, sign the app and make the installers (scripts/sign-app.mjs).
+# Windows signs through Azure Artifact Signing, macOS with the Developer ID and notarization,
+# betas too. Without a secret they fail: installs refuse an update that isn't signed. A manual
+# run on another branch, or with another webmail branch, makes unsigned installers in the
+# windows and macos jobs. Betas publish with nobody looking. The
 # `release` environment a stable tag publishes through doesn't exist yet, and GitHub creates
 # it with no reviewers, so until someone sets it up a pushed tag publishes with nobody looking
 # too. Whoever can publish here can put code on every install.
@@ -49,8 +53,8 @@ env:
   NEXT_TELEMETRY_DISABLED: "1"
 
 # No workflow-wide concurrency group: it would cancel a run that's already publishing. Each
-# build job has its own, so a newer push to main ends an older build, and the release job of
-# that run then doesn't start. The release job has one that cancels nothing.
+# build and signing job has its own, so a newer push to main ends an older build, and the
+# release job of that run then doesn't start. The release job has one that cancels nothing.
 
 jobs:
   prepare:
@@ -62,6 +66,7 @@ jobs:
       webmail_ref: ${{ steps.versions.outputs.webmail_ref }}
       webmail_commit: ${{ steps.versions.outputs.webmail_commit }}
       publish: ${{ steps.versions.outputs.publish }}
+      sign: ${{ steps.versions.outputs.sign }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -82,6 +87,9 @@ jobs:
         run: |
           version="$(node -p "require('./package.json').version")"
           publish=false
+          # What the signing environment admits, with the webmail such a build is made of. A manual
+          # run signs too then, and still publishes nothing.
+          sign=false
           if [ "$REF_TYPE" = "tag" ]; then
             if [ "$REF_NAME" != "v$version" ]; then
               echo "::error title=Version mismatch::Tag $REF_NAME but package.json says $version"
@@ -97,11 +105,13 @@ jobs:
             esac
             kind=tag
             ref="$(node -p "require('./package.json').config.webmailTag")"
+            sign=true
             if [ "$EVENT_NAME" = "push" ]; then publish=true; fi
           else
             kind=ref
             ref="${INPUT_WEBMAIL_REF:-main}"
             version="${version%%-*}-beta.$RUN_NUMBER"
+            if [ "$REF_NAME" = "main" ] && [ "$ref" = "main" ]; then sign=true; fi
             if [ "$EVENT_NAME" = "push" ]; then publish=true; fi
           fi
           if ! commit="$(node scripts/fetch-webmail.mjs --resolve "$kind" "$ref")"; then
@@ -113,6 +123,7 @@ jobs:
             echo "webmail_ref=$ref"
             echo "webmail_commit=$commit"
             echo "publish=$publish"
+            echo "sign=$sign"
           } >> "$GITHUB_OUTPUT"
 
   windows:
@@ -123,6 +134,8 @@ jobs:
     concurrency:
       group: build-windows-${{ github.ref }}
       cancel-in-progress: ${{ github.ref_type != 'tag' }}
+    outputs:
+      app_sha256: ${{ steps.app.outputs.sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -191,50 +204,156 @@ jobs:
       - name: Build the shell
         run: npm run build
 
+      # For the windows-sign job. No installers here: they are made from the signed app.
+      - name: Pack the app
+        if: needs.prepare.outputs.sign == 'true'
+        run: npx electron-builder --win --x64 --arm64 --dir --publish never
+
+      - name: Put the app in one file
+        id: app
+        if: needs.prepare.outputs.sign == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -C release --hard-dereference -cf app.tar win-unpacked win-arm64-unpacked
+          sha="$(sha256sum app.tar | cut -d ' ' -f 1)"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+
+      # Not named release-* or manifests-*: it is never published.
+      - name: Upload the unsigned app
+        if: needs.prepare.outputs.sign == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-windows
+          path: app.tar
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 7
+
+      # The installer window's NSIS plugin (native/nsis-splash), 32-bit as NSIS is. Built here
+      # and never committed: electron-builder takes it from build/x86-unicode.
+      - name: Build the installer window
+        if: needs.prepare.outputs.sign != 'true'
+        run: node scripts/build-nsis-splash.mjs
+
+      - name: Build unsigned installers
+        if: needs.prepare.outputs.sign != 'true'
+        run: npx electron-builder --win --x64 --arm64 --publish never
+
+      - name: Upload the unsigned installers
+        if: needs.prepare.outputs.sign != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-windows
+          path: |
+            release/*.exe
+            release/*.exe.blockmap
+            release/*.msi
+            release/*.yml
+            !release/builder-debug.yml
+            !release/builder-effective-config.yaml
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job that sees the Windows signing secrets. It installs from the lockfile without
+  # install scripts, builds no webmail and starts nothing from the app it gets. The settings
+  # for Azure are in scripts/sign-app.mjs and not in electron-builder.yml, because electron-builder
+  # goes for Azure as soon as azureSignOptions is set, and a local build has no credentials.
+  windows-sign:
+    name: Sign Windows
+    needs: [prepare, windows]
+    if: needs.prepare.outputs.sign == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: signing
+    # A group of its own: in the build's, an older run that gets here would end a newer build.
+    concurrency:
+      group: sign-windows-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref_type != 'tag' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # No npm cache in a job that holds signing keys: what it runs comes from the lockfile, fresh.
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+
+      # Only electron-builder is used here: no install scripts, no Electron.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Set the version
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: npm pkg set "version=$VERSION"
+
       # The installer window's NSIS plugin (native/nsis-splash), 32-bit as NSIS is. Built here
       # and never committed: electron-builder takes it from build/x86-unicode.
       - name: Build the installer window
         run: node scripts/build-nsis-splash.mjs
 
-      # With the secrets: signed through Azure Artifact Signing as "Rath & Blume GbR", and
-      # app-update.yml names that publisher, so an install refuses any later installer that
-      # isn't signed by it. That's why betas are signed too: a signed stable copy that moves to
-      # beta would refuse an unsigned one. Without the secrets: unsigned, as before. The
-      # settings are here and not in electron-builder.yml because electron-builder goes for
-      # Azure as soon as azureSignOptions is set, and fails without credentials.
-      - name: Build installers
+      - name: Download the unsigned app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned-windows
+          path: unsigned
+
+      # Exactly the file the windows job made, and nothing in it but the two apps: plain files and
+      # folders with plain names. Git Bash follows a .lnk file like a link, so with one, or with a
+      # link, a file of the tar could land in this checkout, which runs with the keys below.
+      - name: Unpack the Windows app
+        shell: bash
+        env:
+          APP_SHA256: ${{ needs.windows.outputs.app_sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s  unsigned/app.tar\n' "$APP_SHA256" | sha256sum -c --strict -
+          names="$(tar -tf unsigned/app.tar)"
+          entries="$(tar -tvf unsigned/app.tar)"
+          if grep -vE '^win(-arm64)?-unpacked/[A-Za-z0-9_@+./-]*$' <<< "$names" || grep -i '\.lnk' <<< "$names" || grep -v '^[-d]' <<< "$entries"; then
+            echo "::error title=Unsigned app::app.tar holds more than win-unpacked and win-arm64-unpacked, or a link or a name that isn't plain. The entries are above."
+            exit 1
+          fi
+          mkdir release
+          tar -C release -xf unsigned/app.tar
+          rm -r unsigned
+
+      # Signed through Azure Artifact Signing as "Rath & Blume GbR", and app-update.yml names that
+      # publisher, so an install refuses any later installer that isn't signed by it. That's why
+      # betas are signed too: a signed stable copy that moves to beta would refuse an unsigned one.
+      - name: Sign and build the Windows installers
         shell: bash
         env:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: |
-          signing=()
-          if [ -n "$AZURE_CLIENT_SECRET" ]; then
-            signing=(
-              -c.win.azureSignOptions.endpoint=https://plc.codesigning.azure.net/
-              -c.win.azureSignOptions.codeSigningAccountName=Bulwark
-              -c.win.azureSignOptions.certificateProfileName=bulwark-desktop
-              "-c.win.azureSignOptions.publisherName=Rath & Blume GbR"
-            )
-          else
-            unset AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET
-          fi
-          npx electron-builder --win --x64 --arm64 --publish never "${signing[@]}"
+          set -euo pipefail
+          for name in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET; do
+            if [ -z "${!name}" ]; then
+              echo "::error title=Signing::The environment \"signing\" has no secret $name."
+              exit 1
+            fi
+          done
+          node scripts/sign-app.mjs win
 
-      # Every exe and msi has to carry a valid signature by the publisher, or none of them may.
+      # Every installer, and the exe inside it, has to carry a valid signature by the publisher.
       - name: Check the signatures
         shell: pwsh
-        env:
-          SIGNED: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
         run: |
+          $files = @(Get-ChildItem release\* -Include *.exe,*.msi) + @(Get-Item release\win-unpacked\Bulwark.exe, release\win-arm64-unpacked\Bulwark.exe -ErrorAction Stop)
           $bad = 0
-          Get-ChildItem release\* -Include *.exe,*.msi | ForEach-Object {
+          $files | ForEach-Object {
             $s = Get-AuthenticodeSignature $_.FullName
             Write-Host "$($_.Name): $($s.Status) $($s.SignerCertificate.Subject)"
-            if ($env:SIGNED -eq 'true') {
-              if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '^CN="?Rath & Blume GbR') { $bad++ }
-            }
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '^CN="?Rath & Blume GbR') { $bad++ }
           }
           if ($bad) { throw "$bad file(s) without a valid Rath & Blume GbR signature" }
 
@@ -272,12 +391,12 @@ jobs:
     # free, without a push, which would publish a beta. `macos-26-intel` builds the same
     # universal app: both halves are compiled for their own architecture on either machine.
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
-    # Apple's notarization usually answers in minutes, but can take an hour or more, the
-    # first submissions of a team especially.
-    timeout-minutes: 180
+    timeout-minutes: 90
     concurrency:
       group: build-macos-${{ github.ref }}
       cancel-in-progress: ${{ github.ref_type != 'tag' }}
+    outputs:
+      app_sha256: ${{ steps.app.outputs.sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -326,17 +445,128 @@ jobs:
       - name: Build the shell
         run: npm run build
 
-      # With the secrets: Developer ID signature, hardened runtime, notarization, on betas too,
-      # so Gatekeeper opens a beta without a warning and Squirrel.Mac can update it (it refuses
-      # an update that isn't signed by the same identity as the running app). Without: an
-      # ad-hoc signature, or Apple silicon won't start it at all, and Gatekeeper warns.
+      # For the macos-sign job: no signature at all yet, and no installers.
+      - name: Pack the app
+        if: needs.prepare.outputs.sign == 'true'
+        run: npx electron-builder --mac --universal --dir --publish never -c.mac.identity=null
+
+      # In a tar: an artifact keeps neither the file modes nor the links in the frameworks.
+      # COPYFILE_DISABLE leaves out the ._ files macOS would add.
+      - name: Put the app in one file
+        id: app
+        if: needs.prepare.outputs.sign == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          COPYFILE_DISABLE=1 tar -C release/mac-universal -cf app.tar Bulwark.app
+          sha="$(shasum -a 256 app.tar | cut -d ' ' -f 1)"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+
+      # Not named release-* or manifests-*: it is never published.
+      - name: Upload the unsigned app
+        if: needs.prepare.outputs.sign == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-macos
+          path: app.tar
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 7
+
+      # An ad-hoc signature, or Apple silicon won't start it at all, and Gatekeeper warns.
       # Hardened runtime with ad-hoc would refuse the bundle's own native modules.
+      - name: Build unsigned installers
+        if: needs.prepare.outputs.sign != 'true'
+        run: npx electron-builder --mac --universal --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false
+
+      - name: Check the unsigned installers
+        if: needs.prepare.outputs.sign != 'true'
+        run: |
+          codesign --verify --deep --strict --verbose=2 release/mac-universal/Bulwark.app
+          node scripts/verify-package-modes.mjs release
+
+      - name: Upload the unsigned installers
+        if: needs.prepare.outputs.sign != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-macos
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.yml
+            !release/builder-debug.yml
+            !release/builder-effective-config.yaml
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job that sees the Developer ID and the notarization key, built like windows-sign.
+  macos-sign:
+    name: Sign macOS
+    needs: [prepare, macos]
+    if: needs.prepare.outputs.sign == 'true'
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    # Apple's notarization usually answers in minutes, but has taken up to three hours.
+    timeout-minutes: 300
+    environment: signing
+    concurrency:
+      group: sign-macos-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref_type != 'tag' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # No npm cache in a job that holds signing keys: what it runs comes from the lockfile, fresh.
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+
+      # Only electron-builder is used here: no install scripts, no Electron.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Set the version
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: npm pkg set "version=$VERSION"
+
+      - name: Download the unsigned app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned-macos
+          path: unsigned
+
+      # Exactly the file the macos job made, and nothing in it but the app.
+      - name: Unpack the Mac app
+        shell: bash
+        env:
+          APP_SHA256: ${{ needs.macos.outputs.app_sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s  unsigned/app.tar\n' "$APP_SHA256" | shasum -a 256 -c -
+          names="$(tar -tf unsigned/app.tar)"
+          if grep -qv '^Bulwark\.app/' <<< "$names"; then
+            echo "::error title=Unsigned app::app.tar holds more than Bulwark.app."
+            exit 1
+          fi
+          mkdir -p release/mac-universal
+          tar -C release/mac-universal -xpf unsigned/app.tar
+          rm -r unsigned
+
+      # Developer ID signature, hardened runtime, notarization, on betas too, so Gatekeeper opens
+      # a beta without a warning and Squirrel.Mac can update it (it refuses an update that isn't
+      # signed by the same identity as the running app).
       # The certificate goes into a keychain of the job's own here, not through CSC_LINK:
       # electron-builder prints its failed `security import` command line, password and all,
       # into this public log. `security` itself names neither. The p12 must be in the legacy
       # format (3DES, SHA-1 MAC, `openssl pkcs12 -export -legacy`) with the Developer ID G2
       # intermediate in it: macOS refuses OpenSSL 3's default as "MAC verification failed".
-      - name: Build installers
+      - name: Sign and build the Mac installers
+        shell: bash
         env:
           MAC_CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
           MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
@@ -344,58 +574,53 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          signing=()
-          if [ -n "$MAC_CERTIFICATE" ]; then
-            keychain="$RUNNER_TEMP/signing.keychain-db"
-            keychain_password="$(openssl rand -hex 24)"
-            echo "::add-mask::$keychain_password"
-            security create-keychain -p "$keychain_password" "$keychain"
-            security set-keychain-settings -lut 21600 "$keychain"
-            security unlock-keychain -p "$keychain_password" "$keychain"
-            printf '%s' "$MAC_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
-            if ! security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -f pkcs12 \
-                -P "$(printf '%s' "$MAC_CERTIFICATE_PASSWORD" | tr -d '\r\n')" \
-                -T /usr/bin/codesign -T /usr/bin/productbuild > /dev/null; then
-              rm -f "$RUNNER_TEMP/developer-id.p12"
-              echo "::error title=Developer ID certificate::MAC_CERTIFICATE doesn't import with MAC_CERTIFICATE_PASSWORD. It has to be a legacy p12, see the comment above this step."
+          set -euo pipefail
+          for name in MAC_CERTIFICATE MAC_CERTIFICATE_PASSWORD APPLE_API_KEY_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            if [ -z "${!name}" ]; then
+              echo "::error title=Signing::The environment \"signing\" has no secret $name."
               exit 1
             fi
+          done
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$keychain_password"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          printf '%s' "$MAC_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          if ! security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -f pkcs12 \
+              -P "$(printf '%s' "$MAC_CERTIFICATE_PASSWORD" | tr -d '\r\n')" \
+              -T /usr/bin/codesign -T /usr/bin/productbuild > /dev/null; then
             rm -f "$RUNNER_TEMP/developer-id.p12"
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
-            security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-            # electron-builder wants the name without its "Developer ID Application: " prefix.
-            name="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"Developer ID Application: \(.*\)"$/\1/p' | head -n 1)"
-            if [ -z "$name" ]; then
-              echo "::error title=Developer ID certificate::MAC_CERTIFICATE holds no valid Developer ID Application identity."
-              exit 1
-            fi
-            echo "Signing as Developer ID Application: $name"
-            export CSC_KEYCHAIN="$keychain" CSC_NAME="$name"
-          else
-            signing=(-c.mac.identity=- -c.mac.hardenedRuntime=false)
-            unset APPLE_API_KEY_ID APPLE_API_ISSUER
+            echo "::error title=Developer ID certificate::MAC_CERTIFICATE doesn't import with MAC_CERTIFICATE_PASSWORD. It has to be a legacy p12, see the comment above this step."
+            exit 1
           fi
-          if [ -n "${APPLE_API_KEY_BASE64:-}" ] && [ -n "$MAC_CERTIFICATE" ]; then
-            export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
-            printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$APPLE_API_KEY"
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # electron-builder wants the name without its "Developer ID Application: " prefix.
+          name="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"Developer ID Application: \(.*\)"$/\1/p' | head -n 1)"
+          if [ -z "$name" ]; then
+            echo "::error title=Developer ID certificate::MAC_CERTIFICATE holds no valid Developer ID Application identity."
+            exit 1
           fi
+          echo "Signing as Developer ID Application: $name"
+          export CSC_KEYCHAIN="$keychain" CSC_NAME="$name"
+          export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$APPLE_API_KEY"
           unset APPLE_API_KEY_BASE64 MAC_CERTIFICATE MAC_CERTIFICATE_PASSWORD
-          npx electron-builder --mac --universal --publish never "${signing[@]}"
+          node scripts/sign-app.mjs mac
 
-      # A signed build must carry a valid Developer ID signature and a stapled notarization
-      # ticket, so Gatekeeper accepts it offline. An ad-hoc build only needs a valid signature.
+      # The app must carry a valid Developer ID signature and a stapled notarization ticket, so
+      # Gatekeeper accepts it offline.
       - name: Check the signature
-        env:
-          SIGNED: ${{ secrets.MAC_CERTIFICATE != '' }}
         run: |
           app="$(ls -d release/mac-universal/*.app | head -n 1)"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^(Authority|TeamIdentifier|Runtime)' || true
-          if [ "$SIGNED" = true ]; then
-            codesign -dv --verbose=2 "$app" 2>&1 | grep -q '^Authority=Developer ID Application: '
-            xcrun stapler validate "$app"
-            spctl --assess --type execute --verbose=2 "$app"
-          fi
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -q '^Authority=Developer ID Application: '
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
 
       - name: Check the file modes in the packages
         run: node scripts/verify-package-modes.mjs release
@@ -574,7 +799,7 @@ jobs:
   # can't sign stops the release.
   sign-manifests:
     name: Sign the update manifests
-    needs: [prepare, windows, macos, linux]
+    needs: [prepare, windows-sign, macos-sign, linux]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -709,7 +934,7 @@ jobs:
 
   release:
     name: Publish the release
-    needs: [prepare, windows, macos, linux, audit-native, sign-manifests]
+    needs: [prepare, windows-sign, macos-sign, linux, audit-native, sign-manifests]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -836,18 +1061,12 @@ jobs:
           WEBMAIL_REF: ${{ needs.prepare.outputs.webmail_ref }}
           WEBMAIL_COMMIT: ${{ needs.prepare.outputs.webmail_commit }}
           SHA: ${{ github.sha }}
-          SIGNED_WIN: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
-          SIGNED_MAC: ${{ secrets.MAC_CERTIFICATE != '' }}
         run: |
           previous="$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // empty')"
           {
             case "$VERSION" in
               *-*)
-                if [ "$SIGNED_WIN" = true ] && [ "$SIGNED_MAC" = true ]; then
-                  echo 'This is a beta. The Windows installers are signed by Rath & Blume GbR, and the macOS app is signed with its Developer ID and notarized by Apple. The Linux packages are not signed. If you installed an unsigned macOS beta before, download this one once by hand: an unsigned build cannot update itself to a signed one.'
-                else
-                  echo 'This is a beta, and not every build is signed. An unsigned Windows installer gets "Windows protected your PC" from SmartScreen: choose More info, then Run anyway. An unsigned macOS app needs System Settings > Privacy & Security > Open Anyway the first time.'
-                fi
+                echo 'This is a beta. The Windows installers are signed by Rath & Blume GbR, and the macOS app is signed with its Developer ID and notarized by Apple. The Linux packages are not signed. If you installed an unsigned macOS beta before, download this one once by hand: an unsigned build cannot update itself to a signed one.'
                 echo
                 ;;
             esac
