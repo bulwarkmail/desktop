@@ -637,18 +637,19 @@ async function bootInstance(instanceUrl: string, theme: ThemeController): Promis
   windows.on('created', ({ window }) => watchForFailedLoads(window, origin, instanceUrl));
   mainWindowAllowed = true;
   const main = windows.open({ type: 'main', url: takeResumeUrl(stateFile, 'instance', origin, Date.now()) ?? instanceUrl });
-  // Once the page is there: whatever it took to reach the server is settled by then.
+  // Once a page is there. It can still be the sign-in of a proxy in front, which answers for the
+  // webmail too: only when someone is signed in is "not under this path" the last word.
   let pathFound = false;
-  const findPath = () => {
+  const findPath = (signedIn: boolean) => {
     if (pathFound) return;
     void findBasePath(instanceUrl, (url, init) => session.fetch(url, { ...init, cache: 'no-store' })).then((path) => {
-      if (path === null) return;
-      pathFound = true;
+      if (path === null || pathFound) return;
+      pathFound = signedIn || path !== '';
       windows.setBasePath(path);
     });
   };
-  main.webContents.once('did-finish-load', findPath);
-  windows.on('sessionReady', findPath);
+  main.webContents.once('did-finish-load', () => findPath(false));
+  windows.on('sessionReady', () => findPath(true));
 }
 
 /** The first-run window, the same on every page. A small screen gets less, and the page scrolls. */
