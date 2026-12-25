@@ -103,6 +103,8 @@ export interface StoredDriveAccount {
   key?: string;
   /** The page it was turned on from. Absent: from before this was kept; see `wipe`. */
   origin?: string;
+  /** The folder is that page's alone. Absent: from before servers had folders of their own (`entryKeyOf`). */
+  ownFolder?: boolean;
   /** Signed out: no sync root now, and the next sign-in brings it back. */
   signedOut?: boolean;
   /** Signed out without asking for it: registered, folder kept, not connected until the next sign-in. */
@@ -187,8 +189,8 @@ export interface DriveDeps {
 }
 
 export interface DriveConsent {
-  /** Whose an account is that names no server (wipe-scope.ts `legacyOwner`). Absent: this one's. */
-  legacy?(): string;
+  /** Whose an account is that names no server (wipe-scope.ts `legacyOwner`). Null or absent: not known, so this one may have it. */
+  legacy?(): string | null;
   /** The server the yes is for, as the app knows it (scheme, host and port), never the page's word. */
   origin: string;
   /** A yes for this account; with none, a yes for any account of this server. */
@@ -423,6 +425,8 @@ export class DriveController {
             this.refusedUntil.set(origin, this.now() + DRIVE_NO_HOLD_MS);
             return fail('cancelled');
           }
+          // The yes is to a folder of its own, not to a share in the one another server has.
+          if (!stored) this.keepApart(account);
           consent.add(account);
           this.refusedUntil.delete(origin);
           // Turned off while it asked.
@@ -439,6 +443,12 @@ export class DriveController {
       this.emit();
       return result;
     });
+  }
+
+  /** From here on the entry another server has for an account of this name is that server's alone. */
+  private keepApart(account: string): void {
+    const entry = this.deps.store.read().accounts?.[account];
+    if (entry && !entry.ownFolder) this.writeAccounts((accounts) => { accounts[account] = { ...entry, ownFolder: true }; });
   }
 
   /** The name of an account's folder under the base: the one it has, or a new one for its label. */
@@ -512,7 +522,7 @@ export class DriveController {
     const origin = this.deps.consent?.origin ?? stored?.origin;
     this.writeAccounts((accounts) => {
       // Pins wait until the page has placed their paths again.
-      accounts[entryKey] = { label, folder, rootId: root.id, createdAt: root.createdAt, key, ...(origin ? { origin } : {}), ...(live.pins.size > 0 ? { pins: [...live.pins] } : {}) };
+      accounts[entryKey] = { label, folder, rootId: root.id, createdAt: root.createdAt, key, ...(origin ? { origin, ownFolder: true } : {}), ...(live.pins.size > 0 ? { pins: [...live.pins] } : {}) };
     });
     if (this.deps.watchPins !== false) {
       live.watcher = this.watchPins(live);
@@ -901,7 +911,7 @@ export class DriveController {
       const { consent } = this.deps;
       const thisRun = consent?.origin === origin;
       const owns = (account: string, entry: StoredDriveAccount) =>
-        entry.origin ? entry.origin === origin : (thisRun && consent!.has(account)) || wipeCovers(origin, undefined, legacy);
+        entry.origin ? entry.origin === origin : (thisRun && !entry.ownFolder && consent!.has(account)) || wipeCovers(origin, undefined, legacy);
       // What's live was turned on by this run's page.
       if (thisRun) for (const account of [...this.live.keys()]) await this.stop(account, true);
       const theirs = Object.entries(this.deps.store.read().accounts ?? {}).filter(([account, entry]) => owns(account, entry));

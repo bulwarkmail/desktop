@@ -273,7 +273,7 @@ test.describe("whose a stored account is", () => {
   const owner = (origin: string | undefined, o: { yes?: boolean; legacy?: string | null } = {}) => ({ origin, hasYes: () => o.yes ?? false, legacy: () => o.legacy ?? null });
 
   test("a server finds its own entry, and never another server's of the same name", () => {
-    const accounts = { me: { origin: A } };
+    const accounts = { me: { origin: A, ownFolder: true } };
     expect(entryKeyOf(accounts, 'me', owner(A))).toBe('me');
     const second = entryKeyOf(accounts, 'me', owner(B, { yes: true }));
     expect(second).not.toBe('me');
@@ -285,6 +285,13 @@ test.describe("whose a stored account is", () => {
     // Still its own once the first one is gone.
     expect(entryKeyOf({ [second]: { origin: B } }, 'me', owner(B))).toBe(second);
     expect(entryKeyOf({}, 'me', owner(B))).toBe('me');
+  });
+
+  test('an entry two servers shared goes to the first that comes with a yes, and to nobody without one', () => {
+    const shared = { me: { origin: A } };
+    expect(entryKeyOf(shared, 'me', owner(A))).toBe('me');
+    expect(entryKeyOf(shared, 'me', owner(B, { yes: true }))).toBe('me');
+    expect(entryKeyOf(shared, 'me', owner(B))).not.toBe('me');
   });
 
   test('an entry from before entries named a server is the one with the yes, or the one it must be', () => {
@@ -1335,6 +1342,38 @@ test.describe('turning the drive on: a click, and then the user\'s yes', () => {
       expect(readdirSync(base)).toEqual(['alice@example.org (2)']);
       expect(registered).toHaveLength(1);
       expect(Object.values(again.store.value.accounts!).map((entry) => entry.origin)).toEqual([SECOND]);
+    } finally {
+      first.remove();
+    }
+  });
+
+  test('a folder two servers shared before stays with the one used first, with what waits in it; the other gets its own', async () => {
+    test.skip(process.platform !== 'win32', 'the Files drive is Windows Cloud Files');
+    const ACCOUNT = 'alice@example.org';
+    const key = rootKey(PROFILE, ACCOUNT);
+    // As the version before left it: the last server that used the folder is noted, both have a yes.
+    const stored: StoredDrive = { accounts: { [ACCOUNT]: { label: ACCOUNT, folder: ACCOUNT, rootId: 'r1', createdAt: 1, key, origin: 'https://b.example' } } };
+    const registered = [`Bulwark Test Unit!S-1-5-21-1!${key}`];
+    const first = askingDrive([], { origin: 'https://a.example', stored, registered });
+    try {
+      const { base } = first;
+      first.yes.add(ACCOUNT);
+      mkdirSync(path.join(base, ACCOUNT));
+      writeFileSync(path.join(base, ACCOUNT, 'waiting.txt'), 'not uploaded yet');
+      expect(first.drive.state().wanted).toEqual([ACCOUNT]);
+      const kept = await first.drive.enable(ACCOUNT, ACCOUNT, noClick);
+      expect(kept.ok && [kept.value.id, path.win32.basename(kept.value.path)]).toEqual(['r1', ACCOUNT]);
+      expect(registered).toHaveLength(1);
+      first.drive.shutdown();
+
+      const second = askingDrive([], { origin: 'https://b.example', base, registered, stored: first.store.value });
+      second.yes.add(ACCOUNT);
+      expect(second.drive.state().wanted).toEqual([]);
+      const own = await second.drive.enable(ACCOUNT, ACCOUNT, click);
+      expect(own.ok && path.win32.basename(own.value.path)).toBe(`${ACCOUNT} (2)`);
+      await second.drive.wipe('https://b.example');
+      expect(readdirSync(path.join(base, ACCOUNT))).toEqual(['waiting.txt']);
+      expect(second.store.value.accounts).toEqual(first.store.value.accounts);
     } finally {
       first.remove();
     }

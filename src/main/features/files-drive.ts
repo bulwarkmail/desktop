@@ -120,7 +120,10 @@ function driveConsent(ctx: Pick<FeatureContext, 'state' | 'windows' | 'origin' |
   };
   return {
     origin,
-    legacy: () => legacyOf(state),
+    legacy: () => {
+      const owner = legacyOf(state);
+      return state.data.legacyUnsure === true ? null : owner;
+    },
     has: (account) => stored().some((entry) => entry.origin === origin && (account === undefined || entry.account === account)),
     add: (account) => keep([...stored().filter((entry) => !(entry.origin === origin && entry.account === account)), { origin, account }]),
     remove: (account) => keep(stored().filter((entry) => !(entry.origin === origin && entry.account === account))),

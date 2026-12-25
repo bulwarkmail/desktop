@@ -50,16 +50,20 @@ export interface EntryOwner {
  * server whose account is called like one another server has here already, the server's origin
  * in front. The first server's entry, folder and sync root stay as they are. No account from a
  * page has a line break in it, so a page can't name another server's entry.
+ *
+ * An entry that isn't `ownFolder` yet is from before servers had folders of their own: every server
+ * the user said yes to for the account shared it, with what waits there to be uploaded. The first
+ * of them that turns the drive on again keeps it, and it is that one's alone from then on.
  */
-export function entryKeyOf(accounts: Record<string, { origin?: string }>, account: string, owner: EntryOwner): string {
+export function entryKeyOf(accounts: Record<string, { origin?: string; ownFolder?: boolean }>, account: string, owner: EntryOwner): string {
   const { origin } = owner;
   if (origin === undefined) return account;
   const own = `${origin}\n${account}`;
   if (Object.hasOwn(accounts, own)) return own;
   const entry = Object.hasOwn(accounts, account) ? accounts[account] : undefined;
   if (!entry) return account;
-  if (entry.origin !== undefined) return entry.origin === origin ? account : own;
-  if (owner.hasYes(account)) return account;
+  if (entry.origin === origin || (!entry.ownFolder && owner.hasYes(account))) return account;
+  if (entry.origin !== undefined) return own;
   const legacy = owner.legacy();
   return legacy === null || legacy === origin ? account : own;
 }
