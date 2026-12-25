@@ -494,8 +494,9 @@ export function safeDragFileName(name: unknown): string {
 function xml(raw: string): string {
   // A lone surrogate from a cut-off subject would make the whole toast invalid XML.
   const text = (raw as string & { toWellFormed(): string }).toWellFormed();
+  // The characters XML 1.0 leaves out: Windows refuses the whole toast for one of them.
   // eslint-disable-next-line no-control-regex
-  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/[&<>"']/g, (c: string) => `&#${c.charCodeAt(0)};`);
+  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '').replace(/[&<>"']/g, (c: string) => `&#${c.charCodeAt(0)};`);
 }
 
 export const REPLY_INPUT = 'reply';

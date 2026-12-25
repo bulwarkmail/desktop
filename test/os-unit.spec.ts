@@ -467,6 +467,11 @@ test.describe('toast', () => {
     expect((xml as string & { isWellFormed(): boolean }).isWellFormed()).toBe(true);
   });
 
+  test('a subject with a character XML does not allow keeps the rest', () => {
+    const xml = buildToastXml({ ...toast, body: 'Offer\ufffe for\uffff you\u0001' }, SECRET, true);
+    expect(xml).toContain('Offer for you');
+  });
+
   test('where the activator isn\'t known to answer, Reply opens the composer: no field to lose text in', () => {
     const xml = buildToastXml(toast, SECRET, false);
     expect(xml).not.toContain('<input');
