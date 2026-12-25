@@ -24,8 +24,10 @@ interface Main {
 async function open(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const main = window as unknown as Main & { bulwarkPrint: unknown };
-    // The PDF viewer isn't part of this: a blank page stands in for the pages.
-    URL.createObjectURL = () => 'about:blank';
+    // The PDF viewer isn't part of this: an empty page stands in for the pages. Not about:blank,
+    // which the frame shows already and wouldn't load again.
+    const createObjectURL = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = () => createObjectURL(new Blob([''], { type: 'text/html' }));
     const choices = { destination: { kind: 'pdf' }, pages: '', copies: 1, landscape: false, color: true, paper: 'A4', margins: 'default', scale: 100, headerFooter: true, background: false };
     main.bulwarkPrint = {
       spec: async () => ({
