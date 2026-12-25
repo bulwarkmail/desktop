@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -54,5 +54,29 @@ test('a read that fails opens the file again the next time', async () => {
     expect((await read()).status).toBe(206);
   } finally {
     await done();
+  }
+});
+
+test('a Maildir folder out of reach may be asked for again, and one swapped for a link stays refused', async () => {
+  const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'bw-import-')));
+  const root = path.join(base, 'Mail');
+  const box = path.join(root, 'Box');
+  mkdirSync(path.join(box, 'cur'), { recursive: true });
+  writeFileSync(path.join(box, 'cur', '1'), 'first');
+  const grants = new ImportGrants('https://app.bulwark.localhost');
+  const { url } = grants.add('job', { path: box, root, kind: 'maildir', name: 'Box', folder: ['Box'] }, { size: 5, lastModified: 0, entries: [{ name: '1', size: 5 }] });
+  const read = () => grants.serve(new Request(`${url}/0`));
+  try {
+    renameSync(root, `${root}.away`);
+    // Not a 404: the import would take the message for a deleted one and go on without it.
+    expect((await read()).status).toBe(503);
+    symlinkSync(`${root}.away`, root, 'junction');
+    expect((await read()).status).toBe(403);
+    unlinkSync(root);
+    renameSync(`${root}.away`, root);
+    expect(await (await read()).text()).toBe('first');
+  } finally {
+    await grants.releaseAll();
+    rmSync(base, { recursive: true, force: true });
   }
 });
