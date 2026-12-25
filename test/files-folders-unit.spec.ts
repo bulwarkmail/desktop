@@ -141,6 +141,14 @@ test.describe('which folders may be a root', () => {
     expect(overlapReason('/home', linux)).toBe('home');
     expect(overlapReason('/', linux)).toBe('volume');
   });
+
+  test('Linux with the home folders in /var and drives in /run/media: those can be picked, the rest of both can\'t', () => {
+    const atomic = { platform: 'linux' as const, home: '/var/home/ann', appFolders: ['/var/home/ann/.config/Bulwark'], roots: [], ...systemFolders('linux', {}, '/var/home/ann') };
+    for (const folder of ['/var/home/ann/Sync', '/run/media/ann/USB/Projects', '/run/media/ann/USB']) expect(overlapReason(folder, atomic)).toBeNull();
+    for (const folder of ['/var', '/var/home', '/var/home/ann']) expect(overlapReason(folder, atomic)).toBe('home');
+    for (const folder of ['/var/lib/flatpak', '/var/homes', '/run', '/run/media', '/run/user/1000', '/etc']) expect(overlapReason(folder, atomic)).toBe('system');
+    expect(overlapReason('/var/home/ann/.config/Bulwark/files', atomic)).toBe('app');
+  });
 });
 
 test.describe('on the disk', () => {
