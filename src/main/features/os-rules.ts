@@ -464,6 +464,20 @@ export function parseArgv(
 export const LOGIN_FLAG = '--bulwark-from-login';
 /** On the "Send to" shortcut's command line, ahead of the files Explorer adds. */
 export const SEND_TO_FLAG = '--bulwark-send-to';
+/** This start is the second try at a port that was taken. */
+export const PORT_RETRY_FLAG = '--port-retry';
+
+/**
+ * The arguments for a restart from inside the app: this run's switches, without what it was
+ * started for. The link, file or notification has been opened, and a taken port gets a new try.
+ * `skip` is a development run's script, which has to stay.
+ */
+export function relaunchArgs(argv: readonly string[], options: { cwd: string; skip: readonly string[] }): string[] {
+  const kept = new Set(options.skip.map((entry) => path.resolve(options.cwd, entry).toLowerCase()));
+  const end = argv.indexOf('--');
+  return argv.slice(1, end < 0 ? undefined : end).filter((arg) =>
+    arg.startsWith('-') ? arg !== SEND_TO_FLAG && arg !== PORT_RETRY_FLAG : !!arg && kept.has(path.resolve(options.cwd, arg).toLowerCase()));
+}
 
 // Windows reserves these with any extension, and with spaces before it: "con .txt".
 const RESERVED_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(\..*)?$/i;

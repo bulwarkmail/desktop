@@ -30,6 +30,7 @@ import {
   linuxAutostartEntry,
   linuxAutostartExec,
   parseArgv,
+  relaunchArgs,
   focusAssistCheck,
   focusAssistFrom,
   parseToastArguments,
@@ -54,6 +55,19 @@ function decodePng(png: Buffer): { width: number; height: number; rgba: Buffer }
 }
 
 const ARGV_OPTIONS = { cwd: 'C:\\work', skip: ['C:\\app\\dist\\main.mjs'] };
+
+test.describe('a restart from inside the app', () => {
+  test('keeps the switches and leaves out what the last start was for', () => {
+    const options = { cwd: '/work', skip: [] };
+    expect(relaunchArgs(['bulwark', '--lang=de', '--', 'mailto:a@example.org'], options)).toEqual(['--lang=de']);
+    expect(relaunchArgs(['bulwark', '--bulwark-send-to', '/home/a/letter.pdf', '--port-retry', LOGIN_FLAG], options)).toEqual([LOGIN_FLAG]);
+    expect(relaunchArgs(['bulwark', 'bulwark://toast/?a=1'], options)).toEqual([]);
+  });
+
+  test('a development run keeps its script', () => {
+    expect(relaunchArgs(['electron', '.', '--dev', 'letter.eml'], { cwd: '/work', skip: ['/work', '.'] })).toEqual(['.', '--dev']);
+  });
+});
 
 test.describe('what a command line asks for', () => {
   test('a mailto after the handlers bare -- is a mailto, and switches are not requests', () => {

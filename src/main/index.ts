@@ -25,7 +25,7 @@ import { CorsInjector } from './cors';
 import { setupFeatures, type FeatureContext } from './features';
 import { registerImportScheme } from './features/import';
 import { holdEarlyLaunches } from './features/os-launch';
-import { appUserModelId, electronRegistersScheme } from './features/os-rules';
+import { appUserModelId, electronRegistersScheme, launchSkipPaths, PORT_RETRY_FLAG, relaunchArgs } from './features/os-rules';
 import { takeResumeUrl } from './resume-rules';
 import { setToastActivator } from './features/os-toasts';
 import { handOffQuit, holdUpdateInstall, relaunchThroughUpdate } from './features/updater';
@@ -57,7 +57,7 @@ import { checkInstance, findBasePath } from './instance-check';
 import { noteFirstRun } from './features/first-run';
 import { useWelcomeMenu } from './welcome-menu';
 import { changeConnectionUrl, loadErrorPage, noteLoadErrorPage, retryTarget, showsLoadError } from './load-error';
-import { leaveLaunchFolder } from './launch-folder';
+import { launchFolder, leaveLaunchFolder } from './launch-folder';
 import { ThemeController } from './theme';
 import { WindowManager } from './windows';
 import { showMainStep, unsavedTitleFor } from './window-logic';
@@ -569,8 +569,8 @@ async function bootStandaloneServer(theme: ThemeController): Promise<void> {
     await server.listening;
   } catch (error) {
     // Only a port someone took between the probe and now can be fixed by trying again.
-    if (error instanceof ServerStartError && error.code === 'EADDRINUSE' && !process.argv.includes('--port-retry')) {
-      app.relaunch({ args: [...process.argv.slice(1), '--port-retry'] });
+    if (error instanceof ServerStartError && error.code === 'EADDRINUSE' && !process.argv.includes(PORT_RETRY_FLAG)) {
+      app.relaunch({ args: [...process.argv.slice(1), PORT_RETRY_FLAG] });
       app.exit(0);
       return;
     }
@@ -804,12 +804,16 @@ async function boot(theme: ThemeController): Promise<void> {
   else await bootStandalone(theme);
 }
 
+function relaunch(): void {
+  app.relaunch({ args: relaunchArgs(process.argv, { cwd: launchFolder(), skip: launchSkipPaths(!!process.defaultApp, app.getAppPath(), process.argv[1]) }) });
+}
+
 function restartNow(): void {
   // With an update staged on macOS, its own relaunch reopens the app, on the new version.
   if (!relaunchThroughUpdate('a restart')) {
     // Installing now would kill the app relaunched here. It's on disk for the next quit.
     holdUpdateInstall();
-    app.relaunch();
+    relaunch();
   }
   // Quitting asks each page to save first (before-quit).
   app.quit();
@@ -958,7 +962,7 @@ function finishSwitch(): void {
   // Installing now would kill the app relaunched below. It's on disk for the next quit.
   holdUpdateInstall();
   saveSwitch();
-  app.relaunch();
+  relaunch();
 }
 
 let quitFlushed = false;
