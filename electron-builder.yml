@@ -152,6 +152,12 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   icon: build/icon.icns
   category: public.app-category.productivity
+  # What the app writes carries macOS' quarantine mark, as a browser's download does: a file
+  # dragged out of a mail, a saved attachment, a synced file. The update it downloads does too.
+  # Squirrel.Mac takes the mark off everything inside the new Bulwark.app before it installs it,
+  # but not off the Bulwark.app folder itself.
+  extendInfo:
+    LSFileQuarantineEnabled: true
   # electron-updater downloads the zip. A universal build merges an x64 and an arm64 tree.
   # The server's sharp binaries for both architectures sit in both trees (after-pack.cjs),
   # so they are the same file on both sides and must not go through lipo. Native modules
