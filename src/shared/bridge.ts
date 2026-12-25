@@ -648,6 +648,9 @@ export type RecentFilesResult =
   | { ok: true; files: RecentFile[] }
   | { ok: false; reason: 'policy' | 'locked' | 'gesture' };
 
+/** `stored`: the user said this server may see the list. `none`: not asked yet, no, or taken back. `policy`: RecentFilesInAttach is off. */
+export type RecentFilesAccess = 'stored' | 'none' | 'policy';
+
 export type RecentFileAttachResult =
   | { ok: true; file: OsFile }
   | { ok: false; reason: 'policy' | 'locked' | 'gesture' | 'unknown' | 'missing' | 'too-large' | 'failed' };
@@ -1197,6 +1200,8 @@ export const CHANNEL = {
   filesDriveSetPin: 'bulwark:files.drive.setPin',
   recentFilesList: 'bulwark:recentFiles.list',
   recentFilesAttach: 'bulwark:recentFiles.attach',
+  recentFilesAccess: 'bulwark:recentFiles.access',
+  recentFilesRevoke: 'bulwark:recentFiles.revoke',
 } as const;
 
 /** What main passes to the preload through additionalArguments. */

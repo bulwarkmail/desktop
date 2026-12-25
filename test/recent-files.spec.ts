@@ -252,6 +252,35 @@ test.describe('recent files on Windows', () => {
   });
 });
 
+test.describe('taking the yes back from the page', () => {
+  test.skip(!win, 'Windows shortcuts');
+
+  test('says whether this server has it, needs no click, and leaves nothing of the list usable', async () => {
+    const fixture = newFixture();
+    const profile = tempProfile('recent-revoke');
+    const app = await launch(profile, '--standalone', `--bulwark-test-recent-dir=${fixture.recent}`);
+    try {
+      await waitForLogin(await shownPage(app));
+      await fakeOsIntegration(app, 0);
+      await whenOpen(app);
+      await makeShortcuts(app, fixture);
+      const access = () => noClick<string>(app, 'window.bulwarkDesktop.recentFiles.accessState()');
+      expect(await access()).toBe('none');
+      const listed = await clicked<Listed>(app, 'window.bulwarkDesktop.recentFiles.list()');
+      expect(await access()).toBe('stored');
+      await noClick(app, 'window.bulwarkDesktop.recentFiles.revokeAccess()');
+      expect(await access()).toBe('none');
+      expect(await clicked<Attached>(app, attachCode(listed.files![0].id))).toEqual({ ok: false, reason: 'unknown' });
+      expect((await clicked<Listed>(app, 'window.bulwarkDesktop.recentFiles.list()')).ok).toBe(true);
+      expect(await prompts(app)).toHaveLength(2);
+    } finally {
+      await app.close().catch(() => {});
+      removeProfile(profile);
+      rmSync(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+    }
+  });
+});
+
 test.describe('the question before a server\'s first list', () => {
   test.skip(!win, 'Windows shortcuts');
 

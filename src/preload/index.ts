@@ -65,6 +65,7 @@ import {
   type NativeMenuItem,
   type PrivacyState,
   type RecentFileAttachResult,
+  type RecentFilesAccess,
   type RecentFilesResult,
   type SaveAsBegin,
   type SaveAsRequest,
@@ -462,6 +463,10 @@ if (allowedOrigin && /^https?:$/.test(window.location.protocol) && window.locati
       /** Main wants a click or key press of its own for each: a script alone gets `gesture`. */
       list: (): Promise<RecentFilesResult> => ipcRenderer.invoke(CHANNEL.recentFilesList),
       attach: (id: string): Promise<RecentFileAttachResult> => ipcRenderer.invoke(CHANNEL.recentFilesAttach, id),
+      /** Whether this server has the user's yes, for the settings. */
+      accessState: (): Promise<RecentFilesAccess> => ipcRenderer.invoke(CHANNEL.recentFilesAccess),
+      /** Takes it back: every id from a list before stops working, and the next list asks again. */
+      revokeAccess: (): Promise<void> => ipcRenderer.invoke(CHANNEL.recentFilesRevoke),
     },
     lifecycle: {
       /**
