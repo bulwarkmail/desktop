@@ -14,17 +14,20 @@
  * download never looks like the file, and a commit puts it in place only if the target is
  * still what the page expected. With nothing expected, a hard link puts it there, which
  * fails if something appeared meanwhile. Elsewhere the check and the rename are two steps.
+ *
+ * On Windows a shortcut that names another computer doesn't come down (shortcut-target.ts).
  */
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
-import { chmod, link, lstat, mkdir, open, readdir, realpath, rename, rm, statfs, unlink, utimes, type FileHandle } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, statfs, unlink, utimes, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { FilesError, FilesExpect, FilesLocalEntry, FilesResult } from '../../shared/bridge';
 import { removeTree } from '../remove-tree';
 import { hasUnsyncedContent, isJunkName } from './drive-rescue';
 import { comparable, isTempName, joinRelative, splitRelative, TEMP_PREFIX } from './paths';
 import type { RegisteredRoot } from './registry';
+import { isShortcutName, MAX_SHORTCUT_BYTES, pointsElsewhere } from './shortcut-target';
 
 /** Writes going at once. An engine that leaks them gets `busy`, not a full disk of temporary files. */
 const MAX_WRITES = 32;
@@ -138,6 +141,8 @@ export interface DiskOptions {
   rootOf: (id: string) => RegisteredRoot | null;
   /** The OS's trash, for a folder root's files. Throws when it can't. */
   trash?: (absolute: string) => Promise<void>;
+  /** Notes a version of a shortcut that was held back. True when it was noted before, also in an earlier run. */
+  noteHeldBack?: (rootId: string, relative: string, version: string) => Promise<boolean>;
   now?: () => number;
 }
 
@@ -146,6 +151,8 @@ export class FilesDisk {
   /** The drive: files a root's last scan showed with content Files doesn't have, by path, with the version it saw. */
   private readonly seenUnsynced = new Map<string, Map<string, string>>();
   private readonly platform: NodeJS.Platform;
+  /** Shortcuts held back in this run, by root and path: the same version isn't taken down again to look. */
+  private readonly held = new Map<string, { version: string; size: number; mtimeMs: number }>();
   private readonly now: () => number;
 
   constructor(private readonly options: DiskOptions) {
@@ -344,12 +351,37 @@ export class FilesDisk {
       if (source.value.absolute === absolute) return ok(entryOf(joinRelative(parts), target.value.stats));
     }
     if (source.value.stats.isDirectory() && this.inside(source.value.absolute, absolute)) return fail('failed');
+    // Renamed to a shortcut: checked like one that comes down. The drive's content that isn't here is checked when it comes.
+    const file = source.value.absolute;
+    const checkable = source.value.stats.isFile() && !isShortcutName(path.basename(file)) && !root.contentAbsent?.(file);
     try {
+      const away = checkable ? await this.pointsAway(file, path.basename(absolute)) : null;
+      if (away) return await this.holdBack(root.root.id, joinRelative(parts), { version: away, size: Number(source.value.stats.size), mtimeMs: mtimeMsOf(source.value.stats) });
       await rename(source.value.absolute, absolute);
       return ok(entryOf(joinRelative(parts), await lstat(absolute, { bigint: true })));
     } catch (error) {
       return fail(errorOf(error, this.platform));
     }
+  }
+
+  /** The version of the content at `file` when it may not have `name`, a shortcut that names another computer. Null: it may. */
+  private async pointsAway(file: string, name: string): Promise<string | null> {
+    if (this.platform !== 'win32' || !isShortcutName(name)) return null;
+    const { size } = await lstat(file);
+    if (size > MAX_SHORTCUT_BYTES) return String(size);
+    const content = await readFile(file);
+    return pointsElsewhere(content) ? createHash('sha256').update(content).digest('hex') : null;
+  }
+
+  /**
+   * The answer for a shortcut held back. `denied` for a version the page hasn't heard of, which it
+   * tells the user. After that `changed`, which it keeps to itself, however often it asks.
+   */
+  private async holdBack(rootId: string, relative: string, seen: { version: string; size: number; mtimeMs: number }): Promise<FilesResult<never>> {
+    const key = `${rootId}\n${relative}`;
+    const told = this.held.get(key)?.version === seen.version || (await this.options.noteHeldBack?.(rootId, relative, seen.version).catch(() => false)) === true;
+    this.held.set(key, seen);
+    return { ok: false, error: told ? 'changed' : 'denied', reason: 'shortcut' };
   }
 
   private inside(folder: string, target: string): boolean {
@@ -415,6 +447,8 @@ export class FilesDisk {
     if (stats?.isDirectory()) return fail('exists');
     const problem = expectProblem(stats, expect as FilesExpect | null);
     if (problem) return fail(problem);
+    const held = this.held.get(`${root.root.id}\n${joinRelative(parts)}`);
+    if (held?.size === size && held.mtimeMs === mtimeMs) return this.holdBack(root.root.id, joinRelative(parts), held);
     const folder = path.dirname(absolute);
     try {
       const space = await statfs(folder, { bigint: true });
@@ -478,6 +512,8 @@ export class FilesDisk {
       try {
         await write.handle.sync();
         await write.handle.close();
+        const away = await this.pointsAway(write.temp, write.parts[write.parts.length - 1]);
+        if (away) return await this.holdBack(write.rootId, joinRelative(write.parts), { version: away, size: write.size, mtimeMs: write.mtimeMs });
         // Half a microsecond more: utimes takes seconds as a double and cuts below a microsecond,
         // so 1700000000.123 s would land, and read back, as ….122999.
         await utimes(write.temp, new Date(this.now()), (write.mtimeMs + 0.0005) / 1000);

@@ -98,7 +98,7 @@ export const filesFoldersFeature: Feature = {
     const { windows, origin } = ctx;
     const platform = process.platform;
     const store = new FolderRootStore(filesDataFolder(), makeRootPrivate);
-    const disk = new FilesDisk({ rootOf: (id) => filesRegistry.get(id), trash: (absolute) => shell.trashItem(absolute) });
+    const disk = new FilesDisk({ rootOf: (id) => filesRegistry.get(id), trash: (absolute) => shell.trashItem(absolute), noteHeldBack: (id, relative, version) => store.noteHeldBack(id, relative, version) });
 
     const grants = new FilesReadGrants(origin, async (rootId, relative) => {
       const root = appLockGate.locked ? null : filesRegistry.get(rootId);

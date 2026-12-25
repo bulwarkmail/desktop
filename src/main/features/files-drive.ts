@@ -186,6 +186,7 @@ function driveController(ctx?: Pick<FeatureContext, 'state' | 'windows' | 'showM
         return true;
       },
       fetchCancelled: (fetchId) => mainContents()?.send(CHANNEL.filesDriveFetchCancel, fetchId),
+      heldBack: (rootId, relative) => mainContents()?.send(CHANNEL.filesDriveHeldBack, { rootId, path: relative }),
       stateChanged: (next: FilesDriveState) => mainContents()?.send(CHANNEL.filesDriveStateChanged, next),
       // The page uploads what waits, then answers; no page or no answer in time: on without it.
       flush: (accounts) => new Promise<void>((resolve) => {

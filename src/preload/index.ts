@@ -497,6 +497,7 @@ if (allowedOrigin && /^https?:$/.test(window.location.protocol) && window.locati
         markInSync: (rootId: string, path: string, identity: string, expect: FilesExpect) => ipcRenderer.invoke(CHANNEL.filesDriveMarkInSync, rootId, path, identity, expect),
         onFetch: (listener: (request: FilesFetchRequest) => void) => subscribe(CHANNEL.filesDriveFetch, listener),
         onFetchCancel: (listener: (fetchId: string) => void) => subscribe(CHANNEL.filesDriveFetchCancel, listener),
+        onHeldBack: (listener: (event: { rootId: string; path: string }) => void) => subscribe(CHANNEL.filesDriveHeldBack, listener),
         supply: (fetchId: string, offset: number, data: Uint8Array) => ipcRenderer.invoke(CHANNEL.filesDriveSupply, fetchId, offset, data),
         fail: (fetchId: string, error: 'offline' | 'missing' | 'failed') => ipcRenderer.send(CHANNEL.filesDriveFail, fetchId, error),
         setLetter: (letter: string | null) => ipcRenderer.invoke(CHANNEL.filesDriveSetLetter, letter, clicked()),

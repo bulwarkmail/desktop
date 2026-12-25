@@ -63,6 +63,7 @@ function relayWith(options: { ask?: (request: FilesFetchRequest) => true | 'not-
   const helper = fakeHelper();
   const asked: FilesFetchRequest[] = [];
   const cancelled: string[] = [];
+  const held: string[] = [];
   const relay = new FetchRelay({
     native: helper.native,
     locate: (connection, file) => (connection === 'c1' && file.startsWith('C:\\root\\') ? { rootId: 'r1', path: file.slice('C:\\root\\'.length).replaceAll('\\', '/') } : null),
@@ -71,11 +72,12 @@ function relayWith(options: { ask?: (request: FilesFetchRequest) => true | 'not-
       return true;
     }),
     cancelled: (id) => cancelled.push(id),
+    heldBack: (rootId, file) => held.push(`${rootId} ${file}`),
     firstAnswerMs: options.firstAnswerMs,
     idleMs: options.idleMs,
     warn: () => {},
   });
-  return { relay, helper, asked, cancelled };
+  return { relay, helper, asked, cancelled, held };
 }
 
 const fetchEvent = (over: Partial<NativeFetchEvent> = {}): NativeFetchEvent => ({
@@ -172,6 +174,38 @@ test.describe('the fetch relay', () => {
     relay.onNative(fetchEvent({ identity: '' }));
     expect(asked).toEqual([]);
     expect(helper.failed).toHaveLength(2);
+  });
+
+  test('a shortcut that names another computer never reaches Windows, and the page hears which one', async () => {
+    const { relay, helper, asked, cancelled, held } = relayWith();
+    const bytes = Buffer.from('[InternetShortcut]\r\nIconFile=\\\\server\\share\\a.ico\r\n');
+    relay.onNative(fetchEvent({ path: 'C:\\root\\sub\\a.url', length: bytes.length, total: bytes.length }));
+    await relay.supply(asked[0].fetchId, 0, bytes.subarray(0, 10));
+    expect(helper.sent).toEqual([]);
+    expect(await relay.supply(asked[0].fetchId, 10, bytes.subarray(10))).toBe(false);
+    expect(helper.sent).toEqual([]);
+    expect(helper.failed.map((entry) => entry.reason)).toEqual(['denied']);
+    expect(cancelled).toEqual([asked[0].fetchId]);
+    expect(held).toEqual(['r1 sub/a.url']);
+    // Explorer asks again whenever it draws the file: the page heard of this version.
+    const again = async (content: Buffer) => {
+      relay.onNative(fetchEvent({ path: 'C:\\root\\sub\\a.url', length: content.length, total: content.length }));
+      return relay.supply(asked.at(-1)!.fetchId, 0, content);
+    };
+    expect(await again(bytes)).toBe(false);
+    expect(held).toHaveLength(1);
+    expect(await again(Buffer.concat([bytes, Buffer.from('IconIndex=1\r\n')]))).toBe(false);
+    expect(held).toHaveLength(2);
+    expect(helper.sent).toEqual([]);
+  });
+
+  test('a shortcut to a website reaches Windows whole', async () => {
+    const { relay, helper, asked, held } = relayWith();
+    const bytes = Buffer.from('[InternetShortcut]\r\nURL=https://example.org/\r\n');
+    relay.onNative(fetchEvent({ path: 'C:\\root\\a.url', length: bytes.length, total: bytes.length }));
+    expect(await relay.supply(asked[0].fetchId, 0, bytes)).toBe(true);
+    expect(helper.sent).toEqual([{ offset: 0, bytes: [...bytes] }]);
+    expect(held).toEqual([]);
   });
 
   test("Windows' cancel reaches the page, and later bytes are refused", async () => {

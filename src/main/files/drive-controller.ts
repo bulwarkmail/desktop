@@ -137,6 +137,8 @@ export interface DriveDeps {
     fetch(request: FilesFetchRequest): FetchFailure | true;
     fetchCancelled(fetchId: string): void;
     stateChanged(state: FilesDriveState): void;
+    /** A shortcut that names another computer was not fetched. */
+    heldBack?(rootId: string, path: string): void;
     /** Upload what waits in these accounts' drives, before the policy removes them. Resolves when done or given up. */
     flush?(accounts: string[]): Promise<void>;
   };
@@ -271,6 +273,7 @@ export class DriveController {
       locate: (connection, absolutePath) => this.locate(connection, absolutePath),
       ask: (request) => deps.page.fetch(request),
       cancelled: (fetchId) => deps.page.fetchCancelled(fetchId),
+      heldBack: (rootId, relative) => deps.page.heldBack?.(rootId, relative),
       warn: this.warn,
       ...(deps.fetchFirstAnswerMs ? { firstAnswerMs: deps.fetchFirstAnswerMs } : {}),
       ...(deps.fetchIdleMs ? { idleMs: deps.fetchIdleMs } : {}),

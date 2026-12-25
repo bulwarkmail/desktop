@@ -794,7 +794,13 @@ export type FilesError =
   | 'unsupported'
   | 'failed';
 
-export type FilesResult<T> = { ok: true; value: T } | { ok: false; error: FilesError };
+/**
+ * `reason` says more than `error` where there is more to say, and is absent in older shells.
+ * `shortcut`, on Windows, from `beginWrite`, `commitWrite` and `move`: a shortcut that names another
+ * computer, which isn't put on this one. Its error is `denied` the first time for a version of the
+ * file, for the user to hear, and `changed` each time after that.
+ */
+export type FilesResult<T> = { ok: true; value: T } | { ok: false; error: FilesError; reason?: 'shortcut' };
 
 /** Something on disk under a root changed. `paths: null`: too much at once, scan it all. */
 export interface FilesChangeEvent {
@@ -956,6 +962,12 @@ export interface FilesDriveControls {
   markInSync: (rootId: string, path: string, identity: string, expect: FilesExpect) => Promise<FilesResult<FilesLocalEntry>>;
   onFetch: (listener: (request: FilesFetchRequest) => void) => () => void;
   onFetchCancel: (listener: (fetchId: string) => void) => () => void;
+  /**
+   * Someone opened a shortcut that names another computer: its content was not handed to Windows,
+   * and the file stays in the drive without it. Once per version while the app runs. The same as
+   * the reason `shortcut` of a FilesResult. Absent in older shells.
+   */
+  onHeldBack?: (listener: (event: { rootId: string; path: string }) => void) => () => void;
   /** Bytes for a fetch, in order from `offset`. False when Windows no longer wants them. */
   supply: (fetchId: string, offset: number, data: Uint8Array) => Promise<boolean>;
   fail: (fetchId: string, error: 'offline' | 'missing' | 'failed') => void;
@@ -1174,6 +1186,7 @@ export const CHANNEL = {
   filesDriveMarkInSync: 'bulwark:files.drive.markInSync',
   filesDriveFetch: 'bulwark:files.drive.fetch',
   filesDriveFetchCancel: 'bulwark:files.drive.fetchCancel',
+  filesDriveHeldBack: 'bulwark:files.drive.heldBack',
   filesDriveSupply: 'bulwark:files.drive.supply',
   filesDriveFail: 'bulwark:files.drive.fail',
   filesDriveSetLetter: 'bulwark:files.drive.setLetter',
