@@ -287,6 +287,8 @@ export class PrintPreviews {
   private popups = new Map<string, Popup>();
   /** Windows with Windows' print dialog over them. */
   private windowsDialogs = new Set<BrowserWindow>();
+  /** Windows whose preview is on its way: the source is made and the printers are listed first. */
+  private opening = new Set<BrowserWindow>();
   private lastTheme: unknown;
 
   constructor(private readonly state: StateFile, private readonly shellLook: ShellLook) {
@@ -455,7 +457,7 @@ export class PrintPreviews {
       return 'refused';
     }
     const open = this.openOver(parent);
-    if (open || this.windowsDialogs.has(parent)) {
+    if (open || this.opening.has(parent) || this.windowsDialogs.has(parent)) {
       open?.window.focus();
       dropSource();
       return 'busy';
@@ -463,17 +465,25 @@ export class PrintPreviews {
     if (request.theme !== undefined) this.lastTheme = request.theme;
     if (request.source.kind === 'pdf' && (request.source.data.byteLength === 0 || request.source.data.byteLength > MAX_PDF_BYTES)) return 'refused';
 
+    this.opening.add(parent);
     let made: Source | null = null;
-    const windows = this.windowsDialogFor(allowed);
-    if (windows) {
-      const tried = await this.printWithWindows(request, windows);
-      if (tried.outcome) return tried.outcome;
-      made = tried.source;
+    let listed: Awaited<ReturnType<typeof listPrinters>> = { printers: [], options: new Map() };
+    try {
+      const windows = this.windowsDialogFor(allowed);
+      if (windows) {
+        const tried = await this.printWithWindows(request, windows);
+        if (tried.outcome) return tried.outcome;
+        made = tried.source;
+      }
+      made ??= await this.sourceOf(request);
+      if (!made) return 'failed';
+      if (allowed.print) listed = await listPrinters(made.contents);
+    } finally {
+      // From here on nothing waits until the preview is in `previews`.
+      this.opening.delete(parent);
     }
-    const source = made ?? (await this.sourceOf(request));
-    if (!source) return 'failed';
-
-    const { printers, options } = allowed.print ? await listPrinters(source.contents) : { printers: [], options: new Map() };
+    const source = made;
+    const { printers, options } = listed;
     const memory = this.state.data.print;
     const destination = initialDestination(printers, memory, { print: allowed.print && printers.length > 0, pdf: allowed.pdf });
     if (!destination) {
