@@ -506,6 +506,14 @@ test.describe('in the app', () => {
     expect(readdirSync(path.join(profile, 'edit-files'))).toEqual([]);
   });
 
+  test('Save As a moment before the message goes is offered too, with the original gone', async () => {
+    const { app, page } = started;
+    const { id } = await startEdit(app);
+    writeFileSync(path.join(path.dirname(fileIn(profile, id!)), 'final.txt'), 'saved as');
+    await editCall(page, 'release', id, '');
+    await expect.poll(async () => (await list(page)).map((s) => s.name), { timeout: 30_000 }).toEqual(['final.txt']);
+  });
+
   test('Save As in the other program is offered as well, under the same list', async () => {
     const { app, page } = started;
     const { id } = await startEdit(app, { name: 'report.doc', source: '{"kind":"mail","emailId":"e1"}' });

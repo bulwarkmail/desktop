@@ -43,7 +43,7 @@ import path from 'node:path';
 import { app, shell, type WebContents } from 'electron';
 import { CHANNEL, type EditBeginResult, type EditClearResult, type EditFile, type EditOpenResult, type EditReadResult, type EditSession } from '../../shared/bridge';
 import { allowEditExtensionForTest, EDIT_CHANGED_KEEP_MS, EDIT_CHANGED_MAX_MS, EDIT_LAST_CALL_MS, EDIT_TAIL_BYTES, EDIT_UNCHANGED_KEEP_MS, editFileLooksWhole, editFileName, editNeedsMark, isEditTempName } from '../../shared/edit-rules';
-import { FILE_FOLDER, keptWithoutRecord, PRIMARY_RECORD, readRecords, RECORD_NAME, writeRecord, type SessionRecord } from '../edit-records';
+import { FILE_FOLDER, keptWithoutRecord, PRIMARY_RECORD, readRecords, RECORD_NAME, untrackedFiles, writeRecord, type SessionRecord } from '../edit-records';
 import { strings } from '../strings';
 import { native } from '../native';
 import { makeFolderPrivate } from '../private-folder';
@@ -67,6 +67,8 @@ const DEBOUNCE_MS = 800;
 const STABLE_MS = 1000;
 /** A program with the file open against writers may be writing, or may just have it open, as Word does. */
 const HELD_STABLE_MS = 3000;
+/** How long a file saved under a new name is waited for: past HELD_STABLE_MS it has a session, or something is wrong with it. */
+const SAVED_AS_WAIT_MS = 5000;
 /** For what a watcher missed or couldn't see, a file held when it changed, and one that's free now. */
 const POLL_MS = 15_000;
 const EXPIRY_CHECK_MS = 60 * 60_000;
@@ -290,6 +292,13 @@ export function setupEdit(hub: OsHub): EditHandle {
     session.timer = null;
   };
 
+  /** Files saved under a new name in the session's folder that scanForSavedAs hasn't taken, by path. */
+  const savedAsWaiting = ({ record }: LiveSession): string[] => {
+    const inFolder = [...sessions.values()].filter((other) => folderIdOf(other.record) === folderIdOf(record));
+    const tracked = [record.name, ...inFolder.map((other) => other.record.name)];
+    return untrackedFiles(folderOf(record), tracked, Date.now()).map((name) => path.join(filesOf(record), name));
+  };
+
   /** A folder a program still holds: the poll tries it again. */
   const holdFolder = (folder: string) => {
     heldFolders.add(folder);
@@ -307,6 +316,15 @@ export function setupEdit(hub: OsHub): EditHandle {
   const removeSession = (session: LiveSession, mode: 'release' | 'forced' = 'release'): boolean => {
     const { record } = session;
     claims.delete(record.id);
+    const shared = [...sessions.values()].some((other) => other !== session && folderIdOf(other.record) === folderIdOf(record));
+    // The folder would go with a file the user saved there. It stays until that has a session of its own.
+    if (mode === 'release' && !shared && savedAsWaiting(session).length > 0) {
+      if (record.closing) return false;
+      record.closing = 'release';
+      record.baseHash = record.currentHash;
+      void persist(session).catch(() => {});
+      return false;
+    }
     try {
       rmSync(fileOf(record), { force: true });
     } catch {
@@ -318,7 +336,6 @@ export function setupEdit(hub: OsHub): EditHandle {
     stopWatching(session);
     sessions.delete(record.id);
     const folder = folderOf(record);
-    const shared = [...sessions.values()].some((other) => folderIdOf(other.record) === folderIdOf(record));
     if (shared) rmSync(recordFileOf(record), { force: true });
     else if (!removeFolderNow(folder)) holdFolder(folder);
     return true;
@@ -729,6 +746,13 @@ export function setupEdit(hub: OsHub): EditHandle {
     await quiet();
     await Promise.all(those.map(check));
     await quiet();
+    // A Save As a moment ago has to hold still before it gets a session. One that never does isn't waited for each time.
+    const taking = () => those.some((session) => session.record.closing !== 'forced' && savedAsWaiting(session).some((file) => Date.now() - (candidates.get(file)?.at ?? Date.now()) < SAVED_AS_WAIT_MS));
+    for (const until = Date.now() + 2 * SAVED_AS_WAIT_MS; taking() && Date.now() < until; ) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await Promise.all(those.filter(({ record }) => sessions.has(record.id)).map(check));
+      await quiet();
+    }
   };
 
   const taken = async (id: unknown, hash: unknown) => {
