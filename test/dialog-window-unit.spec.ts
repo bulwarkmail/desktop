@@ -68,6 +68,23 @@ test('only colours, font names and sizes reach the page\'s CSS', () => {
   expect(readLook({ font: 'x; } body { display: none' }).font).not.toContain(';');
 });
 
+test('a page\'s colours that would hide the text give way to the standard ones', () => {
+  const standard = readLook({}).colours;
+  // The title can't be read, or the card lets what's behind it through: the whole palette.
+  for (const colours of [
+    { background: '#fafafa', foreground: '#fafafa' },
+    { background: '#ffffff', foreground: 'rgba(0, 0, 0, 0.1)' },
+    { background: '#ffffff00' },
+    { background: 'rgba(255, 255, 255, 0)' },
+  ]) expect(readLook({ colours }).colours, JSON.stringify(colours)).toEqual(standard);
+  // The text only: the title's colour, on the page's own card.
+  expect(readLook({ colours: { background: '#fff8e7', foreground: '#222222', mutedForeground: '#f0e6cf' } }).colours)
+    .toMatchObject({ background: '#fff8e7', foreground: '#222222', mutedForeground: '#222222' });
+  // A button's label: that button's two colours.
+  expect(readLook({ colours: { destructive: '#ffffff', primary: '#7c3aed' } }).colours)
+    .toEqual({ ...standard, primary: '#7c3aed' });
+});
+
 test('an answer is one this dialog has', () => {
   const spec = readDialogRequest({ ...base, menu: { label: 'Options', items: [{ id: 'turn-off', label: 'Turn off' }] } })!;
   expect(readDialogAnswer({ button: 1 }, spec)).toEqual({ button: 1 });
