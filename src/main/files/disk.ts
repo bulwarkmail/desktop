@@ -214,7 +214,7 @@ export class FilesDisk {
   /**
    * Everything under a folder, without links and without main's own temporary files. A folder
    * that can't be read fails the whole scan: leaving it out would read as everything in it
-   * deleted.
+   * deleted. The same when the folder itself went, or another took its place, meanwhile.
    */
   async scan(root: RegisteredRoot, under: unknown = ''): Promise<FilesResult<FilesLocalEntry[]>> {
     const found = await this.resolve(root, under ?? '', true);
@@ -227,6 +227,11 @@ export class FilesDisk {
       entries.push(entryOf(joinRelative(childParts), childStats, this.placeholderOf(root, child)));
     });
     if (walked) return fail(walked);
+    const problem = await this.rootProblem(root);
+    if (problem) return fail(problem);
+    const now = await lstat(absolute, { bigint: true }).catch(() => null);
+    if (!now) return fail('missing');
+    if (fileIdOf(now) !== fileIdOf(stats)) return fail('inactive');
     if (root.placeholderState && parts.length === 0) this.seenUnsynced.set(root.root.id, new Map(entries.filter(isUnsynced).map((entry) => [entry.path, versionOf(entry)])));
     return ok(entries);
   }

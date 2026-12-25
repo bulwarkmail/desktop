@@ -1,7 +1,7 @@
 // Files on this computer, main's disk side, with no Electron: paths, which folders may be a
 // root, the disk calls against temporary folders, the watcher's batches, the read URLs, and
 // what removing, the policy and a wipe take. Only temporary folders.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -331,6 +331,33 @@ test.describe('on the disk', () => {
     value(await disk.commitWrite(active));
     expect(tempsIn(path.join(dir, 'deep'))).toEqual([]);
     expect(await disk.cleanTemps(rootAt(path.join(dir, 'not-there')))).toBe(-1);
+  });
+
+  test('a folder that is renamed, unplugged or replaced while a scan runs gives no list', async () => {
+    const dir = tempFolder('goes');
+    const inUse = path.join(dir, 'synced');
+    const aside = path.join(dir, 'renamed');
+    mkdirSync(inUse);
+    for (const file of ['a.txt', 'b.txt', 'c.txt']) writeFileSync(path.join(inUse, file), 'x');
+    // The first file the scan comes to: the folder goes, and with `then` something else is there.
+    const scanWhile = (then?: () => void) => {
+      let looked = false;
+      const root: RegisteredRoot = {
+        ...rootAt(inUse),
+        placeholderState: () => {
+          if (!looked) {
+            renameSync(inUse, aside);
+            then?.();
+          }
+          looked = true;
+          return null;
+        },
+      };
+      return diskFor(root).scan(root);
+    };
+    expect(errorOf(await scanWhile())).toBe('inactive');
+    renameSync(aside, inUse);
+    expect(errorOf(await scanWhile(() => mkdirSync(inUse)))).toBe('inactive');
   });
 
   test('a paused root or one that\'s gone answers inactive', async () => {
