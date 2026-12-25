@@ -624,6 +624,59 @@ test.describe('the lock in main', () => {
   });
 });
 
+test.describe('two main windows', () => {
+  const setup = () => {
+    const open: { type: string; window: { webContents: EventEmitter } }[] = [];
+    const windows = new EventEmitter() as EventEmitter & { mainWindow: () => unknown; broadcast: () => void };
+    windows.mainWindow = () => open[0]?.window;
+    windows.broadcast = () => {};
+    const os = new OsHub({ windows, state: { data: {}, touch() {}, save() {} }, showMain() {} } as unknown as FeatureContext);
+    const add = () => {
+      const sent: unknown[] = [];
+      const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, send: (_channel: string, command: unknown) => sent.push(command) });
+      const managed = { type: 'main', window: { webContents: contents } };
+      open.push(managed);
+      windows.emit('created', managed);
+      const load = () => {
+        contents.emit('did-navigate');
+        os.subscribe(contents as never, { messageFileWindows: true });
+        os.setLockedByPage(false, contents as never);
+      };
+      const close = () => {
+        open.splice(open.indexOf(managed), 1);
+        windows.emit('closed', managed);
+      };
+      return { contents, sent, load, close };
+    };
+    return { os, add };
+  };
+
+  test('opening a second one leaves the app open, reloading the first asks it again', () => {
+    const { os, add } = setup();
+    const first = add();
+    first.load();
+    const second = add();
+    second.load();
+    expect(os.locked).toBe(false);
+    first.contents.emit('did-navigate');
+    expect(os.locked).toBe(true);
+    // The first goes before it has said so again: the second is the main window, and has.
+    first.close();
+    expect(os.locked).toBe(false);
+  });
+
+  test('a lock ends what a page said before it', () => {
+    const { os, add } = setup();
+    const first = add();
+    first.load();
+    const second = add();
+    second.load();
+    os.setLockedByPage(true, second.contents as never);
+    first.close();
+    expect(os.locked).toBe(true);
+  });
+});
+
 test.describe('a new message with parameters for a plugin', () => {
   const setup = () => {
     const sent: unknown[] = [];

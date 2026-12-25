@@ -9,10 +9,18 @@ import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { CHANNEL, type OsCommand, type OsSettings, type OsStatus, type OsSummary, type QuickComposeStatus } from '../../shared/bridge';
 import { LinkRateLimit } from '../deep-link';
+import type { ManagedWindow } from '../windows';
 import type { FeatureContext } from './index';
 import { cleanSettingsPatch, currentOsSettings, defaultSettings, onlyMessageFiles, toastCopyText } from './os-rules';
 
 const EMPTY_SUMMARY: OsSummary = { unread: [], recent: [], nextEvent: null };
+
+/** What a main window's page has said since it loaded. */
+interface MainPage {
+  contents: WebContents;
+  /** It said it's open, and nothing has locked since. */
+  open: boolean;
+}
 
 export class OsHub extends EventEmitter<{
   settings: [OsSettings, Partial<OsSettings>];
@@ -53,6 +61,8 @@ export class OsHub extends EventEmitter<{
    * foreground, so a plain focus only flashes the taskbar button.
    */
   toFront: (() => void) | null = null;
+  /** Every main window's page. File > New window opens more of them, and any can become `mainWindow()`. */
+  private readonly mainPages = new Map<ManagedWindow, MainPage>();
   /** Any web page can fire `bulwark://new` in a loop, and each would take the focus. */
   private readonly newMessageLimit = new LinkRateLimit();
 
@@ -62,15 +72,30 @@ export class OsHub extends EventEmitter<{
     ctx.windows.on('created', (managed) => {
       if (managed.type !== 'main') return;
       const { webContents } = managed.window;
+      const page: MainPage = { contents: webContents, open: false };
+      this.mainPages.set(managed, page);
       // A new page listens anew. A route change in the page isn't a navigation here.
       webContents.on('did-navigate', () => {
+        page.open = false;
         if (this.receiver === webContents) this.receiver = null;
-        if (this.lockState === 'open') this.setLockState('unknown');
+        if (this.lockState === 'open' && this.isMainPage(webContents)) this.setLockState('unknown');
       });
     });
     ctx.windows.on('closed', (managed) => {
-      if (managed.type === 'main') this.receiver = null;
+      if (managed.type !== 'main') return;
+      this.mainPages.delete(managed);
+      this.receiver = null;
+      // Another main window takes over. Its page has said this already and won't say it again.
+      if (this.lockState === 'unknown' && this.pageOfMainWindow()?.open) this.setLockState('open');
     });
+  }
+
+  private isMainPage(contents: WebContents): boolean {
+    return this.ctx.windows.mainWindow()?.webContents === contents;
+  }
+
+  private pageOfMainWindow(): MainPage | undefined {
+    return [...this.mainPages.values()].find(({ contents }) => this.isMainPage(contents));
   }
 
   settings(): OsSettings {
@@ -139,11 +164,15 @@ export class OsHub extends EventEmitter<{
    * which is why the app lock's own state is kept with setLockedByMain.
    */
   setLockedByPage(locked: boolean, contents: WebContents): void {
+    const pages = [...this.mainPages.values()];
     if (locked) {
+      for (const page of pages) page.open = false;
       if (this.lockState !== 'main') this.setLockState('page');
       return;
     }
-    if (this.lockState === 'main' || this.ctx.windows.mainWindow()?.webContents !== contents) return;
+    const page = pages.find((one) => one.contents === contents);
+    if (page) page.open = true;
+    if (this.lockState === 'main' || !this.isMainPage(contents)) return;
     this.setLockState('open');
   }
 
