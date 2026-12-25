@@ -537,7 +537,8 @@ test('only a push to main reaches the beta environment; a hand-pushed beta tag i
   for (const name of ['sign-manifests', 'release']) {
     expect(job(name), name).toContain("    environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'release' }}\n");
   }
-  expect(workflow.match(/environment: /g)).toHaveLength(2);
+  // The two others are the signing jobs' own environment.
+  expect(workflow.match(/environment: (?!signing\n)/g)).toHaveLength(2);
   // The pushes that publish: branch main and v* tags only.
   expect(workflow).toMatch(/on:\n  push:\n    branches:\n      - main\n    tags:\n      - "v\*"\n/);
   const versions = step('Read versions');
