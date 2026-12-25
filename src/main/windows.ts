@@ -1005,6 +1005,8 @@ export class WindowManager extends EventEmitter<{
   }
 
   private writeSession(): void {
+    // The windows are still there, blank: what was wiped mustn't come back from them.
+    if (wipeUnderWay()) return;
     // With the setting off nothing is written. Before the restore, the old list stands.
     const { state } = this.options;
     if (state.data.restoreWindows === false || (this.savedSession.length > 0 && !this.restoring)) return;
