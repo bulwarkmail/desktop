@@ -5,6 +5,9 @@ import { oneLine } from './dialog-window-rules';
 
 /** For a name, and for what a permission is called. */
 const MAX_TEXT = 100;
+/** Characters for the list of permissions, and for what an update adds: with all the rest they fit in what the dialog shows (DIALOG_LIMITS.message). */
+const PERMISSIONS_ROOM = 900;
+const ADDED_ROOM = 400;
 
 export interface PromptText {
   pluginInstallTitle: (name: string) => string;
@@ -19,6 +22,8 @@ export interface PromptText {
   pluginPrivileged: string;
   /** What `keystore` is called when the server's list has no text for it. */
   pluginKeystore: string;
+  /** Below a list that is too long to show. */
+  pluginMorePermissions: (count: number) => string;
   /** Above what an update adds. */
   pluginNewPermissions: string;
   install: string;
@@ -96,6 +101,16 @@ export function pluginFacts(detail: PluginDetail, slug: string): PluginFacts {
 export function pluginPrompt(facts: PluginFacts, text: PromptText): MessageBoxOptions {
   const named = (permission: string) => (permission === 'keystore' ? text.pluginKeystore : permission);
   const bullet = (permission: string) => `• ${named(permission)}`;
+  const bullets = (permissions: readonly string[], room: number) => {
+    const lines: string[] = [];
+    for (const line of permissions.map(bullet)) {
+      room -= line.length + 1;
+      if (room < 0) break;
+      lines.push(line);
+    }
+    const more = permissions.length - lines.length;
+    return more > 0 ? [...lines, text.pluginMorePermissions(more)] : lines;
+  };
   const publisher = facts.publisher
     ? [
         text.pluginPublisher(facts.publisher),
@@ -104,11 +119,11 @@ export function pluginPrompt(facts: PluginFacts, text: PromptText): MessageBoxOp
       ]
     : [text.pluginNoPublisher];
   const lines = [
+    ...(facts.privileged ? [text.pluginPrivileged, ''] : []),
     ...publisher,
     '',
-    ...(facts.permissions.length > 0 ? [text.pluginPermissions, ...facts.permissions.map(bullet)] : [text.pluginNoPermissions]),
-    ...(facts.added.length > 0 ? ['', text.pluginNewPermissions, ...facts.added.map(bullet)] : []),
-    ...(facts.privileged ? ['', text.pluginPrivileged] : []),
+    ...(facts.permissions.length > 0 ? [text.pluginPermissions, ...bullets(facts.permissions, PERMISSIONS_ROOM)] : [text.pluginNoPermissions]),
+    ...(facts.added.length > 0 ? ['', text.pluginNewPermissions, ...bullets(facts.added, ADDED_ROOM)] : []),
   ];
   return {
     type: facts.privileged ? 'warning' : 'question',
