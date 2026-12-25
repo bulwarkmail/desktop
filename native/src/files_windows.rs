@@ -601,8 +601,8 @@ pub fn update(path: &str, change: &FilesUpdate) -> Result<(), String> {
         if repin {
             set_pin(path, CF_PIN_STATE_UNSPECIFIED)?;
         }
-        let file = Protected::open(path)?;
-        let result = file.with(|handle| {
+        // The handle is closed again before the pin goes back.
+        let result = Protected::open(path).and_then(|file| file.with(|handle| {
             let basic: FILE_BASIC_INFO = file_info(handle, FileBasicInfo)?;
             let standard: FILE_STANDARD_INFO = file_info(handle, FileStandardInfo)?;
             let mut metadata = CF_FS_METADATA { BasicInfo: basic, FileSize: if standard.Directory { 0 } else { standard.EndOfFile } };
@@ -636,8 +636,8 @@ pub fn update(path: &str, change: &FilesUpdate) -> Result<(), String> {
                     None,
                 )
             }
-        });
-        drop(file);
+        }));
+        // After a failure too, such as a program that has the file open: the pin is the user's.
         if repin {
             let _ = set_pin(path, CF_PIN_STATE_PINNED);
         }
