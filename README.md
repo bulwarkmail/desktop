@@ -285,7 +285,7 @@ In this order:
 1. Try a beta on all three systems.
 2. Create the `release` environment with required reviewers (Settings > Environments). It doesn't exist yet and has to be there first. The publish job only waits for it on a stable tag once it does: without it GitHub creates one with no reviewers, and a pushed tag publishes straight to every install.
 3. Protect `v*` tags (Settings > Rules), so that only maintainers can push one.
-4. Release a webmail with `build:desktop` on a tag. Webmail tags have no `v`. Set `config.webmailTag` in `package.json` to that tag: it says `1.21.0` now, which doesn't exist yet, and a release fails at once until it does.
+4. Release a webmail with `build:desktop` on a tag. Webmail tags have no `v`. Set `config.webmailTag` in `package.json` to that tag. A release fails at once when the tag doesn't exist.
 5. Set `version` in `package.json`, and push the tag `v<version>` on that commit.
 6. A reviewer approves the publish job in the run. The release then goes out with its checksums and attestations, from a draft, in one step.
 
