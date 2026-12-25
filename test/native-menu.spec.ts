@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { appPathOfDeepLink, deepLinkFromArgv, LinkRateLimit, parseDeepLink } from '../src/main/deep-link';
+import { appPathOfDeepLink, deepLinkFromArgv, deepLinkWindowKey, LinkRateLimit, parseDeepLink } from '../src/main/deep-link';
 import { AltTracker } from '../src/main/features/window-input';
 import { assignMnemonics, barItemsOf, escapeMenuLabel, findBarItem, holdsOsMenuLine, labelParts, lineMnemonics, linkAddressLabel, linkOffersOpen, pageBarMayRun, pdfFileName, pickSpellLanguages, safeFileName, safeImageName, shownAccelerator, tidySeparators, toMenuTemplate, windowMenuNames, type BarSourceItem } from '../src/main/menu-text';
 import { LABEL_KEY } from '../src/main/label-keys';
@@ -57,6 +57,12 @@ test.describe('the pure parts', () => {
 
   test('every message a link opens says it came from one: it may show, not act', () => {
     expect(appPathOfDeepLink({ kind: 'message', emailId: 'a1' })).toContain('via=link');
+  });
+
+  test('a message link takes the window the app opened for that message in that account', () => {
+    expect(deepLinkWindowKey({ kind: 'message', emailId: 'a1', account: 'u@h.example', owner: 'team' })).toBe('bulwark-message-a1-u_h_example-team');
+    expect(deepLinkWindowKey({ kind: 'message', emailId: 'a1', account: 'u@h.example' })).toBe('bulwark-message-a1-u_h_example');
+    expect(deepLinkWindowKey({ kind: 'message', emailId: 'a1' })).toBe('bulwark-message-a1');
   });
 
   test('links are rate limited: a page firing them in a loop gets five', () => {
