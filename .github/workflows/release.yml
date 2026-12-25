@@ -463,8 +463,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y rpm squashfs-tools xvfb dbus-x11 gnome-keyring x11-utils
           if [ "$ARCH" = "arm64" ]; then
-            sudo apt-get install -y ruby ruby-dev build-essential
-            sudo gem install --no-document fpm -v 1.16.0
+            sudo apt-get install -y ruby ruby-dev build-essential bundler
+            # Exactly what build/linux-fpm/Gemfile.lock names, for every user of the runner.
+            sudo env BUNDLE_FROZEN=true BUNDLE_GEMFILE="$PWD/build/linux-fpm/Gemfile" bundle install
             echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
           fi
 

@@ -63,6 +63,15 @@ test('the jobs that build the installers install from the lockfile, with no cach
   }
 });
 
+test('the arm64 Linux build takes fpm and all it needs from the lock file', () => {
+  const tools = step('Install build tools');
+  expect(tools).toMatch(/BUNDLE_FROZEN=true BUNDLE_GEMFILE="\$PWD\/build\/linux-fpm\/Gemfile" bundle install/);
+  expect(workflow).not.toContain('gem install');
+  const lock = readFileSync(path.join(ROOT, 'build', 'linux-fpm', 'Gemfile.lock'), 'utf8').replace(/\r\n/g, '\n');
+  expect(lock).toMatch(/^ {2}fpm \(= 1\.16\.0\)$/m);
+  expect(lock).toMatch(/^ {2}fpm \(1\.16\.0\) sha256=[0-9a-f]{64}$/m);
+});
+
 // The update manifests' signatures (src/main/update-keys.ts): signed by a job that holds the key
 // and no write token, and the release waits for it and publishes the .sig files.
 test('a job of its own signs the update manifests, and the release waits for it', () => {

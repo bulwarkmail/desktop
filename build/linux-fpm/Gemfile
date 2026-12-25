@@ -1,0 +1,5 @@
+# electron-builder's own fpm is x64 only: the arm64 Linux build takes it from here, with
+# every dependency at the version and in the lock file next to this.
+source "https://rubygems.org"
+
+gem "fpm", "1.16.0"
