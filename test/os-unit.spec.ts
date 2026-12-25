@@ -665,6 +665,29 @@ test.describe('two main windows', () => {
     expect(os.locked).toBe(false);
   });
 
+  test('commands go to the window that is left when either one closes', () => {
+    const command = { type: 'navigate' as const, target: 'calendar' as const };
+    const one = setup();
+    const stays = one.add();
+    stays.load();
+    const extra = one.add();
+    extra.load();
+    extra.close();
+    one.os.dispatch(command);
+    expect(stays.sent).toEqual([command]);
+
+    const other = setup();
+    const goes = other.add();
+    goes.load();
+    const left = other.add();
+    left.load();
+    goes.close();
+    expect(other.os.messageFileWindows).toBe(true);
+    other.os.dispatch(command);
+    expect(left.sent).toEqual([command]);
+    expect(goes.sent).toEqual([]);
+  });
+
   test('a lock ends what a page said before it', () => {
     const { os, add } = setup();
     const first = add();

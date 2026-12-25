@@ -20,6 +20,10 @@ interface MainPage {
   contents: WebContents;
   /** It said it's open, and nothing has locked since. */
   open: boolean;
+  /** It listens to commands. */
+  listens: boolean;
+  /** It opens an .eml in a message window of its own (an older page shows it in the main window). */
+  opensMessageFiles: boolean;
 }
 
 export class OsHub extends EventEmitter<{
@@ -34,7 +38,7 @@ export class OsHub extends EventEmitter<{
   private readonly defaults = defaultSettings(process.platform, process.env);
   private readonly pending: OsCommand[] = [];
   private receiver: WebContents | null = null;
-  /** The receiving page opens an .eml in a message window of its own (an older page shows it in the main window). */
+  /** The receiving page's `opensMessageFiles`. */
   private receiverOpensMessageFiles = false;
   /**
    * Fails closed. `unknown` until the main window's page has said, and again after it
@@ -72,21 +76,26 @@ export class OsHub extends EventEmitter<{
     ctx.windows.on('created', (managed) => {
       if (managed.type !== 'main') return;
       const { webContents } = managed.window;
-      const page: MainPage = { contents: webContents, open: false };
+      const page: MainPage = { contents: webContents, open: false, listens: false, opensMessageFiles: false };
       this.mainPages.set(managed, page);
       // A new page listens anew. A route change in the page isn't a navigation here.
       webContents.on('did-navigate', () => {
         page.open = false;
+        page.listens = false;
         if (this.receiver === webContents) this.receiver = null;
         if (this.lockState === 'open' && this.isMainPage(webContents)) this.setLockState('unknown');
       });
     });
     ctx.windows.on('closed', (managed) => {
       if (managed.type !== 'main') return;
+      const closed = this.mainPages.get(managed);
       this.mainPages.delete(managed);
-      this.receiver = null;
-      // Another main window takes over. Its page has said this already and won't say it again.
-      if (this.lockState === 'unknown' && this.pageOfMainWindow()?.open) this.setLockState('open');
+      if (closed && this.receiver === closed.contents) this.receiver = null;
+      // Another main window takes over. Its page has said all this already and won't say it again.
+      const next = this.pageOfMainWindow();
+      if (!next) return;
+      if (next.open && this.lockState === 'unknown') this.setLockState('open');
+      if (next.listens && !this.receiver) this.receive(next.contents, next.opensMessageFiles);
     });
   }
 
@@ -248,10 +257,15 @@ export class OsHub extends EventEmitter<{
 
   /** The main window's page says it listens. Only that page: pop-outs don't act on these. */
   subscribe(contents: WebContents, options?: unknown): void {
-    const main = this.ctx.windows.mainWindow();
-    if (!main || main.webContents !== contents) return;
+    const opensMessageFiles = !!options && typeof options === 'object' && (options as { messageFileWindows?: unknown }).messageFileWindows === true;
+    const page = [...this.mainPages.values()].find((one) => one.contents === contents);
+    if (page) Object.assign(page, { listens: true, opensMessageFiles });
+    if (this.isMainPage(contents)) this.receive(contents, opensMessageFiles);
+  }
+
+  private receive(contents: WebContents, opensMessageFiles: boolean): void {
     this.receiver = contents;
-    this.receiverOpensMessageFiles = !!options && typeof options === 'object' && (options as { messageFileWindows?: unknown }).messageFileWindows === true;
+    this.receiverOpensMessageFiles = opensMessageFiles;
     this.flush();
   }
 
