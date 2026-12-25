@@ -179,9 +179,17 @@ export class AppLockGate extends EventEmitter<{ locked: [boolean]; enrolled: [bo
    * One more PIN guess. Counted before anyone knows whether it's right, and only `prove`
    * clears the count. Before a lock exists there's nothing to guess at: that's setting a PIN.
    * Says until when it's refused, or 0 to go ahead.
+   *
+   * No wait is longer than the one its count gives: a stored end further off comes from a clock
+   * that was ahead. The shorter one is stored, or it would start again with each guess.
    */
   guess(now = Date.now()): number {
     if (!this.enrolled) return 0;
+    const latest = now + waitAfterGuesses(this.guesses);
+    if (this.blockedUntil > latest) {
+      this.blockedUntil = latest;
+      this.write();
+    }
     if (this.blockedUntil > now) return this.blockedUntil;
     this.guesses += 1;
     this.blockedUntil = now + waitAfterGuesses(this.guesses);
