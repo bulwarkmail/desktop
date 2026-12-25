@@ -76,6 +76,7 @@ import { fill, strings } from '../strings';
 import type { Feature, FeatureContext } from './index';
 import { policies } from './policies';
 import { isInstalledBuild } from '../installed';
+import { moveAutostart } from '../autostart-file';
 import { showMessageBox } from '../message-box';
 import { UPDATE_KEYS, UPDATE_PINS_PROBLEM, UPDATE_SIGNATURE_MODE } from '../update-keys';
 
@@ -392,6 +393,8 @@ class Updater {
       });
       return request;
     };
+    // While it installs, also at a quit nothing follows: an AppImage with its version in its name.
+    (autoUpdater as unknown as NodeJS.EventEmitter).on('appimage-filename-updated', (file: string) => moveAutostart(process.env.APPIMAGE, file));
     autoUpdater.on('error', (error: Error) => this.onError(error));
     if (process.platform === 'darwin') {
       // electron-updater passes Squirrel's errors on as its own `error`: onError has them.

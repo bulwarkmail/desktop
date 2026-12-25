@@ -4,9 +4,9 @@
  */
 
 import { accessSync, constants, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
+import { autostartFile } from '../autostart-file';
 import type { OsHub } from './os-hub';
 import { linuxAutostartEntry, linuxAutostartExec, LOGIN_FLAG } from './os-rules';
 import { osRegistrationAllowed } from '../installed';
@@ -16,10 +16,6 @@ export const DEV_LOGIN_ITEM_NAME = 'Bulwark Dev';
 
 function loginItemName(): string {
   return osRegistrationAllowed() ? 'Bulwark' : DEV_LOGIN_ITEM_NAME;
-}
-
-function autostartFile(): string {
-  return path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config'), 'autostart', 'bulwark.desktop');
 }
 
 /** resources/package-type, written by electron-builder for deb and rpm. */

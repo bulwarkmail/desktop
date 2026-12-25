@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { expect, test } from '@playwright/test';
 import { build, type Plugin } from 'esbuild';
 import { CHANNEL, type UpdateState } from '../src/shared/bridge';
+import { linuxAutostartEntry } from '../src/main/features/os-rules';
 import { fromBase64, toBase64 } from '../src/main/pqc/bytes';
 import { expectedManifestNames, newSigningKey, signManifest } from '../src/main/update-signature';
 import type { UpdaterHarness } from './support/updater-stubs';
@@ -86,6 +87,8 @@ interface Lib {
   throwOnExecutor: number;
   /** A check has its answer only once this settles. */
   hold?: Promise<void>;
+  /** The AppImage's path after the install, when it gets another name. */
+  renamed?: string;
 }
 
 interface Run {
@@ -313,6 +316,27 @@ test('the page\'s own link to the release goes out as the page\'s, the menu\'s a
   const release = 'https://github.com/bulwarkmail/desktop/releases/tag/v9.9.9';
   expect(run.harness.opened).toEqual([release, release]);
   expect(run.harness.openedFor).toEqual([{ from: FROM_PAGE.sender, origin: 'https://mail.example' }, null]);
+});
+
+test('an install that gives the AppImage another name keeps start at login', async () => {
+  const config = mkdtempSync(path.join(work, 'config-'));
+  const entry = path.join(config, 'autostart', 'bulwark.desktop');
+  const before = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = config;
+  try {
+    const run = await start({ sig: 'good', install: true });
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, linuxAutostartEntry(process.env.APPIMAGE!));
+    run.lib.renamed = '/home/a/Bulwark-9.9.9-x86_64.AppImage';
+    await run.handlers[CHANNEL.updatesCheck]();
+    await expect.poll(() => last(run).status).toBe('ready');
+    run.handlers[CHANNEL.updatesRestart]();
+    for (const listener of run.harness.appEvents['will-quit'] ?? []) listener();
+    expect(readFileSync(entry, 'utf8')).toBe(linuxAutostartEntry(run.lib.renamed));
+  } finally {
+    if (before === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = before;
+  }
 });
 
 test('leaving beta during a check downloads nothing of beta, and asks again for stable', async () => {

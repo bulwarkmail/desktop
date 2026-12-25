@@ -123,6 +123,8 @@ const autoUpdater = {
   },
   quitAndInstall() {
     lib().installs += 1;
+    // As AppImageUpdater does for a file with its version in its name.
+    if (lib().renamed) emit('appimage-filename-updated', lib().renamed);
   },
 };
 
