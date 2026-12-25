@@ -1,7 +1,7 @@
 // Files on this computer, main's disk side, with no Electron: paths, which folders may be a
 // root, the disk calls against temporary folders, the watcher's batches, the read URLs, and
 // what removing, the policy and a wipe take. Only temporary folders.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -186,6 +186,24 @@ test.describe('on the disk', () => {
     // Up front too: expecting nothing where something is.
     expect(errorOf(await disk.beginWrite(root, 'report.txt', { expect: null, mtimeMs: 1, size: 1 }))).toBe('exists');
     expect(tempsIn(dir)).toEqual([]);
+  });
+
+  test('a new version of a file keeps its permissions, and a new file gets the usual ones', async () => {
+    test.skip(process.platform === 'win32', 'Windows has no such permissions');
+    const dir = tempFolder('mode');
+    const root = rootAt(dir);
+    const disk = diskFor(root);
+    const modeOf = (name: string) => statSync(path.join(dir, name)).mode & 0o777;
+    writeFileSync(path.join(dir, 'usual.txt'), 'x');
+    for (const [name, mode] of [['private.txt', 0o600], ['script.sh', 0o755]] as const) {
+      writeFileSync(path.join(dir, name), 'old');
+      chmodSync(path.join(dir, name), mode);
+      value(await writeFile(disk, root, name, 'from Files', expectOf(value(await disk.stat(root, name))!)));
+      expect(readFileSync(path.join(dir, name), 'utf8')).toBe('from Files');
+      expect(modeOf(name), name).toBe(mode);
+    }
+    value(await writeFile(disk, root, 'new.txt', 'from Files'));
+    expect(modeOf('new.txt')).toBe(modeOf('usual.txt'));
   });
 
   test('a write past its size is cut off, and an aborted one leaves nothing', async () => {

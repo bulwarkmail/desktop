@@ -18,7 +18,7 @@
 
 import { randomBytes } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
-import { link, lstat, mkdir, open, readdir, realpath, rename, rm, statfs, unlink, utimes, type FileHandle } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readdir, realpath, rename, rm, statfs, unlink, utimes, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { FilesError, FilesExpect, FilesLocalEntry, FilesResult } from '../../shared/bridge';
 import { removeTree } from '../remove-tree';
@@ -425,7 +425,8 @@ export class FilesDisk {
     const temp = path.join(folder, `${TEMP_PREFIX}${randomBytes(8).toString('hex')}`);
     let handle: FileHandle;
     try {
-      handle = await open(temp, 'wx');
+      // A new version of a file: only this user's until it has that file's permissions (commitWrite).
+      handle = await open(temp, 'wx', stats ? 0o600 : 0o666);
     } catch (error) {
       return fail(errorOf(error, this.platform));
     }
@@ -491,6 +492,8 @@ export class FilesDisk {
       if (stats?.isDirectory()) return fail('exists');
       const problem = expectProblem(stats, write.expect);
       if (problem) return fail(problem);
+      // Windows has none of these. Nor has a FAT disk, which may refuse.
+      if (stats && this.platform !== 'win32') await chmod(write.temp, Number(stats.mode & 0o777n)).catch(() => {});
       try {
         await this.putInPlace(write, absolute);
       } catch (error) {
