@@ -78,6 +78,7 @@ import { policies } from './policies';
 import { isInstalledBuild } from '../installed';
 import { moveAutostart } from '../autostart-file';
 import { showMessageBox } from '../message-box';
+import { askerOf, questionHold, type Asker } from '../question-hold';
 import { UPDATE_KEYS, UPDATE_PINS_PROBLEM, UPDATE_SIGNATURE_MODE } from '../update-keys';
 
 declare const __BULWARK_UPDATER_TEST__: boolean;
@@ -760,7 +761,7 @@ class Updater {
     openExternally(this.target ? `${RELEASES_URL}/tag/v${this.target}` : `${RELEASES_URL}/latest`, from, this.ctx.origin);
   }
 
-  async setChannel(channel: unknown): Promise<UpdateState> {
+  async setChannel(channel: unknown, asker: Asker): Promise<UpdateState> {
     if ((channel !== 'stable' && channel !== 'beta') || this.policy().channel !== undefined) return this.state();
     if (channel === this.channel) return this.state();
     const { state } = this.ctx;
@@ -778,8 +779,11 @@ class Updater {
         cancelId: 1,
         noLink: true,
       };
-      const { response } = parent ? await showMessageBox(parent, options) : await showMessageBox(options);
-      if (response !== 0) return this.state();
+      const yes = await questionHold.ask(asker, 'update-beta', async () => {
+        const { response } = parent ? await showMessageBox(parent, options) : await showMessageBox(options);
+        return response === 0;
+      });
+      if (!yes) return this.state();
     }
     state.data.updateChannel = channel;
     state.save();
@@ -790,7 +794,7 @@ class Updater {
   }
 
   /** Beta to stable, by the user's own click and with the consequences spelled out. */
-  async installOlder(): Promise<UpdateState> {
+  async installOlder(asker: Asker): Promise<UpdateState> {
     if (this.status !== 'older-available' || !this.target || this.ability !== 'install' || !this.allowed) return this.state();
     const text = strings();
     const target = this.target;
@@ -805,9 +809,12 @@ class Updater {
       noLink: true,
     };
     const parent = BrowserWindow.getFocusedWindow();
-    const { response } = parent ? await showMessageBox(parent, options) : await showMessageBox(options);
+    const yes = await questionHold.ask(asker, 'update-older', async () => {
+      const { response } = parent ? await showMessageBox(parent, options) : await showMessageBox(options);
+      return response === 0;
+    });
     // The answer took a while: is this still what's on offer?
-    if (response !== 0 || this.status !== 'older-available' || this.target !== target || !this.allowed) return this.state();
+    if (!yes || this.status !== 'older-available' || this.target !== target || !this.allowed) return this.state();
     this.setStatus('downloading', target, 0);
     void this.download(this.load(), target, true);
     return this.state();
@@ -839,8 +846,8 @@ class Updater {
     ctx.menu.extend(process.platform === 'darwin' ? 'app' : 'help', () => this.menuItems());
     ctx.handle(CHANNEL.updatesState, () => this.state());
     ctx.handle(CHANNEL.updatesCheck, () => this.check());
-    ctx.handle(CHANNEL.updatesSetChannel, (_event, _window, channel) => this.setChannel(channel));
-    ctx.handle(CHANNEL.updatesInstallOlder, () => this.installOlder());
+    ctx.handle(CHANNEL.updatesSetChannel, (event, _window, channel) => this.setChannel(channel, askerOf(event.sender, ctx.origin)));
+    ctx.handle(CHANNEL.updatesInstallOlder, (event) => this.installOlder(askerOf(event.sender, ctx.origin)));
     ctx.on(CHANNEL.updatesRestart, () => this.restart());
     ctx.on(CHANNEL.updatesOpenDownload, (event) => this.openDownload(event.sender));
 

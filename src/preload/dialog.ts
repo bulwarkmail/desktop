@@ -8,6 +8,7 @@ import { CHANNEL, type DialogWindowAnswer } from '../shared/bridge';
 
 contextBridge.exposeInMainWorld('bulwarkDialog', {
   spec: (): Promise<unknown> => ipcRenderer.invoke(CHANNEL.dialogWindowSpec),
-  ready: (size: { width: number; height: number }) => ipcRenderer.send(CHANNEL.dialogWindowReady, size),
+  /** Resolves when the buttons count: at once, or a moment after one of the shell's own questions shows. */
+  ready: (size: { width: number; height: number }): Promise<void> => ipcRenderer.invoke(CHANNEL.dialogWindowReady, size),
   answer: (answer: DialogWindowAnswer) => ipcRenderer.send(CHANNEL.dialogWindowAnswer, answer),
 });

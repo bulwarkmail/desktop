@@ -36,6 +36,7 @@
       .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
       .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; padding: 24px; flex-shrink: 0; }
       button { font: inherit; cursor: default; }
+      .foot .button:disabled, .link:disabled { opacity: .5; pointer-events: none; }
       .button { display: inline-flex; align-items: center; justify-content: center; height: 40px; padding: 0 16px; border-radius: var(--radius-sm); font-size: 1rem; font-weight: 500; border: 1px solid transparent; transition: background-color .2s, box-shadow .2s; outline: none; }
       .button:focus-visible, .icon:focus-visible, .item:focus-visible { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring); }
       .primary { background: var(--primary); color: var(--primary-foreground); box-shadow: 0 1px 2px rgb(0 0 0 / .05); }

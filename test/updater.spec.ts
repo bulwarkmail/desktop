@@ -240,6 +240,8 @@ test.describe('updates', () => {
 
     // Yes.
     await fakeOsIntegration(app, 0);
+    // After a no it takes a click to be asked again.
+    await page.mouse.click(200, 400);
     after = await page.evaluate(() => (window as any).bulwarkDesktop.updates.setChannel('beta'));
     expect(after.channel).toBe('beta');
     const ready = await waitForStatus(page, 'ready');
@@ -280,6 +282,7 @@ test.describe('updates', () => {
 
     // Yes.
     await fakeOsIntegration(app, 0);
+    await page.mouse.click(200, 400);
     after = await page.evaluate(() => (window as any).bulwarkDesktop.updates.installOlder());
     expect(['downloading', 'ready']).toContain(after.status);
     await waitForStatus(page, 'ready');

@@ -1,4 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { expect, test, type Page } from '@playwright/test';
 import { DIALOG_LIMITS, dialogBounds, dialogZoom, readDialogAnswer, readDialogRequest, readLook } from '../src/main/dialog-window-rules';
 
 const base = { id: 'q1', title: 'Empty trash?', buttons: [{ label: 'Cancel', variant: 'secondary' }, { label: 'Empty trash', variant: 'destructive' }] };
@@ -111,4 +114,58 @@ test('the card follows the page\'s zoom, within what a page can be zoomed to', (
   expect(dialogZoom(0.1)).toBe(0.25);
   expect(dialogZoom(9)).toBe(5);
   expect(dialogZoom(Number.NaN)).toBe(1);
+});
+
+/** The dialog window's page as build.mjs builds it, with a stand-in for its preload. */
+async function openDialogPage(page: Page, spec: object): Promise<void> {
+  const pages = path.resolve(import.meta.dirname, '..', 'src', 'pages');
+  const script = readFileSync(path.join(pages, 'dialog.js'), 'utf8').replace(/\r\n/g, '\n');
+  const html = readFileSync(path.join(pages, 'dialog.html'), 'utf8')
+    .replace("script-src 'self'", `script-src 'sha256-${createHash('sha256').update(script).digest('base64')}'`)
+    .replace('<script src="dialog.js"></script>', () => `<script>${script}</script>`);
+  await page.addInitScript((given) => {
+    const w = window as unknown as { answers: unknown[]; buttonsCount: () => void; bulwarkDialog: unknown };
+    w.answers = [];
+    w.bulwarkDialog = {
+      spec: async () => given,
+      ready: () => new Promise<void>((resolve) => (w.buttonsCount = resolve)),
+      answer: (value: unknown) => w.answers.push(value),
+    };
+  }, spec);
+  await page.goto(`data:text/html;charset=utf-8;base64,${Buffer.from(html).toString('base64')}`);
+  await page.waitForFunction(() => typeof (window as unknown as { buttonsCount?: unknown }).buttonsCount === 'function');
+}
+
+const answersOf = (page: Page) => page.evaluate(() => (window as unknown as { answers: unknown[] }).answers);
+
+test('a shell question that has only just come up takes no button, only Escape', async ({ page }) => {
+  const { id: _id, ...spec } = readDialogRequest({ ...base, defaultIndex: 1 }, { shell: true })!;
+  expect(readDialogAnswer({ button: 1 }, spec, { quiet: true })).toBeUndefined();
+  expect(readDialogAnswer(null, spec, { quiet: true })).toBeNull();
+
+  await openDialogPage(page, { ...spec, quiet: true });
+  const action = page.getByRole('button', { name: 'Empty trash' });
+  await expect(action).toBeDisabled();
+  await action.click({ force: true });
+  await page.keyboard.press('Enter');
+  expect(await answersOf(page)).toEqual([]);
+  // Main says they count: the focus is on the default button, and Enter takes it.
+  await page.evaluate(() => (window as unknown as { buttonsCount: () => void }).buttonsCount());
+  await expect(action).toBeFocused();
+  await page.keyboard.press('Enter');
+  expect(await answersOf(page)).toEqual([{ button: 1 }]);
+});
+
+test('Escape answers a shell question at once', async ({ page }) => {
+  const { id: _id, ...spec } = readDialogRequest(base, { shell: true })!;
+  await openDialogPage(page, { ...spec, quiet: true });
+  await page.keyboard.press('Escape');
+  expect(await answersOf(page)).toEqual([null]);
+});
+
+test('a page\'s question takes its buttons at once', async ({ page }) => {
+  const { id: _id, ...spec } = readDialogRequest(base)!;
+  await openDialogPage(page, spec);
+  await page.keyboard.press('Enter');
+  expect(await answersOf(page)).toEqual([{ button: 1 }]);
 });

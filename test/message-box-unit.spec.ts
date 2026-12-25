@@ -3,6 +3,7 @@ import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { boxResult, electronCancelId, planMessageBox } from '../src/main/message-box-rules';
 import { readDialogAnswer, readDialogRequest, readLook } from '../src/main/dialog-window-rules';
+import { QUESTION_NO_HOLD_MS, QuestionHold } from '../src/main/question-hold';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const LOOK = { dark: true, language: 'de', ok: 'OK' };
@@ -77,6 +78,36 @@ test('three buttons keep their meaning; a notice with none gets OK; Electron\'s 
   expect(electronCancelId(['Yes', 'No'], undefined)).toBe(1);
   expect(electronCancelId(['Allow', 'Deny'], undefined)).toBe(0);
   expect(planMessageBox({ message: 'x', buttons: ['a'] }, { ...LOOK, language: 'he' }).request.dir).toBe('rtl');
+});
+
+test('a no holds for that question from that server; a click asks again', async () => {
+  let now = 0;
+  let answer = false;
+  let shown = 0;
+  const hold = new QuestionHold(() => now);
+  const ask = (more: { origin?: string; clicked?: boolean; kind?: string } = {}) =>
+    hold.ask({ origin: more.origin ?? 'https://mail.example', clicked: more.clicked ?? false }, more.kind ?? 'telemetry', async () => {
+      shown += 1;
+      return answer;
+    });
+  // One window for calls that come together, and none for those after its no.
+  expect(await Promise.all([ask(), ask(), ask()])).toEqual([false, false, false]);
+  expect(await ask()).toBe(false);
+  expect(shown).toBe(1);
+  // Another question and another server have their own.
+  await ask({ kind: 'crash-reports' });
+  await ask({ origin: 'https://other.example' });
+  expect(shown).toBe(3);
+  // The user's own click, then a yes: nothing holds any more.
+  answer = true;
+  expect(await ask({ clicked: true })).toBe(true);
+  expect(await ask()).toBe(true);
+  expect(shown).toBe(5);
+  answer = false;
+  await ask();
+  now += QUESTION_NO_HOLD_MS;
+  await ask();
+  expect(shown).toBe(7);
 });
 
 test('a choice of certificates: a row each, None in the footer, the checkbox comes back', () => {

@@ -27,6 +27,7 @@ import { openExternally } from './navigation';
 import { isJmapProxyPath } from './navigation-rules';
 import type { FeatureContext } from './features';
 import { installPlugin, type PluginPolicyCheck } from './plugins';
+import { askerOf } from './question-hold';
 import { windowTypeOf } from './windows';
 
 export function senderAllowed(frame: WebFrameMain | null | undefined, origin: string): boolean {
@@ -173,8 +174,8 @@ export function registerBridge(ctx: FeatureContext, options: IpcOptions): void {
     ctx.servers!.forget(serverUrl, reason);
   });
 
-  ctx.handle(CHANNEL.pluginsInstall, (_event, window, slug, version) =>
-    installPlugin(ctx.localAdmin!, slug, version, window, options.pluginPolicy),
+  ctx.handle(CHANNEL.pluginsInstall, (event, window, slug, version) =>
+    installPlugin(ctx.localAdmin!, slug, version, window, askerOf(event.sender, ctx.origin), options.pluginPolicy),
   );
 }
 

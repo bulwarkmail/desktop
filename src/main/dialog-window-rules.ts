@@ -38,6 +38,8 @@ export interface DialogSpec {
   checkbox?: { label: string; checked: boolean };
   /** A click beside the card answers nothing, as a click on the page's backdrop does. Set by main for a page's questions. */
   outsideCancels?: boolean;
+  /** Its buttons don't count at first (SHELL_QUIET_MS). Set by main for the shell's own questions. */
+  quiet?: boolean;
   menu?: { label: string; items: { id: string; label: string; destructive: boolean }[] };
   theme: DialogLook;
   lang: string;
@@ -229,9 +231,19 @@ export function readDialogRequest(value: unknown, { shell = false }: { shell?: b
   };
 }
 
-/** What the dialog page answered, if it is one of the answers this dialog has. */
-export function readDialogAnswer(value: unknown, spec: DialogSpec): DialogWindowAnswer | undefined {
+/**
+ * How long one of the shell's own questions shows before its buttons work. It can come up at
+ * any moment, under a click or a key meant for what was there before it.
+ */
+export const SHELL_QUIET_MS = 500;
+
+/**
+ * What the dialog page answered, if it is one of the answers this dialog has. `quiet`: the
+ * question has only just come up, and takes nothing but Escape or its window closing.
+ */
+export function readDialogAnswer(value: unknown, spec: DialogSpec, { quiet = false }: { quiet?: boolean } = {}): DialogWindowAnswer | undefined {
   if (value === null) return null;
+  if (quiet) return undefined;
   if (!value || typeof value !== 'object') return undefined;
   const answer = value as { button?: unknown; menu?: unknown; checked?: unknown };
   if (typeof answer.button === 'number' && Number.isInteger(answer.button) && answer.button >= 0 && answer.button < spec.buttons.length) {

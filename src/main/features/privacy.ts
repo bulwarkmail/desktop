@@ -41,6 +41,7 @@ import { addWipeStep } from './local-wipe';
 import { policies } from './policies';
 import type { Feature, FeatureContext } from '.';
 import { showMessageBox } from '../message-box';
+import { askerOf, questionHold, type Asker } from '../question-hold';
 
 declare const __BULWARK_TEST_BUILD__: boolean;
 
@@ -297,11 +298,14 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
     }
   }
 
-  private async confirm(window: BrowserWindow | null, box: Pick<MessageBoxOptions, 'message' | 'detail'>, yes: string): Promise<boolean> {
-    const text = strings();
-    const options: MessageBoxOptions = { type: 'question', title: 'Bulwark', buttons: [yes, text.cancel], defaultId: 1, cancelId: 1, noLink: true, ...box };
-    const { response } = window ? await showMessageBox(window, options) : await showMessageBox(options);
-    return response === 0;
+  /** `kind` is the question's name: a no to it holds for the server that asked (question-hold.ts). */
+  private confirm(asker: Asker, kind: string, window: BrowserWindow | null, box: Pick<MessageBoxOptions, 'message' | 'detail'>, yes: string): Promise<boolean> {
+    return questionHold.ask(asker, kind, async () => {
+      const text = strings();
+      const options: MessageBoxOptions = { type: 'question', title: 'Bulwark', buttons: [yes, text.cancel], defaultId: 1, cancelId: 1, noLink: true, ...box };
+      const { response } = window ? await showMessageBox(window, options) : await showMessageBox(options);
+      return response === 0;
+    });
   }
 
   /** Nothing goes out any more, so nothing needs to be told apart from the next one. */
@@ -331,11 +335,11 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
     this.emit('changed');
   }
 
-  async setTelemetry(on: unknown, window: BrowserWindow | null): Promise<PrivacyState> {
+  async setTelemetry(on: unknown, window: BrowserWindow | null, asker: Asker): Promise<PrivacyState> {
     if (on === true) {
       const text = strings();
       if (!this.telemetryOn && !this.forcedOff(policies.snapshot.TelemetryAllowed)
-        && await this.confirm(window, { message: text.telemetryAskTitle, detail: text.telemetryAskDetail }, text.telemetryAskYes)) {
+        && await this.confirm(asker, 'telemetry', window, { message: text.telemetryAskTitle, detail: text.telemetryAskDetail }, text.telemetryAskYes)) {
         this.store({ asked: true, telemetry: true });
         this.announce();
       }
@@ -346,11 +350,11 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
     return this.view();
   }
 
-  async setCrashReports(on: unknown, window: BrowserWindow | null): Promise<PrivacyState> {
+  async setCrashReports(on: unknown, window: BrowserWindow | null, asker: Asker): Promise<PrivacyState> {
     if (on === true) {
       const text = strings();
       if (!this.crashReportsOn && !this.forcedOff(policies.snapshot.CrashReportsAllowed)
-        && await this.confirm(window, { message: text.crashAskTitle, detail: text.crashAskDetail }, text.crashAskYes)) {
+        && await this.confirm(asker, 'crash-reports', window, { message: text.crashAskTitle, detail: text.crashAskDetail }, text.crashAskYes)) {
         this.store({ asked: true, crashReports: true });
         this.startCrashReporter();
         this.announce();
@@ -404,7 +408,7 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
   }
 
   /** The one way a crash file leaves. Never called but by the user's own action. */
-  async sendCrash(id: unknown, window: BrowserWindow | null): Promise<CrashSendResult> {
+  async sendCrash(id: unknown, window: BrowserWindow | null, asker: Asker): Promise<CrashSendResult> {
     if (!this.crashReportsOn) return { ok: false, reason: 'no-consent' };
     const url = validUploadUrl(this.stored.crashUploadUrl);
     if (!url) return { ok: false, reason: 'no-url' };
@@ -412,7 +416,7 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
     if (!crash || crash.bytes > CRASH_LIMITS.bytes) return { ok: false, reason: 'not-found' };
     const text = strings();
     const host = new URL(url).host;
-    if (!await this.confirm(window, { message: text.crashSendTitle(host), detail: text.crashSendDetail }, text.crashSendYes)) {
+    if (!await this.confirm(asker, 'crash-send', window, { message: text.crashSendTitle(host), detail: text.crashSendDetail }, text.crashSendYes)) {
       return { ok: false, reason: 'cancelled' };
     }
     try {
@@ -451,12 +455,12 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
     // off: they can be turned on during the run.
     noteCrashRun(this.crashDir, ctx.origin);
     ctx.handle(CHANNEL.privacyGet, () => this.view());
-    ctx.handle(CHANNEL.privacySetTelemetry, (_event, window, on) => this.setTelemetry(on, window));
-    ctx.handle(CHANNEL.privacySetCrashReports, (_event, window, on) => this.setCrashReports(on, window));
+    ctx.handle(CHANNEL.privacySetTelemetry, (event, window, on) => this.setTelemetry(on, window, askerOf(event.sender, ctx.origin)));
+    ctx.handle(CHANNEL.privacySetCrashReports, (event, window, on) => this.setCrashReports(on, window, askerOf(event.sender, ctx.origin)));
     // Where crash dumps go is the user's to say, and only the settings page's Save button says it.
     ctx.handle(CHANNEL.privacySetCrashUploadUrl, (_event, _window, url, clicked) => (clicked === true ? this.setCrashUploadUrl(url) : { ok: false, state: this.view() }));
     ctx.handle(CHANNEL.privacyListCrashes, () => this.listCrashes());
-    ctx.handle(CHANNEL.privacySendCrash, (_event, window, id) => this.sendCrash(id, window));
+    ctx.handle(CHANNEL.privacySendCrash, (event, window, id) => this.sendCrash(id, window, askerOf(event.sender, ctx.origin)));
     ctx.handle(CHANNEL.privacyDeleteCrashes, () => this.deleteCrashes());
 
     policies.on('changed', (snapshot, previous) => {
