@@ -232,7 +232,7 @@ function guardNavigation(contents: WebContents, options: GuardOptions, signIn = 
     openExternally(url, contents, origin);
     // The webmail set a flag before leaving for the provider's logout page, so
     // its own login redirect would do nothing and the window would stay stuck.
-    if (looksLikeProviderLogout(target)) void contents.loadURL(`${origin}/`).catch(() => {});
+    if (looksLikeProviderLogout(target)) void contents.loadURL(options.windows().appUrl('/')).catch(() => {});
   };
 
   contents.on('will-navigate', (event) => guard(event, event.url, event.isMainFrame));
