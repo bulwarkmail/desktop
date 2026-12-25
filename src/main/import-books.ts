@@ -21,15 +21,48 @@ function escapeValue(value: string): string {
 }
 
 const OLD_FIELDS: [string, (value: string) => string][] = [
+  ['NickName', (v) => `NICKNAME:${escapeValue(v)}`],
   ['PrimaryEmail', (v) => `EMAIL;TYPE=pref:${escapeValue(v)}`],
   ['SecondEmail', (v) => `EMAIL:${escapeValue(v)}`],
   ['WorkPhone', (v) => `TEL;TYPE=work:${escapeValue(v)}`],
   ['HomePhone', (v) => `TEL;TYPE=home:${escapeValue(v)}`],
   ['CellularNumber', (v) => `TEL;TYPE=cell:${escapeValue(v)}`],
-  ['Company', (v) => `ORG:${escapeValue(v)}`],
+  ['FaxNumber', (v) => `TEL;TYPE=fax:${escapeValue(v)}`],
+  ['PagerNumber', (v) => `TEL;TYPE=pager:${escapeValue(v)}`],
   ['JobTitle', (v) => `TITLE:${escapeValue(v)}`],
+  ['WebPage1', (v) => `URL;TYPE=work:${escapeValue(v)}`],
+  ['WebPage2', (v) => `URL;TYPE=home:${escapeValue(v)}`],
   ['Notes', (v) => `NOTE:${escapeValue(v)}`],
 ];
+
+function organization(properties: Map<string, string>): string | null {
+  const company = properties.get('Company') ?? '';
+  const department = properties.get('Department') ?? '';
+  if (!company && !department) return null;
+  return `ORG:${escapeValue(company)}${department ? `;${escapeValue(department)}` : ''}`;
+}
+
+/** Both address lines go into the street: readers skip vCard's own field for the second one. */
+function address(properties: Map<string, string>, place: 'Home' | 'Work'): string | null {
+  const part = (name: string) => properties.get(`${place}${name}`) ?? '';
+  const street = [part('Address'), part('Address2')].filter(Boolean).join(', ');
+  const parts = [street, part('City'), part('State'), part('ZipCode'), part('Country')];
+  return parts.some(Boolean) ? `ADR;TYPE=${place.toLowerCase()}:;;${parts.map(escapeValue).join(';')}` : null;
+}
+
+/** Thunderbird keeps year, month and day apart, and any of them can be missing. */
+function birthday(properties: Map<string, string>): string | null {
+  const number = (name: string, max: number) => {
+    const value = Number(properties.get(name));
+    return Number.isInteger(value) && value >= 1 && value <= max ? value : null;
+  };
+  const year = number('BirthYear', 9999)?.toString().padStart(4, '0');
+  const month = number('BirthMonth', 12)?.toString().padStart(2, '0');
+  const day = number('BirthDay', 31)?.toString().padStart(2, '0');
+  if (month && day) return `BDAY:${year ?? '-'}-${month}-${day}`;
+  if (!year) return null;
+  return `BDAY:${month ? `${year}-${month}` : year}`;
+}
 
 /** One card's rows as vCard text, or null for a card with nothing to go on. */
 export function vCardFromProperties(properties: Map<string, string>): string | null {
@@ -43,6 +76,9 @@ export function vCardFromProperties(properties: Map<string, string>): string | n
   for (const [field, line] of OLD_FIELDS) {
     const value = properties.get(field);
     if (value) lines.push(line(value));
+  }
+  for (const line of [organization(properties), address(properties, 'Home'), address(properties, 'Work'), birthday(properties)]) {
+    if (line) lines.push(line);
   }
   lines.push('END:VCARD');
   return lines.join('\r\n');
