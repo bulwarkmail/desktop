@@ -176,7 +176,8 @@ export function settlePendingRemovals(userData: string, pending: unknown, option
 /**
  * Removes folders moved aside: the ones noted, and any left by a crash between the move and its
  * note. At most `limit` per call, so a folder that stays held costs little at each start and
- * never holds one up. Never through a link (remove-tree.ts). Answers the names still there.
+ * never holds one up. Never through a link (remove-tree.ts). Answers the names still there, those
+ * it didn't get to first: the next call starts with them.
  */
 export function removeAsideFolders(userData: string, noted: unknown, limit = 5, remove: (folder: string) => void = (folder) => removeOwn(folder, { tries: 1 })): string[] {
   const root = path.join(userData, 'Partitions');
@@ -189,19 +190,13 @@ export function removeAsideFolders(userData: string, noted: unknown, limit = 5, 
   const named = (Array.isArray(noted) ? noted : []).filter((name): name is string => typeof name === 'string' && isAsideName(name));
   const present = new Set(onDisk.map((name) => name.toLowerCase()));
   const names = [...new Set([...named, ...onDisk])].filter((name) => present.has(name.toLowerCase()));
-  const left: string[] = [];
-  let tried = 0;
-  for (const name of names) {
-    if (tried >= limit) {
-      left.push(name);
-      continue;
-    }
-    tried += 1;
+  const held: string[] = [];
+  for (const name of names.slice(0, limit)) {
     try {
       remove(path.join(root, name));
     } catch {
-      left.push(name);
+      held.push(name);
     }
   }
-  return left;
+  return [...names.slice(limit), ...held];
 }

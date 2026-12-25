@@ -1106,11 +1106,8 @@ if (gotLock) {
     showPolicyProblemsInAbout();
     policies.on('changed', showPolicyProblemsInAbout);
     const theme = new ThemeController(stateFile);
-    // The shell's own questions take the app's theme, the one its page last reported.
-    useMessageBoxLook(() => {
-      const colours = theme.colours();
-      return { dark: colours.dark, background: colours.background, foreground: colours.symbol };
-    });
+    // The shell's own questions are light or dark as the theme the app's page last reported.
+    useMessageBoxLook(() => ({ dark: theme.colours().dark }));
     await boot(theme);
     policies.watch();
     watchPolicyForRestart(bootedDecision!);

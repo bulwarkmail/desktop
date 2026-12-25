@@ -29,13 +29,16 @@
  * signature check first (update-signature.ts, loaded as update-check.cjs). A refused one fails
  * the check: nothing downloads, the menu says "Update refused…", and that explains why.
  *
+ * On Windows the downloaded installer's publisher is checked too. When nothing can say who
+ * signed it, it isn't installed, and the update is offered as a download from the releases page.
+ *
  * What happens goes to <userData>/logs/updater.log, on every platform.
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { app, autoUpdater as nativeUpdater, BrowserWindow, Notification, powerMonitor } from 'electron';
+import { app, autoUpdater as nativeUpdater, BrowserWindow, Notification, powerMonitor, type WebContents } from 'electron';
 import type { AppUpdater, CancellationToken, UpdateInfo } from 'electron-updater';
 import { CHANNEL, type UpdateChannel, type UpdateState } from '../../shared/bridge';
 import { native } from '../native';
@@ -47,6 +50,7 @@ import {
   effectiveChannel,
   installKind,
   installerSignatureCheck,
+  installerUnchecked,
   isPrerelease,
   judgeFeedVersion,
   manifestRefused,
@@ -196,6 +200,8 @@ class Updater {
   private downloadToken: CancellationToken | null = null;
   private activeDownload: Promise<void> | null = null;
   private wanted: WantedDownload | null = null;
+  /** The version whose installer couldn't be checked: offered as a download, not fetched again in this run. */
+  private unchecked: string | null = null;
   private readonly requests = new Set<Electron.ClientRequest>();
   private menuLines = '';
   private lastChannel: UpdateChannel | null = null;
@@ -443,6 +449,16 @@ class Updater {
       if (this.status !== 'ready') this.setStatus('error', undefined, undefined, 'update-refused');
       return;
     }
+    // electron-updater removed the file. The error comes twice, as an event and as the rejection.
+    if (installerUnchecked(error) && this.wanted) {
+      const { version } = this.wanted;
+      if (this.unchecked === version && this.status === 'available') return;
+      updaterLog('error', `Update ${version} not installed: who signed its installer could not be checked. It is offered as a download instead.`);
+      this.unchecked = version;
+      this.setStatus('available', version);
+      this.notifyAvailable(version);
+      return;
+    }
     if (this.status !== 'ready') this.setStatus('error');
   }
 
@@ -600,7 +616,7 @@ class Updater {
         this.setStatus('older-available', version);
       } else if (verdict !== 'newer') {
         this.setStatus('up-to-date');
-      } else if (this.ability === 'install') {
+      } else if (this.ability === 'install' && this.unchecked !== version) {
         this.setStatus('downloading', version, 0);
         void this.download(updater, version, false);
       } else {
@@ -702,8 +718,9 @@ class Updater {
     return true;
   }
 
-  openDownload(): void {
-    openExternally(this.target ? `${RELEASES_URL}/tag/v${this.target}` : `${RELEASES_URL}/latest`);
+  /** `from`: the page that asks, with the click and the limit its links have. Left out: the menu's line or the notification. */
+  openDownload(from?: WebContents): void {
+    openExternally(this.target ? `${RELEASES_URL}/tag/v${this.target}` : `${RELEASES_URL}/latest`, from, this.ctx.origin);
   }
 
   async setChannel(channel: unknown): Promise<UpdateState> {
@@ -788,7 +805,7 @@ class Updater {
     ctx.handle(CHANNEL.updatesSetChannel, (_event, _window, channel) => this.setChannel(channel));
     ctx.handle(CHANNEL.updatesInstallOlder, () => this.installOlder());
     ctx.on(CHANNEL.updatesRestart, () => this.restart());
-    ctx.on(CHANNEL.updatesOpenDownload, () => this.openDownload());
+    ctx.on(CHANNEL.updatesOpenDownload, (event) => this.openDownload(event.sender));
 
     // What this copy was at its first run decides the channel until someone chooses. Asking
     // the running version each time would drop a beta user off beta at the first stable.

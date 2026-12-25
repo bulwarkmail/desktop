@@ -7,6 +7,9 @@
  * first, Cancel last, as Windows lays them out) is turned round. Enter takes `defaultId`,
  * Escape and closing the window answer `cancelId`, as Electron does. `noLink: false` (a
  * choice of several, each a name and a line below) makes rows of the other buttons.
+ *
+ * The card is drawn in the shell's own light or dark palette (dialog-window-rules.ts), so its
+ * text is always readable, whatever colours the app's theme has.
  */
 
 import type { DialogWindowAnswer, DialogWindowRequest } from '../shared/bridge';
@@ -26,8 +29,6 @@ export interface BoxOptions {
 
 export interface BoxLook {
   dark: boolean;
-  background?: string;
-  foreground?: string;
   language: string;
   /** For a box that names no buttons, as Electron's "OK". */
   ok: string;
@@ -70,9 +71,6 @@ export function planMessageBox(options: BoxOptions, look: BoxLook): BoxPlan {
     ? [...indices.filter((index) => index !== cancelId), cancelId]
     : [...indices].reverse();
   const language = look.language || 'en';
-  const colours: Record<string, string> = {};
-  if (look.background) colours.background = look.background;
-  if (look.foreground) colours.foreground = look.foreground;
   const request: Omit<DialogWindowRequest, 'id'> = {
     title: options.message,
     message: options.detail ? [{ text: options.detail }] : [],
@@ -80,7 +78,7 @@ export function planMessageBox(options: BoxOptions, look: BoxLook): BoxPlan {
     buttons: order.map((index) => ({ label: buttons[index], variant: variantOf(index) })),
     defaultIndex: order.indexOf(defaultId),
     ...(options.checkboxLabel ? { checkbox: { label: options.checkboxLabel, checked: options.checkboxChecked === true } } : {}),
-    theme: { dark: look.dark, colours },
+    theme: { dark: look.dark },
     lang: language,
     dir: RTL.has(language.split('-')[0]) ? 'rtl' : 'ltr',
   };

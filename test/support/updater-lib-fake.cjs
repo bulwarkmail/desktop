@@ -110,6 +110,9 @@ const autoUpdater = {
     const { version, url, sha512 } = autoUpdater.info;
     try {
       await executor.download(url, 'pending', { sha512 });
+      // As NsisUpdater does with the file it has just downloaded.
+      const refused = await autoUpdater.verifyUpdateCodeSignature?.(['Rath & Blume GbR'], 'pending');
+      if (refused) throw Object.assign(new Error(`New version ${version} is not signed by the application owner: ${refused}`), { code: 'ERR_UPDATER_INVALID_SIGNATURE' });
     } catch (error) {
       emit('error', error);
       throw error;

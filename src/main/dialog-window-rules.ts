@@ -7,6 +7,7 @@
  */
 
 import type { DialogWindowAnswer, DialogWindowColour, DialogWindowRequest } from '../shared/bridge';
+import { contrastOf, isOpaque } from './chrome-colours';
 
 export const DIALOG_LIMITS = {
   id: 64,
@@ -109,10 +110,33 @@ function number(value: unknown, min: number, max: number): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : undefined;
 }
 
+/** WCAG's AA for text; a button's label is larger and bolder, so 3 does. */
+const TEXT_CONTRAST = 4.5;
+const LABEL_CONTRAST = 3;
+const LABELS: [DialogWindowColour, DialogWindowColour][] = [['primary', 'primaryForeground'], ['destructive', 'destructiveForeground'], ['accent', 'accentForeground']];
+
+/**
+ * The colours as given where they can be read, else the standard ones: the whole palette when
+ * the title can't be, a button's two when its label can't be. A text too faint for the card
+ * gets the title's colour.
+ */
+function readable(given: Record<DialogWindowColour, string>, standard: Record<DialogWindowColour, string>): Record<DialogWindowColour, string> {
+  if (!isOpaque(given.background) || contrastOf(given.foreground, given.background) < TEXT_CONTRAST) return { ...standard };
+  const colours = { ...given };
+  if (contrastOf(colours.mutedForeground, colours.background) < TEXT_CONTRAST) colours.mutedForeground = colours.foreground;
+  for (const [button, label] of LABELS) {
+    if (contrastOf(colours[label], colours[button], colours.background) >= LABEL_CONTRAST) continue;
+    colours[button] = standard[button];
+    colours[label] = standard[label];
+  }
+  return colours;
+}
+
 export function readLook(value: unknown): DialogLook {
   const theme = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
   const dark = theme.dark === true;
-  const colours = { ...(dark ? DARK : LIGHT) };
+  const standard = dark ? DARK : LIGHT;
+  const colours = { ...standard };
   const given = (theme.colours && typeof theme.colours === 'object' ? theme.colours : {}) as Record<string, unknown>;
   for (const key of Object.keys(colours) as DialogWindowColour[]) {
     const colour = given[key];
@@ -120,7 +144,7 @@ export function readLook(value: unknown): DialogLook {
   }
   return {
     dark,
-    colours,
+    colours: readable(colours, standard),
     font: typeof theme.font === 'string' && FONT.test(theme.font) ? theme.font : DEFAULT_FONT,
     fontSize: number(theme.fontSize, 10, 24) ?? 16,
     radius: number(theme.radius, 0, 32) ?? 8,

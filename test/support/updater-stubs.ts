@@ -15,6 +15,8 @@ export interface UpdaterHarness {
   powerEvents: Record<string, (() => void)[]>;
   boxes: { message?: string; detail?: string }[];
   opened: string[];
+  /** Who each of `opened` was for: the asking page and its server, or nobody. */
+  openedFor: unknown[];
 }
 
 const h = () => (globalThis as unknown as { __updaterHarness: UpdaterHarness }).__updaterHarness;
@@ -48,8 +50,9 @@ export const powerMonitor = {
 // ../native
 export const native = () => ({ system: { codeSignature: async () => null } });
 // ../navigation
-export const openExternally = (url: string) => {
+export const openExternally = (url: string, from?: unknown, origin?: string) => {
   h().opened.push(url);
+  h().openedFor.push(from ? { from, origin } : null);
 };
 // ./policies
 export const policies = {

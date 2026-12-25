@@ -104,7 +104,8 @@ export interface UpdateState {
   /** Windows, and not the per-user installer: an MSI, whose updates come the way it did. */
   perMachine: boolean;
   /**
-   * `available`: a newer version, for `notify` installs. `older-available`: on stable, with
+   * `available`: a newer version, for `notify` installs, and on Windows when its installer
+   * couldn't be checked. `older-available`: on stable, with
    * a beta running, and the newest stable is older than it. `off`: the policy.
    */
   status: 'idle' | 'checking' | 'up-to-date' | 'downloading' | 'ready' | 'available' | 'older-available' | 'error' | 'off';

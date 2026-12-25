@@ -278,18 +278,19 @@ test.describe("an update installer's signature, without PowerShell", () => {
     expect(signatureVerdict(['Rath & Blume GbR'], { status: 'unsigned', code: '0x800b0100' })).toContain('unsigned');
   });
 
-  test('asks the helper for the downloaded file, and goes unchecked only when it cannot answer', async () => {
+  test('asks the helper for the downloaded file, and takes no answer for a no', async () => {
     const asked: string[] = [];
     const warned: string[] = [];
     const check = installerSignatureCheck(async (file) => {
       asked.push(file);
-      return file.endsWith('good.exe') ? { status: 'valid', subject: publisher } : file.endsWith('none.exe') ? null : { status: 'invalid', code: '0x80096010', subject: publisher };
+      return file.endsWith('good.exe') ? { status: 'valid', subject: publisher } : file.endsWith('none.exe') ? null : file.endsWith('throws.exe') ? Promise.reject(new Error('gone')) : { status: 'invalid', code: '0x80096010', subject: publisher };
     }, (message) => warned.push(message));
     expect(await check(['Rath & Blume GbR'], 'C:\\t\\good.exe')).toBeNull();
     expect(await check(['Rath & Blume GbR'], 'C:\\t\\bad.exe')).not.toBeNull();
-    expect(await check(['Rath & Blume GbR'], 'C:\\t\\none.exe')).toBeNull();
-    expect(asked).toEqual(['C:\\t\\good.exe', 'C:\\t\\bad.exe', 'C:\\t\\none.exe']);
-    expect(warned).toHaveLength(1);
+    expect(await check(['Rath & Blume GbR'], 'C:\\t\\none.exe')).not.toBeNull();
+    expect(await check(['Rath & Blume GbR'], 'C:\\t\\throws.exe')).not.toBeNull();
+    expect(asked).toEqual(['C:\\t\\good.exe', 'C:\\t\\bad.exe', 'C:\\t\\none.exe', 'C:\\t\\throws.exe']);
+    expect(warned).toHaveLength(2);
   });
 
   test('the updater uses it on Windows, so electron-updater never starts PowerShell', () => {

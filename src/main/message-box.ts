@@ -2,8 +2,8 @@
  * The shell's questions and notices as Bulwark dialog windows, in place of Electron's
  * dialog.showMessageBox: the same options and the same result, drawn by the shell's own
  * page (dialog-window.ts), so they work before and without the webmail's server and over
- * the lock screen. In the app's language and theme: the theme the page last reported,
- * the OS's light or dark until then.
+ * the lock screen. In the app's language, and light or dark as the theme the page last
+ * reported, or as the OS until then.
  *
  * Native only before Electron is ready, when no window can be made (a failed start).
  */
@@ -28,7 +28,7 @@ type Look = () => Omit<BoxLook, 'ok' | 'language'> & { language?: string };
 
 let look: Look = () => ({ dark: nativeTheme.shouldUseDarkColors });
 
-/** Where the look comes from once the theme is known (index.ts). */
+/** Whether it's light or dark, once the theme is known (index.ts). */
 export function useMessageBoxLook(source: Look): void {
   look = source;
 }

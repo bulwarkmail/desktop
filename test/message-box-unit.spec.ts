@@ -2,10 +2,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { boxResult, electronCancelId, planMessageBox } from '../src/main/message-box-rules';
-import { readDialogAnswer, readDialogRequest } from '../src/main/dialog-window-rules';
+import { readDialogAnswer, readDialogRequest, readLook } from '../src/main/dialog-window-rules';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const LOOK = { dark: true, background: '#0a0a0a', foreground: '#fafafa', language: 'de', ok: 'OK' };
+const LOOK = { dark: true, language: 'de', ok: 'OK' };
 
 test('no native message box is left in the shell, except where no window of the app\'s can show', () => {
   // The shell's questions are Bulwark windows (src/main/message-box.ts). Native only: the
@@ -23,7 +23,7 @@ test('no native message box is left in the shell, except where no window of the 
   });
 });
 
-test('a question reads as the app\'s: the action at the end, the safe choice first, in the app\'s look and language', () => {
+test('a question reads as the app\'s: the action at the end, the safe choice first, light or dark as the app, in its language', () => {
   const plan = planMessageBox({
     type: 'warning',
     title: 'Bulwark',
@@ -41,7 +41,7 @@ test('a question reads as the app\'s: the action at the end, the safe choice fir
     buttons: [{ label: 'Cancel', variant: 'secondary' }, { label: 'Remove and sign out', variant: 'destructive' }],
     // Enter stays on Cancel, as it was.
     defaultIndex: 0,
-    theme: { dark: true, colours: { background: '#0a0a0a', foreground: '#fafafa' } },
+    theme: { dark: true },
     lang: 'de',
     dir: 'ltr',
   });
@@ -52,6 +52,15 @@ test('a question reads as the app\'s: the action at the end, the safe choice fir
   expect(boxResult(plan, null)).toEqual({ response: 1, checkboxChecked: false });
   // The request is one the dialog window takes.
   expect(readDialogRequest({ ...plan.request, id: 'x' }, { shell: true })).not.toBeNull();
+});
+
+test('a question is drawn in the shell\'s own palette, whatever colours the app\'s theme has', () => {
+  for (const dark of [false, true]) {
+    // As a look with the app's colours in it would read.
+    const themed = { ...LOOK, dark, background: '#59687c', foreground: '#59687c' };
+    const plan = planMessageBox({ message: 'Turn on developer tools?', detail: 'Only for people you trust.', buttons: ['Turn on', 'Cancel'] }, themed);
+    expect(readDialogRequest({ ...plan.request, id: 'x' }, { shell: true })!.theme.colours).toEqual(readLook({ dark }).colours);
+  }
 });
 
 test('three buttons keep their meaning; a notice with none gets OK; Electron\'s cancel rule holds', () => {

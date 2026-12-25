@@ -147,6 +147,23 @@ try { [IO.Directory]::Move('${path.dirname(held)}', '${path.join(profile, 'Parti
   }
 });
 
+test('folders that stay held never keep a later one from its turn', () => {
+  const profile = mkdtempSync(path.join(tmpdir(), 'bw-wipe-turns-'));
+  try {
+    const names = Array.from({ length: 6 }, (_, at) => `wiped~${String(at).padStart(16, '0')}`);
+    for (const name of names) partitionAt(profile, name);
+    const start = (noted: string[]) => removeAsideFolders(profile, noted, 5, (folder) => {
+      if (path.basename(folder) !== names[5]) throw new Error('held');
+      rmSync(folder, { recursive: true, force: true });
+    });
+    const left = start(names);
+    expect(left).toHaveLength(6);
+    expect(start(left).sort()).toEqual(names.slice(0, 5));
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
 test('folders moved aside are removed a few per start; one still held, or past the limit, waits for the next; nothing else is touched', () => {
   const profile = mkdtempSync(path.join(tmpdir(), 'bw-wipe-removal-'));
   try {
@@ -163,7 +180,7 @@ test('folders moved aside are removed a few per start; one still held, or past t
       rmSync(folder, { recursive: true, force: true });
     });
     expect(removed).toEqual([names[0], names[2], names[3], names[4]]);
-    expect(left).toEqual([names[1], names[5], names[6]]);
+    expect(left).toEqual([names[5], names[6], names[1]]);
     expect(readdirSync(root).sort()).toEqual(['instance-live', names[1], names[5], names[6]].sort());
     expect(removeAsideFolders(profile, left)).toEqual([]);
     expect(readdirSync(root)).toEqual(['instance-live']);

@@ -80,6 +80,19 @@ export function manifestRefused(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === MANIFEST_REFUSED;
 }
 
+/** What electron-updater's error says when nothing could say who signed an installer. */
+const INSTALLER_UNCHECKED = 'the native helper did not answer';
+
+/**
+ * The downloaded installer's signature couldn't be read at all, so it isn't installed: the user
+ * gets the new version from the releases page, where Windows checks what they start. Another
+ * check would only download it again.
+ */
+export function installerUnchecked(error: unknown): boolean {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return code === 'ERR_UPDATER_INVALID_SIGNATURE' && typeof message === 'string' && message.endsWith(INSTALLER_UNCHECKED);
+}
+
 /** A repo with nothing for this channel yet answers with these: not a failure, nothing to get. */
 export function nothingPublished(error: unknown): boolean {
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
@@ -365,20 +378,20 @@ export function signatureVerdict(publisherNames: readonly string[], signature: {
 
 /**
  * electron-updater's verifyUpdateCodeSignature, through the native helper rather than the
- * PowerShell it starts by default (endpoint protection blocks that). Without the helper's answer
- * the installer goes unchecked, as electron-updater lets it when PowerShell can't run: whoever
- * could remove the helper could change the app itself. A catalog signature doesn't count, only
- * one in the file, which every installer of ours has.
+ * PowerShell it starts by default (endpoint protection blocks that). Null, for signed by the
+ * publisher, takes the helper's word: without an answer the update is refused, and offered on
+ * the releases page instead (installerUnchecked). A catalog signature doesn't count, only one
+ * in the file, which every installer of ours has.
  */
 export function installerSignatureCheck(
   check: (file: string) => Promise<{ status: string; code?: string; subject?: string | null } | null>,
   warn: (message: string) => void = console.warn,
 ): (publisherNames: string[], file: string) => Promise<string | null> {
   return async (publisherNames, file) => {
-    const signature = await check(file);
+    const signature = await check(file).catch(() => null);
     if (!signature) {
-      warn('The update installer\'s signature could not be checked: the native helper did not answer');
-      return null;
+      warn(`The update installer's signature could not be checked: ${INSTALLER_UNCHECKED}`);
+      return INSTALLER_UNCHECKED;
     }
     return signatureVerdict(publisherNames, signature);
   };

@@ -34,9 +34,11 @@ const manifestFor = (version: string) => `version: ${version}\nfiles:\n  - url: 
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const realArch = process.env.TEST_UPDATER_ARCH;
 const realAppImage = process.env.APPIMAGE;
+const realExecPath = process.execPath;
 
 test.afterEach(() => {
   Object.defineProperty(process, 'platform', realPlatform);
+  process.execPath = realExecPath;
   for (const [name, value] of [['TEST_UPDATER_ARCH', realArch], ['APPIMAGE', realAppImage]] as const) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
@@ -130,6 +132,9 @@ interface StartOptions {
   throwOnExecutor?: number;
 }
 
+/** A bridge call's event: from a window with no click. */
+const FROM_PAGE = { sender: {} };
+
 let runs = 0;
 
 /** A fresh updater, set up as index.ts does, against a release whose `.sig` is as given. */
@@ -156,6 +161,7 @@ async function start(options: StartOptions): Promise<Run> {
     powerEvents: {},
     boxes: [],
     opened: [],
+    openedFor: [],
   };
   const lib: Lib = { files, manifestName, tag: `v${version}`, made: [], checks: 0, downloads: 0, installs: 0, redirects: [], feed: options.feed ?? null, feeds: [], throwOnExecutor: options.throwOnExecutor ?? 0 };
   Object.assign(globalThis, { __updaterHarness: harness, __updaterLib: lib });
@@ -168,6 +174,7 @@ async function start(options: StartOptions): Promise<Run> {
   const states: UpdateState[] = [];
   let menuItems: () => { id?: string; label?: string; click?: () => void }[] = () => [];
   const ctx = {
+    origin: 'https://mail.example',
     menu: { extend: (_where: string, items: typeof menuItems) => (menuItems = items), refresh: () => {} },
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => (handlers[channel] = handler),
     on: (channel: string, handler: (...args: unknown[]) => unknown) => (handlers[channel] = handler),
@@ -294,6 +301,29 @@ test.describe('every way into a check goes through the signature check', () => {
     // No .sig is even asked for.
     expect(unpinned.lib.made.map((made) => made.path.slice(made.path.lastIndexOf('/') + 1))).toEqual([unpinned.lib.manifestName]);
   });
+});
+
+test('the page\'s own link to the release goes out as the page\'s, the menu\'s as the app\'s', async () => {
+  const run = await start({ sig: 'good', platform: 'linux' });
+  await run.handlers[CHANNEL.updatesCheck]();
+  run.handlers[CHANNEL.updatesOpenDownload](FROM_PAGE);
+  run.menu().find((item) => item.id === 'update-download')!.click!();
+  const release = 'https://github.com/bulwarkmail/desktop/releases/tag/v9.9.9';
+  expect(run.harness.opened).toEqual([release, release]);
+  expect(run.harness.openedFor).toEqual([{ from: FROM_PAGE.sender, origin: 'https://mail.example' }, null]);
+});
+
+test('a Windows installer nothing could check is offered as a download, and fetched once', async () => {
+  // The per-user installer's copy, told by its uninstaller; the helper of the stubs never answers.
+  writeFileSync(path.join(work, 'Uninstall Bulwark.exe'), '');
+  process.execPath = path.join(work, 'Bulwark.exe');
+  const run = await start({ sig: 'good', platform: 'win32', arch: 'x64' });
+  await run.handlers[CHANNEL.updatesCheck]();
+  await expect.poll(() => last(run)).toMatchObject({ status: 'available', target: '9.9.9', ability: 'install' });
+  expect(run.menu().map((item) => item.id)).toEqual(['update-download']);
+  expect(run.autoUpdater().autoInstallOnAppQuit).toBe(false);
+  expect(((await run.handlers[CHANNEL.updatesCheck]()) as UpdateState).status).toBe('available');
+  expect(run.lib.downloads).toBe(1);
 });
 
 test.describe('a signature check that does not load (M3)', () => {
