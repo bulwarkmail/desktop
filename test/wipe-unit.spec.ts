@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { isAsideName, legacyOwner, originOfPartition, partitionFolder, removeAsideFolders, settlePendingRemovals, urlOfOrigin, wipeCovers } from '../src/main/wipe-scope';
+import { profilePaths, seedProfile } from '../src/main/profile';
+import { isAsideName, legacyOwner, originOfPartition, partitionFolder, removeAsideFolders, removeServerData, settlePendingRemovals, urlOfOrigin, wipeCovers } from '../src/main/wipe-scope';
 
 const STANDALONE = 'https://app.bulwark.localhost';
 const SERVER = 'https://mail.example.org';
@@ -142,6 +143,41 @@ test('Windows refuses to move a folder aside while another program holds a file 
 try { [IO.Directory]::Move('${path.dirname(held)}', '${path.join(profile, 'Partitions', 'wiped~0000000000000000')}'); 'moved' } catch { 'refused' } finally { $f.Close() }`);
     const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', script], { encoding: 'utf8', windowsHide: true });
     expect(run.stdout.trim()).toBe('refused');
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('what the app\'s own server kept goes with the standalone page, and the next start sets it up again', () => {
+  const profile = mkdtempSync(path.join(tmpdir(), 'bw-wipe-server-'));
+  try {
+    const paths = profilePaths(profile);
+    const seed = () => seedProfile(paths);
+    seed();
+    const kept = [path.join(paths.pluginSecrets, 'account.json'), path.join(paths.settings, 'user.json'), path.join(paths.adminState, 'sessions.json'), path.join(paths.telemetry, '.telemetry-id'), path.join(profile, 'logs', 'server.log')];
+    mkdirSync(path.join(profile, 'logs'));
+    for (const file of [...kept, path.join(profile, 'logs', 'updater.log')]) writeFileSync(file, 'x');
+    // One still in use: said, and the others are gone all the same.
+    const left = removeServerData(profile, true, (target) => {
+      if (target === paths.settings) throw new Error('held');
+      rmSync(target, { recursive: true, force: true });
+    });
+    expect(left).toEqual(['settings']);
+    expect(kept.filter((file) => existsSync(file))).toEqual([kept[1]]);
+    // The next start takes that one, and nothing the server has kept since.
+    seed();
+    writeFileSync(kept[0], 'new');
+    expect(removeServerData(profile, left)).toEqual([]);
+    expect(kept.filter((file) => existsSync(file))).toEqual([kept[0]]);
+    expect(removeServerData(profile)).toEqual([]);
+    expect(kept.filter((file) => existsSync(file))).toEqual([]);
+    expect(existsSync(path.join(paths.adminConfig, 'config.json'))).toBe(true);
+    expect(existsSync(path.join(profile, 'logs', 'updater.log'))).toBe(true);
+    seed();
+    expect(readdirSync(paths.pluginSecrets)).toEqual([]);
+    // Nothing there, as in a profile that only ever used an organisation's server.
+    rmSync(paths.root, { recursive: true });
+    removeServerData(profile);
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }

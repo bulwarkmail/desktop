@@ -113,6 +113,8 @@ export interface ShellState {
   partitionsToRemove?: PendingRemoval[];
   /** Wiped partitions' folders moved aside under `Partitions`, removed once their files are free. */
   partitionsAside?: string[];
+  /** What the app's own server kept goes at the next start, before it runs: all of it, or the names a start couldn't remove (wipe-scope.ts `removeServerData`). */
+  serverDataToRemove?: true | string[];
   /**
    * Whose a record is that names no page can't be told for certain: this profile ran more than
    * one server, or a wiped one (wipe-scope.ts `legacyOwner`). Such a record is then the
