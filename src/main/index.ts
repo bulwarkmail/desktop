@@ -833,7 +833,7 @@ restartAfterWipe(restartNow);
  * connection is what changed, "Later" isn't for good: it asks again, and after the
  * deadline it restarts by itself.
  */
-function watchPolicyForRestart(booted: StartDecision): void {
+function watchPolicyForRestart(): void {
   let cancelTimers = () => {};
   let asking = false;
   const ask = (key: string) => {
@@ -858,7 +858,8 @@ function watchPolicyForRestart(booted: StartDecision): void {
     }
     askedKey = key;
     ask(key);
-    if (connectionMustChange(booted, decision, policies.snapshot)) {
+    // Where the app is now: the welcome page may have moved it since the start.
+    if (bootedDecision && connectionMustChange(bootedDecision, decision, policies.snapshot)) {
       cancelTimers = addRestartTimers(() => ask(key), () => {
         if (askedKey === key) restartNow();
       });
@@ -1137,7 +1138,7 @@ if (gotLock) {
     useMessageBoxLook(() => ({ dark: theme.colours().dark }));
     await boot(theme);
     policies.watch();
-    watchPolicyForRestart(bootedDecision!);
+    watchPolicyForRestart();
   }).catch((error) => {
     console.error(error);
     // Native on purpose: the start failed, and nothing of the app's can be shown.
