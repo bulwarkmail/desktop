@@ -59,6 +59,8 @@ export interface SignInDeps {
 type FlowKind = 'oauth' | 'instance';
 
 interface PendingAttempt {
+  /** The posted form's. A second click on its button sends it again. */
+  nonce: string;
   response: ServerResponse;
   timer: NodeJS.Timeout;
   /** The tab's language, for the page it gets back. */
@@ -410,13 +412,23 @@ export class LoopbackSignIn {
       const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
       const username = form.get('username') ?? '';
       const secret = form.get('password') ?? '';
-      if (password.inFlight || !same(form.get('nonce') ?? '', password.nonce) || !username || !secret) return refuse(res, 403);
+      const nonce = form.get('nonce') ?? '';
+      if (!username || !secret) return refuse(res, 403);
+      const pending = password.inFlight;
+      if (pending && same(nonce, pending.nonce)) {
+        // A double click: the browser only shows the answer to its last post, so that one waits
+        // for the attempt already under way.
+        refuse(pending.response, 409);
+        pending.response = res;
+        return;
+      }
+      if (pending || !same(nonce, password.nonce)) return refuse(res, 403);
       // One post per form shown.
       password.nonce = randomToken();
       password.username = username;
       const timer = setTimeout(() => this.answerPassword(flow.id, flow.owner, { ok: false, error: 'other' }), this.deps.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS);
       timer.unref?.();
-      password.inFlight = { response: res, timer, language: this.language(req) };
+      password.inFlight = { nonce, response: res, timer, language: this.language(req) };
       const totp = form.get('totp')?.trim();
       const attempt: PasswordSignInAttempt = { ok: true, username, password: secret, ...(totp ? { totp } : {}) };
       if (password.waiter) {
