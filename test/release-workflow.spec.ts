@@ -56,6 +56,13 @@ function job(name: string): string {
   return next === -1 ? workflow.slice(start) : workflow.slice(start, start + 1 + next);
 }
 
+test('the jobs that build the installers install from the lockfile, with no cache in between', () => {
+  for (const name of ['windows', 'macos', 'linux']) {
+    expect(job(name), name).toContain('run: npm ci');
+    expect(job(name), name).not.toMatch(/^\s+cache:|actions\/cache/m);
+  }
+});
+
 // The update manifests' signatures (src/main/update-keys.ts): signed by a job that holds the key
 // and no write token, and the release waits for it and publishes the .sig files.
 test('a job of its own signs the update manifests, and the release waits for it', () => {
