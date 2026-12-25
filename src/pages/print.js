@@ -187,8 +187,10 @@ function markPages(problem) {
 async function renderNow() {
   if (!choices) return;
   const key = renderKey(choices);
-  // Back to what the pages on screen were made from.
+  // Back to what the pages on screen were made from: ones still being made are for nothing.
   if (key === shownKey && rendered) {
+    renderSeq++;
+    setStatus('');
     markPages(null);
     setGoEnabled();
     return;

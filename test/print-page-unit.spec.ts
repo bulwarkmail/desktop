@@ -46,6 +46,7 @@ async function open(page: Page): Promise<void> {
   await page.goto(`data:text/html;charset=utf-8;base64,${Buffer.from(builtPage()).toString('base64')}`);
   await expect(page.locator('#count')).toHaveText('3 pages');
   await expect(page.locator('#go')).toBeEnabled();
+  await expect(page.locator('#status')).toHaveText('');
 }
 
 test('a wrong page range taken back leaves no error, and the pages can be printed', async ({ page }) => {
@@ -58,4 +59,19 @@ test('a wrong page range taken back leaves no error, and the pages can be printe
   await expect(page.locator('#go')).toBeEnabled();
   await expect(page.locator('#pages-error')).toHaveText('');
   await expect(page.locator('#pages')).not.toHaveAttribute('aria-invalid');
+});
+
+test('pages made for a layout that was changed back are not shown', async ({ page }) => {
+  await open(page);
+  await page.locator('#layout').selectOption('landscape');
+  await page.waitForFunction(() => typeof (window as unknown as Main).finishLandscape === 'function');
+  await expect(page.locator('#status')).toHaveText('Preparing');
+  await page.locator('#layout').selectOption('portrait');
+  await expect(page.locator('#status')).toHaveText('');
+  await page.evaluate(async () => {
+    (window as unknown as Main).finishLandscape!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await expect(page.locator('#count')).toHaveText('3 pages');
+  await expect(page.locator('#go')).toBeEnabled();
 });
