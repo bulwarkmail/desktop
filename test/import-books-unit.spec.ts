@@ -48,6 +48,10 @@ test('a birthday with parts missing keeps the rest, and one that is no date is l
   expect(birthday({ BirthDay: '12' })).toBeUndefined();
 });
 
+test('a contact that is only a company goes by its name', () => {
+  expect(linesOf({ Company: 'Example Ltd', WorkPhone: '+49 30 1' })).toEqual(['BEGIN:VCARD', 'VERSION:3.0', 'FN:Example Ltd', 'N:;;;;', 'TEL;TYPE=work:+49 30 1', 'ORG:Example Ltd', 'END:VCARD']);
+});
+
 test('an empty field leaves no line behind', () => {
   expect(linesOf({ DisplayName: 'Anna', HomeCity: '', Company: '', Department: '' })).toEqual(['BEGIN:VCARD', 'VERSION:3.0', 'FN:Anna', 'N:;;;;', 'END:VCARD']);
 });

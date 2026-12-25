@@ -70,7 +70,7 @@ export function vCardFromProperties(properties: Map<string, string>): string | n
   if (full && /BEGIN:VCARD/i.test(full)) return full;
   const first = properties.get('FirstName') ?? '';
   const last = properties.get('LastName') ?? '';
-  const display = properties.get('DisplayName') || `${first} ${last}`.trim() || properties.get('PrimaryEmail');
+  const display = properties.get('DisplayName') || `${first} ${last}`.trim() || properties.get('PrimaryEmail') || properties.get('Company');
   if (!display) return null;
   const lines = ['BEGIN:VCARD', 'VERSION:3.0', `FN:${escapeValue(display)}`, `N:${escapeValue(last)};${escapeValue(first)};;;`];
   for (const [field, line] of OLD_FIELDS) {
