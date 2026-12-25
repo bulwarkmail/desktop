@@ -37,12 +37,13 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, mkdirSync, readdirSync, readFileSync, rmSync, watch, type FSWatcher } from 'node:fs';
-import { mkdir, open as openFile, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createReadStream, mkdirSync, readdirSync, rmSync, watch, type FSWatcher } from 'node:fs';
+import { mkdir, open as openFile, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app, shell, type WebContents } from 'electron';
 import { CHANNEL, type EditBeginResult, type EditClearResult, type EditFile, type EditOpenResult, type EditReadResult, type EditSession } from '../../shared/bridge';
 import { allowEditExtensionForTest, EDIT_CHANGED_KEEP_MS, EDIT_CHANGED_MAX_MS, EDIT_LAST_CALL_MS, EDIT_TAIL_BYTES, EDIT_UNCHANGED_KEEP_MS, editFileLooksWhole, editFileName, editNeedsMark, isEditTempName } from '../../shared/edit-rules';
+import { FILE_FOLDER, keptWithoutRecord, PRIMARY_RECORD, readRecords, RECORD_NAME, writeRecord, type SessionRecord } from '../edit-records';
 import { strings } from '../strings';
 import { native } from '../native';
 import { makeFolderPrivate } from '../private-folder';
@@ -73,35 +74,6 @@ const EXPIRY_CHECK_MS = 60 * 60_000;
 const MISSING_LIMIT_MS = 60_000;
 /** A yes to the question before a sign-out covers the deleting that follows it. */
 const CLEAR_ALLOWANCE_MS = 2 * 60_000;
-const FILE_FOLDER = 'f';
-const PRIMARY_RECORD = 'session.json';
-const RECORD_NAME = /^session(-[0-9a-f]+)?\.json$/;
-
-interface SessionRecord {
-  id: string;
-  key: string;
-  name: string;
-  type: string;
-  account: string;
-  source: string;
-  origin: string;
-  createdAt: number;
-  /** Opened, saved or taken. What the age limits count from. */
-  touchedAt: number;
-  /** What the page last took or started from. */
-  baseHash: string;
-  currentHash: string;
-  version: number;
-  /** Set for a file the user saved under a new name. The folder belongs to the session it came from. */
-  folder?: string;
-  /**
-   * Wanted gone, and a program holds it. `release`: a save offers it again. `forced`: a wipe or
-   * the organisation's no, so nothing it writes is offered.
-   */
-  closing?: 'release' | 'forced';
-  /** When the last offer before deleting it was seen. */
-  lastCallAt?: number;
-}
 
 interface LiveSession {
   record: SessionRecord;
@@ -181,32 +153,6 @@ async function markFromInternet(file: string): Promise<boolean> {
   }
 }
 
-function readRecords(folder: string): SessionRecord[] {
-  let names: string[];
-  try {
-    names = readdirSync(folder);
-  } catch {
-    return [];
-  }
-  const records: SessionRecord[] = [];
-  for (const name of names) {
-    if (!RECORD_NAME.test(name)) continue;
-    try {
-      const record = JSON.parse(readFileSync(path.join(folder, name), 'utf8')) as Partial<SessionRecord>;
-      const inFolder = (record.folder ?? record.id) === path.basename(folder);
-      const valid = inFolder
-        && typeof record.id === 'string'
-        && typeof record.name === 'string' && editFileName(record.name) === record.name
-        && typeof record.baseHash === 'string' && typeof record.currentHash === 'string'
-        && typeof record.touchedAt === 'number' && typeof record.account === 'string' && typeof record.origin === 'string';
-      if (valid) records.push({ key: '', type: '', source: '', createdAt: record.touchedAt!, version: 0, ...record } as SessionRecord);
-    } catch {
-      // Not one of ours, or cut off by a crash: as good as no record.
-    }
-  }
-  return records;
-}
-
 /** Deletes a folder, and failing that at least what says what it was. */
 function removeFolderNow(folder: string): boolean {
   try {
@@ -242,8 +188,8 @@ export interface EditHandle {
 
 let running: { wipeEverything: (origin: string | null) => string[] } | null = null;
 
-/** The folders of one origin's copies, from their records, for a wipe before the feature started. */
-function removeFoldersOf(root: string, origin: string): string[] {
+/** The folders of one origin's copies, from their records, for a wipe before the feature started. One whose record is damaged can be anyone's: it goes too. */
+function removeFoldersOf(root: string, origin: string, except: ReadonlySet<string> = new Set()): string[] {
   let names: string[];
   try {
     names = readdirSync(root);
@@ -252,10 +198,15 @@ function removeFoldersOf(root: string, origin: string): string[] {
   }
   const left: string[] = [];
   for (const name of names) {
+    if (except.has(name)) continue;
     const folder = path.join(root, name);
-    const records = readRecords(folder);
-    if (records.length === 0 || !records.every((record) => record.origin === origin)) continue;
-    if (!removeFolderNow(folder)) left.push(name);
+    const { records, unreadable, damaged } = readRecords(folder);
+    if (unreadable) {
+      left.push(name);
+      continue;
+    }
+    const itsOwn = records.length > 0 ? records.every((record) => record.origin === origin) : damaged;
+    if (itsOwn && !removeFolderNow(folder)) left.push(name);
   }
   return left;
 }
@@ -281,6 +232,8 @@ export function setupEdit(hub: OsHub): EditHandle {
   const tickets = new Map<number, { ticket: string; key: string; expires: number }>();
   const claims = new Map<string, Set<number>>();
   const heldFolders = new Set<string>();
+  /** Folders with a record that couldn't be read yet: the poll tries again. */
+  const unread = new Set<string>();
   const watchedForClaims = new WeakSet<WebContents>();
   const candidates = new Map<string, { size: number; mtime: number; at: number }>();
   const scanning = new Set<string>();
@@ -328,13 +281,7 @@ export function setupEdit(hub: OsHub): EditHandle {
     if (!hub.locked) send(list());
   };
 
-  /** Temp and rename: a crash mid-write must not lose what the session is. */
-  const persist = async ({ record }: LiveSession) => {
-    const target = recordFileOf(record);
-    const temp = `${target}.${randomBytes(4).toString('hex')}`;
-    await writeFile(temp, JSON.stringify(record), { mode: 0o600 });
-    await rename(temp, target);
-  };
+  const persist = ({ record }: LiveSession) => writeRecord(recordFileOf(record), record);
 
   const stopWatching = (session: LiveSession) => {
     session.watcher?.close();
@@ -572,7 +519,11 @@ export function setupEdit(hub: OsHub): EditHandle {
       for (const session of sessions.values()) void check(session);
       retryClosing();
       if (Date.now() - lastExpiryCheck > EXPIRY_CHECK_MS) expire();
-      if (sessions.size === 0 && heldFolders.size === 0 && pollTimer) {
+      if (unread.size > 0) {
+        for (const name of [...unread]) loadFolder(name);
+        announce();
+      }
+      if (sessions.size === 0 && heldFolders.size === 0 && unread.size === 0 && pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
       }
@@ -599,22 +550,30 @@ export function setupEdit(hub: OsHub): EditHandle {
     startPoll();
   }
 
+  /** One folder the last run left. Only one that nobody can want goes here. */
+  function loadFolder(name: string): void {
+    const folder = path.join(root, name);
+    const found = readRecords(folder);
+    for (const record of found.records) {
+      // The file may have been taken as a new one while its record couldn't be read.
+      if ([...sessions.values()].some((other) => other.record.id === record.id || (folderIdOf(other.record) === name && other.record.name === record.name))) continue;
+      const session = newLive(record);
+      sessions.set(record.id, session);
+      startWatching(session);
+    }
+    if (found.unreadable) {
+      unread.add(name);
+      return;
+    }
+    unread.delete(name);
+    if (found.records.length > 0 || keptWithoutRecord(folder, found, Date.now())) return;
+    if (!removeFolderNow(folder)) holdFolder(folder);
+  }
+
   /** What the last run left: offered again if changed, gone if nobody can want it. */
   const loadSessions = async () => {
     mkdirSync(root, { recursive: true });
-    for (const name of readdirSync(root)) {
-      const folder = path.join(root, name);
-      const records = readRecords(folder);
-      if (records.length === 0) {
-        if (!removeFolderNow(folder)) holdFolder(folder);
-        continue;
-      }
-      for (const record of records) {
-        const session = newLive(record);
-        sessions.set(record.id, session);
-        startWatching(session);
-      }
-    }
+    for (const name of readdirSync(root)) loadFolder(name);
     startPoll();
     retryClosing();
     await Promise.all([...sessions.values()].map(check));
@@ -890,12 +849,14 @@ export function setupEdit(hub: OsHub): EditHandle {
   /** `owner`: that page's copies only. Null: everyone's, and whatever else is in the folder. */
   const wipeEverything = (owner: string | null): string[] => {
     const left: string[] = [];
+    for (const name of [...unread]) loadFolder(name);
     for (const session of [...sessions.values()]) {
       if (owner !== null && session.record.origin !== owner) continue;
       if (!removeSession(session, 'forced')) left.push(session.record.name);
     }
-    if (owner === null) {
-      const stillThere = new Set([...sessions.values()].map(({ record }) => folderIdOf(record)));
+    const stillThere = new Set([...sessions.values()].map(({ record }) => folderIdOf(record)));
+    if (owner !== null) left.push(...removeFoldersOf(root, owner, stillThere));
+    else {
       for (const folder of removeAllFolders(root, stillThere)) {
         holdFolder(folder);
         left.push(path.basename(folder));
