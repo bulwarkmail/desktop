@@ -119,7 +119,7 @@ export function pinnedPaths(dir: string, info: PlaceholderInfo): string[] {
   return out;
 }
 
-function dateFolder(now: Date): string {
+export function dateFolder(now: Date): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
@@ -177,7 +177,7 @@ export async function rescueUnsynced(dir: string, info: PlaceholderInfo, documen
 const absoluteOf = (dir: string, relative: string): string => path.join(dir, ...relative.split('/'));
 
 /** What tells one save of a file from the next. Null: nothing there, or it can't be looked at. */
-function versionAt(file: string): string | null {
+export function versionAt(file: string): string | null {
   try {
     const facts = lstatSync(file, { bigint: true });
     return `${facts.ino} ${facts.size} ${facts.mtimeNs}`;
@@ -186,8 +186,8 @@ function versionAt(file: string): string | null {
   }
 }
 
-/** One file, whole. `again`: it was saved while it was read. No half copy stays. */
-async function copyOut(source: string, wanted: string): Promise<{ version: string; written: boolean } | 'again' | 'failed'> {
+/** One file, whole, to `target`: `wanted` or a free name like it. `again`: it was saved while it was read. No half copy stays. */
+export async function copyOut(source: string, wanted: string): Promise<{ version: string; written: boolean; target: string } | 'again' | 'failed'> {
   const version = versionAt(source);
   if (version === null) return 'failed';
   const target = freeName(wanted);
@@ -203,7 +203,7 @@ async function copyOut(source: string, wanted: string): Promise<{ version: strin
   };
   try {
     const facts = lstatSync(source);
-    if (!facts.isFile()) return { version, written: false };
+    if (!facts.isFile()) return { version, written: false, target };
     mkdirSync(path.dirname(target), { recursive: true });
     const output = createWriteStream(target, { flags: 'wx' });
     output.once('open', () => (made.target = true));
@@ -219,7 +219,7 @@ async function copyOut(source: string, wanted: string): Promise<{ version: strin
     } catch {
       // The time is a nicety.
     }
-    return { version, written: true };
+    return { version, written: true, target };
   } catch {
     undo();
     return 'failed';

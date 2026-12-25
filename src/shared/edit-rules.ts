@@ -56,19 +56,35 @@ function currentPlatform(): string {
  */
 export function editFileName(name: unknown, platform: string = currentPlatform()): string | null {
   if (typeof name !== 'string') return null;
-  const base = name
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f\u007f​-‏‪-‮⁠-⁩﻿]/g, '')
-    .replace(/[<>:"/\\|?*]+/g, '_')
-    .replace(/^[\s.]+|[\s.]+$/g, '');
+  const base = cleanName(name);
   const dot = base.lastIndexOf('.');
   if (dot <= 0) return null;
   const extension = extensionOf(base);
   if (!ALWAYS.has(extension) && !(ONLY_WITH_MARK.has(extension) && platform === 'win32')) return null;
   const stem = base.slice(0, dot).replace(/[\s.]+$/g, '').slice(0, MAX_NAME_LENGTH - extension.length - 1).replace(/[\s.]+$/g, '');
   if (!stem) return null;
-  const safeStem = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(stem) ? `_${stem}` : stem;
+  const safeStem = DEVICE_NAME.test(stem) ? `_${stem}` : stem;
   return `${safeStem}.${base.slice(dot + 1)}`;
+}
+
+const DEVICE_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+function cleanName(name: string): string {
+  return name
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f​-‏‪-‮⁠-⁩﻿]/g, '')
+    .replace(/[<>:"/\\|?*]+/g, '_')
+    .replace(/^[\s.]+|[\s.]+$/g, '');
+}
+
+/**
+ * Whether a file that's on the disk under this name may be in Edit: one `editFileName` made, or
+ * one the user saved. Of those a long name or a space before the extension is fine.
+ */
+export function isEditSavedName(name: string, platform: string = currentPlatform()): boolean {
+  const made = editFileName(name, platform);
+  if (made === null) return false;
+  return made === name || (cleanName(name) === name && !DEVICE_NAME.test(name.slice(0, name.lastIndexOf('.')).trimEnd()));
 }
 
 /** For the test of the real `shell.openPath`, whose file association can't touch a real type. Test builds only call it. */
@@ -82,11 +98,13 @@ export function editNeedsMark(name: string): boolean {
 }
 
 /**
- * A program's own working file next to the one it edits: Office's `~$` and `~WRL`,
- * LibreOffice's `.~lock` and `lu*.tmp`, an editor's swap files. Never something the user saved.
+ * A program's own working file next to the one it edits: Office's `~$` and `~WRL`, and the eight
+ * hex digits Excel saves under first, LibreOffice's `.~lock` and `lu*.tmp`, AutoCAD's `.dwl`, the
+ * `.sb-` files of macOS, an editor's swap files. Never something the user saved.
  */
 export function isEditTempName(name: string): boolean {
-  return /^[~.#$]/.test(name) || /[~#]$/.test(name) || /\.(tmp|temp|bak|swp|swo|part|crdownload)$/i.test(name);
+  return /^(\.|~\$)/.test(name) || /~$/.test(name) || /^#.*#$/.test(name) || /^(?=.*[A-F])[0-9A-F]{8}$/.test(name)
+    || /\.sb-[0-9a-f]{8}-\w+$/i.test(name) || /\.(tmp|temp|bak|swp|swo|part|crdownload|dwl2?)$/i.test(name);
 }
 
 function bytesEndWith(tail: Uint8Array, wanted: readonly number[], within: number): boolean {
