@@ -251,6 +251,11 @@ if (allowedOrigin && /^https?:$/.test(window.location.protocol) && window.locati
       onCommand: (listener: (id: string) => void) => subscribe(CHANNEL.menuCommand, listener),
       popup: (items: NativeMenuItem[], at: { x: number; y: number }): Promise<string | null> =>
         ipcRenderer.invoke(CHANNEL.menuPopup, items, at),
+      // The View menu's zoom, for Settings: in per cent, the same for every window.
+      zoom: {
+        level: (): Promise<number> => ipcRenderer.invoke(CHANNEL.menuZoomLevel),
+        step: (step: 1 | -1 | 0): Promise<number> => ipcRenderer.invoke(CHANNEL.menuZoomStep, step),
+      },
       bar: {
         entries: (): Promise<MenuBarEntry[]> => ipcRenderer.invoke(CHANNEL.menuBarEntries),
         open: (id: string, at: { x: number; y: number }) => ipcRenderer.send(CHANNEL.menuBarOpen, id, at),

@@ -262,12 +262,12 @@ export class WindowManager extends EventEmitter<{
     return this.options.state.data.overlayByOrigin[this.options.origin] !== false;
   }
 
-  private chromeOptions(colours: ChromeColours): BrowserWindowConstructorOptions {
+  private chromeOptions(colours: ChromeColours, type: WindowType): BrowserWindowConstructorOptions {
     return chromeOptionsFor({
       platform: process.platform,
       wantsOverlay: this.wantsOverlay(),
       menuBarPinned: this.menuBarPinned(),
-      overlayHeight: this.overlayHeight(),
+      overlayHeight: this.overlayHeight(undefined, type),
       symbolColor: colours.symbol,
     });
   }
@@ -287,15 +287,17 @@ export class WindowManager extends EventEmitter<{
 
   /**
    * The row grows with the page's zoom, and the buttons with it. While the page shows
-   * its menu bar, the controls are as tall as that, as in a native window with a menu
-   * bar, and everything else moves down under both. A new window starts the height an
-   * always-shown bar has, so its controls don't jump once it loads.
+   * its menu bar, or has a low row of its own at the top (the tabs), the controls are as
+   * tall as that, as in a native window with a menu bar, and everything else moves down
+   * under both. A new window starts the height an always-shown bar has, else the one the
+   * main window's row had, so its controls don't jump once it loads.
    */
-  private overlayHeight(window?: BrowserWindow): number {
-    const stored = this.options.state.data.menuBarHeight;
-    const pinnedHeight = this.menuBarPinned() && typeof stored === 'number' && stored > 0 && stored <= TITLE_BAR_HEIGHT ? stored : undefined;
-    // Until a page says, what an always-shown bar takes.
-    const bar = window && this.barHeights.has(window) ? this.barHeights.get(window) : pinnedHeight;
+  private overlayHeight(window?: BrowserWindow, type = window && this.windows.get(window.id)?.type): number {
+    const { menuBarHeight, topRowHeight } = this.options.state.data;
+    const usable = (height: unknown) => (typeof height === 'number' && height > 0 && height <= TITLE_BAR_HEIGHT ? height : undefined);
+    const startHeight = (this.menuBarPinned() && usable(menuBarHeight)) || (type === 'main' && usable(topRowHeight)) || undefined;
+    // Until a page says.
+    const bar = window && this.barHeights.has(window) ? this.barHeights.get(window) : startHeight;
     return Math.round((bar || TITLE_BAR_HEIGHT) * 1.2 ** (this.options.state.data.zoomLevel ?? 0));
   }
 
@@ -317,15 +319,21 @@ export class WindowManager extends EventEmitter<{
     }
   }
 
-  /** A page drew its menu bar this tall, or took it away (0). */
-  setMenuBarHeight(window: BrowserWindow, height: number): void {
+  /** A page has its menu bar or its own top row this tall, or neither (0). */
+  setMenuBarHeight(window: BrowserWindow, height: number, barActive = false): void {
     if (process.platform === 'darwin' || !this.wantsOverlay() || window.isDestroyed()) return;
     const next = Number.isFinite(height) && height > 0 ? Math.min(Math.round(height), TITLE_BAR_HEIGHT) : 0;
     if (this.barHeights.get(window) === next) return;
     this.barHeights.set(window, next);
-    if (next && this.menuBarPinned() && this.options.state.data.menuBarHeight !== next) {
-      this.options.state.data.menuBarHeight = next;
-      this.options.state.touch();
+    const { state } = this.options;
+    if (this.menuBarPinned()) {
+      if (next && state.data.menuBarHeight !== next) {
+        state.data.menuBarHeight = next;
+        state.touch();
+      }
+    } else if (!barActive && this.windows.get(window.id)?.type === 'main' && (state.data.topRowHeight ?? 0) !== next) {
+      state.data.topRowHeight = next;
+      state.touch();
     }
     try {
       window.setTitleBarOverlay({ color: OVERLAY_COLOUR, symbolColor: this.options.theme.colours().symbol, height: this.overlayHeight(window) });
@@ -352,7 +360,7 @@ export class WindowManager extends EventEmitter<{
       backgroundColor: colours.background,
       title: 'Bulwark',
       ...MIN_SIZE[type],
-      ...this.chromeOptions(colours),
+      ...this.chromeOptions(colours, type),
       webPreferences: this.webPreferences(),
     };
   }

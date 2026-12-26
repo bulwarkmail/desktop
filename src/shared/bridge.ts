@@ -1019,6 +1019,8 @@ export const CHANNEL = {
   menuBarMenus: 'bulwark:menu.barMenus',
   menuBarRun: 'bulwark:menu.barRun',
   menuBarReport: 'bulwark:menu.barReport',
+  menuZoomLevel: 'bulwark:menu.zoomLevel',
+  menuZoomStep: 'bulwark:menu.zoomStep',
   menuBarSetPinned: 'bulwark:menu.barSetPinned',
   menuChangeConnection: 'bulwark:menu.changeConnection',
   shellOpenExternal: 'bulwark:shell.openExternal',

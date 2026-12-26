@@ -300,6 +300,20 @@ test.describe('windows, signed in', () => {
     await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
   });
 
+  test('the window controls are as low as the row the page has at its top', async () => {
+    test.skip(process.platform !== 'win32', 'macOS places its own buttons');
+    const controlsHeight = () => page.evaluate(() => (navigator as unknown as { windowControlsOverlay: { getTitlebarAreaRect: () => DOMRect } }).windowControlsOverlay.getTitlebarAreaRect().height);
+    const report = (height: number) => page.evaluate((h) => {
+      (window as unknown as { bulwarkDesktop: { menu: { bar: { report: (r: object) => void } } } }).bulwarkDesktop.menu.bar.report({ height: h, active: false });
+    }, height);
+    const tall = await controlsHeight();
+    await report(36);
+    await expect.poll(controlsHeight).toBe(36);
+    // A page without such a row has them back as they were.
+    await report(0);
+    await expect.poll(controlsHeight).toBe(tall);
+  });
+
   test('Alt shows the menu bar as a row that moves the app down, with the window controls in it, and its lines are the app menu\'s', async () => {
     test.skip(process.platform !== 'win32', 'the drawn bar is for Windows and Linux; macOS has its bar');
     const strip = page.locator('[data-window-menu-bar]');
@@ -332,16 +346,17 @@ test.describe('windows, signed in', () => {
 
     // The arrows open a menu drawn from the app menu, with the keys apart from the names.
     await page.keyboard.press('ArrowDown');
-    const file = strip.getByRole('menu', { name: 'File' });
+    // On the page's top layer, not in the row: what the panes lift would cover them.
+    const file = page.getByRole('menu', { name: 'File' });
     await expect(file).toBeVisible();
     await expect(file.locator('[data-menu-label]')).toContainText(['New message', 'New window', 'Print…', 'Settings…', 'Close', 'Exit']);
     await expect(file.getByRole('menuitem', { name: /New message/ }).locator('[data-menu-keys]')).toHaveText('Ctrl+N');
     if (process.env.BULWARK_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.BULWARK_SCREENSHOTS, 'menus-altbar-file.png') });
     // Right goes on to Edit, as in any Windows menu bar.
     await page.keyboard.press('ArrowRight');
-    await expect(strip.getByRole('menu', { name: 'Edit' })).toBeVisible();
+    await expect(page.getByRole('menu', { name: 'Edit' })).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(strip.getByRole('menu')).toHaveCount(0);
+    await expect(page.getByRole('menu')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(strip).toHaveCount(0);
     await expect.poll(rowTop).toBe(0);
@@ -355,7 +370,7 @@ test.describe('windows, signed in', () => {
       contents.sendInputEvent({ type: 'keyUp', keyCode: 'V', modifiers: ['alt'] } as never);
       contents.sendInputEvent({ type: 'keyUp', keyCode: 'Alt' } as never);
     });
-    const view = strip.getByRole('menu', { name: 'View' });
+    const view = page.getByRole('menu', { name: 'View' });
     await expect(view).toBeVisible({ timeout: 5000 });
     await view.getByRole('menuitemcheckbox', { name: /Always show the menu bar/ }).click();
     await expect.poll(async () => (await menuItem(app, 'view.menuBar'))?.checked).toBe(true);

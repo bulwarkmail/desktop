@@ -36,6 +36,11 @@ export class ZoomController {
     return typeof stored === 'number' && Number.isFinite(stored) ? stored : 0;
   }
 
+  /** As the page shows it: Chromium's levels are powers of 1.2. */
+  percent(): number {
+    return Math.round(1.2 ** this.level() * 100);
+  }
+
   step(step: 1 | -1 | 0): void {
     const next = nextZoomLevel(this.level(), step);
     this.state.data.zoomLevel = next;
