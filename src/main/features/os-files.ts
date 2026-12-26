@@ -11,12 +11,11 @@
  * the place to work on. See "OS integration" in the README.
  */
 
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { app, clipboard, nativeImage, type WebContents } from 'electron';
+import { app, nativeImage, type WebContents } from 'electron';
 import { writeFilesToClipboard } from '../file-clipboard';
 import { removeOwn } from '../remove-tree';
 import { safeDragFileName, overBudget } from './os-rules';
@@ -57,24 +56,6 @@ function cleanFiles(raw: unknown): Incoming[] | null {
     files.push({ name, data: input.data });
   }
   return files;
-}
-
-function copyToClipboard(paths: string[]): Promise<boolean> {
-  // A real file list (CF_HDROP), which is what Explorer pastes, through the native helper.
-  if (process.platform === 'win32') return writeFilesToClipboard(paths);
-  return new Promise((resolve) => {
-    if (process.platform === 'darwin') {
-      const script = 'on run argv\nset out to {}\nrepeat with p in argv\nset end of out to (POSIX file (p as text))\nend repeat\nset the clipboard to out\nend run';
-      execFile('/usr/bin/osascript', ['-e', script, ...paths], { timeout: 15_000 }, (error) => resolve(!error));
-    } else {
-      const uris = paths.map((p) => `file://${p.split('/').map(encodeURIComponent).join('/')}`);
-      // Marked experimental, so it isn't in Electron's types.
-      const writer = clipboard as unknown as { writeBuffer?: (format: string, data: Buffer) => void };
-      writer.writeBuffer?.('text/uri-list', Buffer.from(`${uris.join('\r\n')}\r\n`));
-      writer.writeBuffer?.('x-special/gnome-copied-files', Buffer.from(`copy\n${uris.join('\n')}`));
-      resolve(!!writer.writeBuffer);
-    }
-  });
 }
 
 /**
@@ -174,7 +155,7 @@ export function setupFiles(iconPath: string): FilesHandle {
     const prepared = await prepare(raw);
     if (!prepared) return false;
     removeLater(prepared.folder, COPY_FILE_LIFE_MS);
-    return copyToClipboard(prepared.paths);
+    return writeFilesToClipboard(prepared.paths);
   };
 
   const clear = () => sweep(directory);

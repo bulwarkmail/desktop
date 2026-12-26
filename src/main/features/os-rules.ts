@@ -521,6 +521,12 @@ export function overBudget<T extends { bytes: number }>(held: readonly T[], inco
   return gone;
 }
 
+/** What a Linux file manager puts on the clipboard: the list of addresses, and GNOME's with "copy" before it. */
+export function linuxFileFormats(paths: readonly string[]): Record<string, string> {
+  const uris = paths.map((file) => `file://${file.split('/').map(encodeURIComponent).join('/')}`);
+  return { 'text/uri-list': `${uris.join('\r\n')}\r\n`, 'x-special/gnome-copied-files': `copy\n${uris.join('\n')}` };
+}
+
 export function safeDragFileName(name: unknown): string {
   const clean = safeFileName(name);
   return RISKY_EXTENSIONS.has(path.extname(clean).toLowerCase()) ? `${clean}.txt` : clean;
