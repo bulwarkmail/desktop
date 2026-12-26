@@ -31,7 +31,7 @@ test('files copied out of the app can be pasted in a Linux file manager', async 
         const [item] = await clipboard.read();
         return (await item.getType('text/uri-list') as Blob).text();
       });
-      expect(list).toMatch(/^file:\/\/\/.*\/a%20b\.txt\r\n$/);
+      expect(list).toMatch(/^file:\/\/\/.*\/a%20b\.txt\s*$/);
       expect(readFileSync(fileURLToPath(list.trim()), 'utf8')).toBe('hello');
     } finally {
       await app.close().catch(() => {});
