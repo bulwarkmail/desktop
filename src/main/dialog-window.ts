@@ -250,6 +250,11 @@ export class DialogWindows {
     window.on('blur', () => this.outOfView(entry));
     window.on('hide', () => this.outOfView(entry));
     window.on('minimize', () => this.outOfView(entry));
+    // macOS reports a covered window as hidden, and may do so only once it is back in front and
+    // has the focus: the wait starts again with the report that it shows.
+    window.on('show', () => {
+      if (window.isFocused()) this.inView(entry);
+    });
     window.webContents.on('input-event', (_event, raw) => {
       const input = raw as unknown as { type: string; key?: string; isAutoRepeat?: boolean; modifiers?: string[] };
       if (input.type === 'mouseDown' || input.type === 'touchStart' || input.type === 'gestureTapDown') guard.press();
