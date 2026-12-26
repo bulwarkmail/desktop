@@ -99,6 +99,8 @@ export interface ShellState {
   /** "Always show the menu bar" (Windows and Linux), and how tall the pages draw it, in CSS pixels. */
   menuBarPinned?: boolean;
   menuBarHeight?: number;
+  /** The height of the row the main window's page has at its top, in CSS pixels: a tab strip. 0 or none: the usual one. */
+  topRowHeight?: number;
   privacy?: PrivacyChoices;
   /** Developer tools on Ctrl+Shift+I and F12: the user turned them on (features/dev-tools.ts). */
   devTools?: boolean;

@@ -930,7 +930,7 @@ export class MenuController {
     return null;
   }
 
-  /** The page's bar took this much room, or none, and has the keys or not. */
+  /** The page's bar, or without it the page's own top row, takes this much room, or none, and the bar has the keys or not. */
   barReport(window: BrowserWindow, report: unknown): void {
     const { height, active } = (report ?? {}) as Partial<MenuBarReport>;
     if (typeof height !== 'number' || typeof active !== 'boolean') return;
@@ -940,6 +940,6 @@ export class MenuController {
     if (first && this.barPinned()) window.webContents.send(CHANNEL.menuBarEvent, { visible: active, pinned: true } satisfies MenuBarEvent);
     if (active) this.barShown.add(window);
     else this.barShown.delete(window);
-    this.windows?.setMenuBarHeight(window, height);
+    this.windows?.setMenuBarHeight(window, height, active);
   }
 }

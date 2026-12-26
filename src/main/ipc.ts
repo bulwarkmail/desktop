@@ -151,6 +151,12 @@ export function registerBridge(ctx: FeatureContext, options: IpcOptions): void {
   // Older pages send nothing, and anything else counts as nothing.
   ctx.handle(CHANNEL.menuChangeConnection, (_event, _window, page) => ctx.menu.changeConnection(page === 'org' ? 'org' : undefined));
 
+  ctx.handle(CHANNEL.menuZoomLevel, () => ctx.zoom.percent());
+  ctx.handle(CHANNEL.menuZoomStep, (_event, _window, step) => {
+    if (step === 1 || step === -1 || step === 0) ctx.zoom.step(step);
+    return ctx.zoom.percent();
+  });
+
   // Its window's click decides, as for a link: main takes the gesture (openExternally). The limit
   // without a click is the app's, shared by every window of this origin.
   ctx.on(CHANNEL.shellOpenExternal, (event, _window, url) => {

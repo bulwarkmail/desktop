@@ -8,7 +8,7 @@ import { assignMnemonics, barItemsOf, escapeMenuLabel, findBarItem, holdsOsMenuL
 import { LABEL_KEY } from '../src/main/label-keys';
 import { accentHex, highContrastColours } from '../src/main/chrome-colours';
 import { nextInCycle, sumAnswers } from '../src/main/window-logic';
-import { nextZoomLevel } from '../src/main/zoom';
+import { nextZoomLevel, ZoomController } from '../src/main/zoom';
 import { closeDictionaryDownloads, DEAD_DICTIONARY_URL } from '../src/main/spellcheck';
 import { APP_ORIGIN, fakeOsIntegration, launch, opened, shownPage, launchStandalone, prompts, removeProfile, tempProfile, waitForLogin } from './helpers';
 import { clickMenuItem, lastMenu, menuCount, menuItem, pageWith, pickNext, recordMenus, type SeenItem } from './native-helpers';
@@ -381,6 +381,11 @@ test.describe('the pure parts', () => {
     expect(nextZoomLevel(5, 1)).toBe(5);
     expect(nextZoomLevel(-3, -1)).toBe(-3);
     expect(nextZoomLevel(2, 0)).toBe(0);
+  });
+
+  test('the page reads the zoom in per cent', () => {
+    const at = (zoomLevel: number) => new ZoomController({ data: { zoomLevel } } as never).percent();
+    expect([0, 0.5, 1, -1].map(at)).toEqual([100, 110, 120, 83]);
   });
 
   test('names are safe for a menu and a file', () => {
