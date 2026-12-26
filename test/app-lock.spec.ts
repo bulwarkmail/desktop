@@ -159,7 +159,9 @@ type LockBridge = {
   osUnlock(): Promise<{ ok: boolean; reason?: string; key?: number[] }>;
 };
 
-function call<T>(page: Page, method: keyof LockBridge, ...seeds: number[]): Promise<T> {
+async function call<T>(page: Page, method: keyof LockBridge, ...seeds: number[]): Promise<T> {
+  // Setting a lock up takes a real click.
+  if (method === 'enroll') await page.mouse.click(1, 1);
   return page.evaluate(async ({ method: name, seeds: list }) => {
     type Member = Record<string, (...args: unknown[]) => Promise<unknown>>;
     const bridge = (window as unknown as { bulwarkDesktop: { appLock: Member } }).bulwarkDesktop.appLock;

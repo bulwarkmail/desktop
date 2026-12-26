@@ -10,6 +10,9 @@
  * in the page, so a dialog looks the same in its window as it did over the page. A window
  * the size of the card would have given dialogs their phone layouts.
  *
+ * It shows only when the page asks the shell to (showDialogSurface), never by the page's
+ * own focus().
+ *
  * The window is a bare one: no preload, no bridge, sandboxed and isolated, about:blank
  * only. It can't navigate. Only the page that owns it may size it: the window that
  * opened it, or for a dialog opened from a dialog, the page that opened the first one.
@@ -17,8 +20,9 @@
  * macOS: `modal` would make a sheet, so there the parent is held by hand (parent-hold.ts).
  */
 
-import { BrowserWindow, type BrowserWindowConstructorOptions, type WebContents, type WebPreferences } from 'electron';
+import { BrowserWindow, webContents, type BrowserWindowConstructorOptions, type WebContents, type WebPreferences } from 'electron';
 import { holdParent, parentHeldByHand } from './parent-hold';
+import { forwardUserGestures } from './user-gesture';
 
 export const DIALOG_FRAME_NAME = /^bulwark-dialog-[a-z0-9-]{1,60}$/;
 
@@ -28,6 +32,8 @@ interface Surface {
   /** The app page whose script draws it. */
   owner: number;
   name: string;
+  /** showDialogSurface has been asked for it: only then may it be on screen. */
+  drawn: boolean;
 }
 
 /** By the dialog window's webContents id. */
@@ -92,7 +98,13 @@ export function adoptDialogSurface(child: BrowserWindow, opener: WebContents, na
     return;
   }
   const id = child.webContents.id;
-  surfaces.set(id, { window: child, parent, owner: ownerOf(opener), name });
+  const surface: Surface = { window: child, parent, owner: ownerOf(opener), name, drawn: false };
+  surfaces.set(id, surface);
+  const page = webContents.fromId(surface.owner);
+  if (page) forwardUserGestures(child.webContents, page);
+  child.on('show', () => {
+    if (!surface.drawn) child.hide();
+  });
   child.setMenu(null);
   // Exactly over the page behind: the size given at creation is rounded on the way in.
   child.setBounds(parent.getContentBounds());
@@ -117,6 +129,7 @@ export function showDialogSurface(sender: WebContents, name: unknown): boolean {
   if (typeof name !== 'string' || !DIALOG_FRAME_NAME.test(name)) return false;
   const surface = [...surfaces.values()].find((s) => s.name === name && s.owner === sender.id);
   if (!surface || surface.window.isDestroyed() || surface.parent.isDestroyed()) return false;
+  surface.drawn = true;
   if (!surface.window.isVisible()) {
     surface.window.show();
     surface.window.focus();

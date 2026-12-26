@@ -12,6 +12,7 @@ import type { OsSummary } from '../../shared/bridge';
 import { driveHooks, onDriveSummary } from '../files/drive-hooks';
 import { appLockGate } from '../app-lock-gate';
 import { onUiLanguage, strings, uiLanguageNow } from '../strings';
+import { addMenuCloser, menuClosed } from '../native-popups';
 import { PAUSE_UNTIL_TURNED_ON, pausedText } from './os-rules';
 import { menuIcon as menuImage } from './menu-icons';
 import { withUnreadDot } from './os-icons';
@@ -174,10 +175,18 @@ export function setupTray(hub: OsHub, iconsDir: string, taskIconsDir: string): T
     ];
   };
 
+  // The tray's menu closes when a question of the shell's comes (not on Linux, where the
+  // indicator draws it and nothing closes it).
+  addMenuCloser(() => {
+    if (!tray.isDestroyed()) tray.closeContextMenu?.();
+  });
+
   const refreshMenu = () => {
     current = build(hub.summary);
     // On Linux the indicator only picks up a menu set anew.
-    tray.setContextMenu(Menu.buildFromTemplate(current));
+    const menu = Menu.buildFromTemplate(current);
+    menu.on('menu-will-close', menuClosed);
+    tray.setContextMenu(menu);
   };
 
   const refreshIcon = () => {

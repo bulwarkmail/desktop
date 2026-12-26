@@ -30,6 +30,7 @@ import {
   LOGIN_FLAG,
   linuxAutostartEntry,
   linuxAutostartExec,
+  linuxFileFormats,
   parseArgv,
   relaunchArgs,
   focusAssistCheck,
@@ -40,8 +41,7 @@ import {
   toastArguments,
   toastUrl,
   windowsRegistration,
-  windowsRegistrationKeys,
-} from '../src/main/features/os-rules';
+  windowsRegistrationKeys, overBudget } from '../src/main/features/os-rules';
 
 function decodePng(png: Buffer): { width: number; height: number; rgba: Buffer } {
   expect(png.subarray(1, 4).toString()).toBe('PNG');
@@ -932,5 +932,23 @@ test.describe('start at login on Linux', () => {
 
   test('the entry starts it marked as a start at login', () => {
     expect(linuxAutostartEntry('bulwark')).toContain(`\nExec=bulwark ${LOGIN_FLAG}\n`);
+  });
+});
+
+test('macOS and Windows shortcuts that run by being opened are written as text', () => {
+  for (const name of ['a.settingcontent-ms', 'run.command', 'a.terminal', 'a.workflow', 'a.action']) expect(safeDragFileName(name)).toBe(`${name}.txt`);
+});
+
+test('the files kept for drags and copies stay within their limit by dropping the oldest', () => {
+  const held = [{ bytes: 4 }, { bytes: 4 }];
+  expect(overBudget(held, 2, 10)).toEqual([]);
+  expect(overBudget(held, 6, 10)).toEqual([held[0]]);
+  expect(overBudget(held, 20, 10)).toEqual(held);
+});
+
+test('files copied on Linux are the lists its file managers paste', () => {
+  expect(linuxFileFormats(['/tmp/a b/Größe #1.pdf', '/tmp/c.txt'])).toEqual({
+    'text/uri-list': 'file:///tmp/a%20b/Gr%C3%B6%C3%9Fe%20%231.pdf\r\nfile:///tmp/c.txt\r\n',
+    'x-special/gnome-copied-files': 'copy\nfile:///tmp/a%20b/Gr%C3%B6%C3%9Fe%20%231.pdf\nfile:///tmp/c.txt',
   });
 });

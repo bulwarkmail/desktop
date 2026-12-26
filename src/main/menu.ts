@@ -27,6 +27,7 @@ import { assignMnemonics, barItemsOf, closeIsForPage, enabledWhileLocked, findBa
 import { keySetOf, menuKeys, type KeySet } from './menu-keys';
 import { strings } from './strings';
 import { noteUserGesture, takePick } from './user-gesture';
+import { popupMenu } from './native-popups';
 import type { WelcomePage } from './policy-start';
 import type { WindowManager } from './windows';
 
@@ -794,7 +795,7 @@ export class MenuController {
   }
 
   private popupOsMenu(window: BrowserWindow, menu: Menu, place: { x: number; y: number }): void {
-    menu.popup({
+    popupMenu(menu, {
       window,
       ...place,
       // A bar that hides behind Alt goes when its menu does.

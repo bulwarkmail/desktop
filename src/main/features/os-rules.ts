@@ -168,15 +168,17 @@ export function cleanSettingsPatch(patch: unknown): Partial<OsSettings> {
 const STARTS_WITH_OS = ['startAtLogin', 'reopenAfterRestart'] as const;
 
 /**
- * Starting with the OS is persistence: it outlasts this run and the page that asked. A same-origin
- * plugin frame can make this call, so turning it on takes a real click. Turning it off doesn't.
+ * Starting with the OS is persistence: it outlasts this run and the page that asked, and a shortcut
+ * takes keys from every other program. A same-origin plugin frame can make this call, so turning
+ * either on takes a real click. Turning it off doesn't.
  */
 export function settingsAllowedWithoutClick(patch: unknown, clicked: boolean): unknown {
   if (clicked || !patch || typeof patch !== 'object') return patch;
   const input = patch as Record<string, unknown>;
-  if (!STARTS_WITH_OS.some((key) => input[key] === true)) return patch;
+  const on = [...STARTS_WITH_OS.filter((key) => input[key] === true), ...(typeof input.showShortcut === 'string' ? ['showShortcut'] : [])];
+  if (on.length === 0) return patch;
   const rest = { ...input };
-  for (const key of STARTS_WITH_OS) if (rest[key] === true) delete rest[key];
+  for (const key of on) delete rest[key];
   return rest;
 }
 
@@ -501,7 +503,29 @@ export function safeFileName(name: unknown, fallback = 'file'): string {
  * A file that runs something by being opened, and that Windows doesn't warn about the way it
  * does for an executable from the internet. Kept readable, not active.
  */
-const RISKY_EXTENSIONS = new Set(['.lnk', '.url', '.scf', '.library-ms', '.search-ms', '.searchconnector-ms', '.appref-ms', '.website', '.desktop']);
+const RISKY_EXTENSIONS = new Set([
+  '.lnk', '.url', '.scf', '.library-ms', '.search-ms', '.searchconnector-ms', '.settingcontent-ms', '.appref-ms', '.website', '.desktop',
+  // macOS runs these in Terminal or Automator.
+  '.command', '.terminal', '.action', '.workflow',
+]);
+
+/** Which of the folders, oldest first, go so that `incoming` bytes more stay within `limit`. */
+export function overBudget<T extends { bytes: number }>(held: readonly T[], incoming: number, limit: number): T[] {
+  let total = held.reduce((sum, entry) => sum + entry.bytes, incoming);
+  const gone: T[] = [];
+  for (const entry of held) {
+    if (total <= limit) break;
+    gone.push(entry);
+    total -= entry.bytes;
+  }
+  return gone;
+}
+
+/** What a Linux file manager puts on the clipboard: the list of addresses, and GNOME's with "copy" before it. */
+export function linuxFileFormats(paths: readonly string[]): Record<string, string> {
+  const uris = paths.map((file) => `file://${file.split('/').map(encodeURIComponent).join('/')}`);
+  return { 'text/uri-list': `${uris.join('\r\n')}\r\n`, 'x-special/gnome-copied-files': `copy\n${uris.join('\n')}` };
+}
 
 export function safeDragFileName(name: unknown): string {
   const clean = safeFileName(name);

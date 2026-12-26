@@ -12,9 +12,9 @@
  * as an inline sidebar app (isFramedAppSignIn): its cookie has to land where the frame reads it.
  */
 
-import { BrowserWindow, screen, shell, type BrowserWindowConstructorOptions, type WebContents, type WebPreferences } from 'electron';
+import { BrowserWindow, screen, shell, type BrowserWindowConstructorOptions, type WebContents, type WebPreferences, type WebFrameMain } from 'electron';
 import type { Mode } from '../shared/bridge';
-import { FORCED_SSO_LIMIT_MS, SsoChain, UNCLICKED_OPEN_MS, externalOpenAllowed, isFramedAppSignIn, isJmapProxyPath, isSsoStart, looksLikeProviderLogout, opensWithoutOpener, parse, sameOrigin } from './navigation-rules';
+import { FORCED_SSO_LIMIT_MS, SsoChain, UNCLICKED_OPEN_MS, externalOpenAllowed, isFramedAppSignIn, isJmapProxyPath, isSsoStart, looksLikeProviderLogout, opensWithoutOpener, parse, sameOrigin, shownHost } from './navigation-rules';
 import { adoptDialogSurface, dialogSurfaceOptions, isDialogFrameName } from './dialog-surfaces';
 import { printPreviews } from './features/print';
 import { isPrintFrameName } from './print-rules';
@@ -161,6 +161,15 @@ function handleWindowOpen(contents: WebContents, options: GuardOptions) {
   });
 
   contents.on('did-create-window', (child, details) => {
+    // The handler above isn't told which frame asked; the window knows. The app's own window
+    // names are for its own documents, not for a page it frames.
+    const opener = child.webContents.opener;
+    const own = Boolean(opener && !opener.parent && opener.origin === options.origin);
+    const blank = details.url === 'about:blank' || details.url === '';
+    if (!own && blank && (isDialogFrameName(details.frameName, details.url) || isPrintFrameName(details.frameName))) {
+      child.destroy();
+      return;
+    }
     if (isDialogFrameName(details.frameName, details.url)) {
       adoptDialogSurface(child, contents, details.frameName);
       // A dialog may open one of its own, which hangs on it.
@@ -177,7 +186,7 @@ function handleWindowOpen(contents: WebContents, options: GuardOptions) {
       return;
     }
     const previews = printPreviews();
-    if (previews && isPrintFrameName(details.frameName) && (details.url === 'about:blank' || details.url === '')) {
+    if (previews && isPrintFrameName(details.frameName) && blank) {
       previews.adoptPopup(child, contents, details.frameName);
       guardContents(child.webContents, options);
       return;
@@ -185,7 +194,6 @@ function handleWindowOpen(contents: WebContents, options: GuardOptions) {
     if (parsed?.protocol === 'https:') {
       // Only a framed app's sign-in comes this far. A pop-up of the page itself, or of another
       // frame, goes to the browser after all.
-      const opener = child.webContents.opener;
       if (options.mode !== 'instance' || !opener?.parent || !isFramedAppSignIn(parsed, opener.origin, options.origin)) {
         child.destroy();
         openExternally(details.url, contents, options.origin);
@@ -199,6 +207,26 @@ function handleWindowOpen(contents: WebContents, options: GuardOptions) {
     // about:blank and blob: stay outside the manager, under the same guards, and on a screen.
     child.setBounds(fitInto(child.getBounds(), screen.getDisplayMatching(child.getBounds()).workArea));
     guardContents(child.webContents, options);
+    if (blank && !own) nameAfterFrame(child, opener, options.origin);
+  });
+}
+
+/**
+ * A framed page's empty window says whose it is while that page writes it, not "Bulwark". A
+ * frame with no host of its own (srcdoc, sandboxed, data:) goes by the page it sits in.
+ */
+function nameAfterFrame(child: BrowserWindow, opener: WebFrameMain | null | undefined, origin: string): void {
+  let frame = opener;
+  while (frame && !parse(frame.origin)?.host) frame = frame.parent;
+  const host = parse(frame?.origin ?? origin)?.host;
+  if (!host) return;
+  const title = shownHost(host);
+  child.setTitle(title);
+  child.on('page-title-updated', (event) => {
+    const url = child.webContents.getURL();
+    if (url !== '' && url !== 'about:blank') return;
+    event.preventDefault();
+    child.setTitle(title);
   });
 }
 

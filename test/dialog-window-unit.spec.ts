@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { DIALOG_LIMITS, dialogBounds, dialogZoom, readDialogAnswer, readDialogRequest, readLook } from '../src/main/dialog-window-rules';
+import { AnswerGuard, DIALOG_LIMITS, dialogBounds, dialogZoom, readDialogAnswer, readDialogRequest, readLook, SHELL_QUIET_MS } from '../src/main/dialog-window-rules';
 
 const base = { id: 'q1', title: 'Empty trash?', buttons: [{ label: 'Cancel', variant: 'secondary' }, { label: 'Empty trash', variant: 'destructive' }] };
 
@@ -168,4 +168,28 @@ test('a page\'s question takes its buttons at once', async ({ page }) => {
   await openDialogPage(page, spec);
   await page.keyboard.press('Enter');
   expect(await answersOf(page)).toEqual([{ button: 1 }]);
+});
+
+test('an answer counts once the question has been in view, for a press that began after that', () => {
+  let now = 1000;
+  const guard = new AnswerGuard(() => now);
+  guard.inView();
+  now += SHELL_QUIET_MS - 1;
+  expect(guard.counts()).toBe(false);
+  // Down before the wait was over, let go after it.
+  guard.press();
+  now += 200;
+  expect(guard.waited()).toBe(true);
+  expect(guard.counts()).toBe(false);
+  // A held key repeats: no new press.
+  guard.press(true);
+  expect(guard.counts()).toBe(false);
+  guard.press();
+  expect(guard.counts()).toBe(true);
+  guard.outOfView();
+  expect(guard.counts()).toBe(false);
+  guard.inView();
+  now += SHELL_QUIET_MS;
+  guard.press();
+  expect(guard.counts()).toBe(true);
 });

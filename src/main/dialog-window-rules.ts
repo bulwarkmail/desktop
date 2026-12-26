@@ -232,14 +232,51 @@ export function readDialogRequest(value: unknown, { shell = false }: { shell?: b
 }
 
 /**
- * How long one of the shell's own questions shows before its buttons work. It can come up at
- * any moment, under a click or a key meant for what was there before it.
+ * How long one of the shell's own questions has to be in view before its buttons work. It can
+ * come up, or come back into view, under a click or a key meant for what was there before.
  */
 export const SHELL_QUIET_MS = 500;
 
 /**
+ * Whether an answer to one of the shell's questions counts: the question has been in view
+ * (its window shown and in use, nothing of the app over it) for SHELL_QUIET_MS, and the click
+ * or key that answers began after that.
+ */
+export class AnswerGuard {
+  private since: number | null = null;
+  private pressed: number | null = null;
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  inView(): void {
+    this.since ??= this.now();
+  }
+
+  /** Covered, hidden, or the focus went elsewhere: the wait starts over. */
+  outOfView(): void {
+    this.since = null;
+  }
+
+  /** A button or a key went down on the question. A repeat of a held key is no new one. */
+  press(repeat = false): void {
+    if (repeat) this.pressed ??= 0;
+    else this.pressed = this.now();
+  }
+
+  /** The wait is over: the buttons show as ready. */
+  waited(): boolean {
+    return this.since !== null && this.now() >= this.since + SHELL_QUIET_MS;
+  }
+
+  /** No press seen is how assistive technology presses a button: the wait alone decides. */
+  counts(): boolean {
+    return this.waited() && (this.pressed === null || this.pressed >= this.since! + SHELL_QUIET_MS);
+  }
+}
+
+/**
  * What the dialog page answered, if it is one of the answers this dialog has. `quiet`: the
- * question has only just come up, and takes nothing but Escape or its window closing.
+ * answer doesn't count yet (AnswerGuard), and only Escape or the window closing gets through.
  */
 export function readDialogAnswer(value: unknown, spec: DialogSpec, { quiet = false }: { quiet?: boolean } = {}): DialogWindowAnswer | undefined {
   if (value === null) return null;

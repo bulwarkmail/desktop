@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type IncomingMessage, type Server } from 'node:http';
 import { createServer as createHttpsServer, request } from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -18,6 +18,7 @@ import { serverEnv, profilePaths } from '../src/main/profile';
 import { findHomePaths, findProblems, guardPackage, scrubPaths } from '../scripts/package-guard.mjs';
 import { cascadeFrom, centreIn, CASCADE_PX, isOnSomeDisplay, placeWindow } from '../src/main/window-placement';
 import { deniedSwitches, withoutDeniedSwitches } from '../src/main/switch-guard';
+import { leaveLaunchFolder } from '../src/main/launch-folder';
 import { forwardJmap, isJmapRoute, parseJmapRoute, safeContentType } from '../src/server/jmap-proxy';
 import { isAdminLogin, isImageOptimizer, sanitizeRequest } from '../src/server/sanitize';
 
@@ -1040,5 +1041,19 @@ test.describe('the switches a production build starts without', () => {
     for (const arg of ['--password-store=basic', '--password-store', '--password-store=']) expect(deniedSwitches([EXE, arg], 'linux'), arg).toEqual(['password-store']);
     const keyrings = [EXE, '--password-store=gnome-libsecret', '--password-store=kwallet6'];
     expect(withoutDeniedSwitches(keyrings, 'linux')).toEqual(keyrings);
+    expect(deniedSwitches([EXE, '--use-mock-keychain'], 'darwin')).toEqual(['use-mock-keychain']);
   });
+});
+
+test('the profile folder is its user\'s alone, also one made open by an earlier version', () => {
+  test.skip(process.platform === 'win32');
+  const profile = mkdtempSync(path.join(tmpdir(), 'bw-mode-'));
+  chmodSync(profile, 0o755);
+  const from = process.cwd();
+  try {
+    leaveLaunchFolder(profile);
+    expect(statSync(profile).mode & 0o777).toBe(0o700);
+  } finally {
+    process.chdir(from);
+  }
 });

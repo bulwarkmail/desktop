@@ -195,6 +195,8 @@ test.describe('the shortcut', () => {
   test('another feature using the same keys is said the same way', async () => {
     running = await launchStandalone(profile);
     const { page } = running;
+    // Turning the show shortcut on takes a real click.
+    await page.mouse.click(1, 1);
     await os(page, `setSettings({ showShortcut: '${KEY}' })`);
     await os(page, `setSettings({ quickComposeShortcut: '${KEY}' })`);
     expect(await quickStatus(page)).toMatchObject({ shortcut: KEY, active: false, locked: false });

@@ -1033,6 +1033,7 @@ export const CHANNEL = {
   dialogWindowSpec: 'bulwark:dialog-window.spec',
   dialogWindowReady: 'bulwark:dialog-window.ready',
   dialogWindowAnswer: 'bulwark:dialog-window.answer',
+  dialogWindowCounts: 'bulwark:dialog-window.counts',
   printPreview: 'bulwark:print.preview',
   printListen: 'bulwark:print.listen',
   printRequested: 'bulwark:print.requested',

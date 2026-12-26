@@ -12,8 +12,12 @@
  * isolated and sandboxed, on a session of its own. It works without the webmail's server.
  * It gets its text through src/preload/dialog.ts and draws it with textContent. Its answer
  * goes to the call that asked and nowhere else. One dialog per asker at a time; the next
- * waits. A page that navigates away, or a window that closes, cancels its dialogs. The
- * shell's own questions take no button for their first half second on screen.
+ * waits. A page that navigates away, or a window that closes, cancels its dialogs.
+ *
+ * The shell's own questions stay on top: while one is up no dialog of a page is shown, and a
+ * window that shows or takes the focus goes under it. No menu or picker opens over one
+ * (native-popups.ts, `clicksUsedUp`). A button counts only once the question has been in
+ * view for half a second (AnswerGuard).
  *
  * macOS: `modal` would make it a sheet sliding out of the title bar, so there the parent
  * is held by hand instead (parent-hold.ts).
@@ -22,9 +26,10 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BrowserWindow, ipcMain, screen, session as electronSession, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { app, BrowserWindow, ipcMain, screen, session as electronSession, webContents, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { CHANNEL, type DialogWindowAnswer } from '../shared/bridge';
-import { DIALOG_CARD_WIDTH, DIALOG_SHADOW_MARGIN, dialogBounds, dialogZoom, readDialogAnswer, readDialogRequest, SHELL_QUIET_MS, type DialogSpec } from './dialog-window-rules';
+import { AnswerGuard, DIALOG_CARD_WIDTH, DIALOG_SHADOW_MARGIN, dialogBounds, dialogZoom, readDialogAnswer, readDialogRequest, SHELL_QUIET_MS, type DialogSpec } from './dialog-window-rules';
+import { closeMenus, useQuestions } from './native-popups';
 import { holdParent, parentHeldByHand } from './parent-hold';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -33,6 +38,27 @@ const DIALOG_PAGE = path.join(HERE, 'pages', 'dialog.html');
 const PARTITION = 'bulwark-dialog';
 /** Waiting and showing, per page. Past this a loop of questions gets "closed" and no window. */
 export const MAX_DIALOGS_PER_PAGE = 3;
+/** How long one try at using up the pages' clicks may take, and the pause before the next. */
+const SPEND_WAIT_MS = 500;
+const SPEND_AGAIN_MS = 100;
+/** Past this after the last input to a page, no click is left in any of them to open a picker with. */
+const ACTIVATION_LIFE_MS = 5_500;
+/**
+ * Chromium opens a date, colour or file picker only on a click that is a few seconds old at
+ * most, and one call uses that click up. An empty list off the screen shows nothing. The
+ * document is the page's and may be in any state, so the answer is whether the click is gone.
+ */
+const SPEND_ACTIVATION = `(() => {
+  try {
+    const list = document.createElementNS('http://www.w3.org/1999/xhtml', 'select');
+    list.style.cssText = 'display:inline-block!important;visibility:visible!important;position:fixed!important;left:-9999px!important;opacity:0!important';
+    (document.documentElement ?? document).append(list);
+    try { list.showPicker(); } catch {}
+    list.remove();
+  } catch {}
+  return !navigator.userActivation.isActive;
+})()`;
+const PRESSES = new Set(['mouseDown', 'rawKeyDown', 'keyDown', 'touchStart', 'gestureTapDown']);
 
 interface Entry {
   id: string;
@@ -46,8 +72,13 @@ interface Entry {
   window?: BrowserWindow;
   /** Lets go of the parent holdParent kept behind the question. */
   release?: () => void;
-  /** Its buttons don't count yet: a question with `spec.quiet` until it has been on screen for a moment. */
-  quiet: boolean;
+  /** For a question with `spec.quiet`: whether a button counts now. */
+  guard?: AnswerGuard;
+  /** Ends the wait in `ready`, once the buttons count for the first time. */
+  counting?: () => void;
+  timer?: ReturnType<typeof setTimeout>;
+  /** The try at arming that is under way: a new object for each, none while out of view. */
+  arming?: object;
   settled: boolean;
 }
 
@@ -82,6 +113,10 @@ export class DialogWindows {
   private watched = new WeakSet<WebContents>();
   private watchedParents = new WeakSet<BrowserWindow>();
   private session: Electron.Session | null = null;
+  /** Waiting until no shell question is up. */
+  private waiting: (() => void)[] = [];
+  /** When a button or key last went down in a page. */
+  private lastPress = Date.now();
 
   constructor() {
     ipcMain.handle(CHANNEL.dialogWindowSpec, (event) => this.fromDialog(event)?.spec ?? null);
@@ -89,8 +124,143 @@ export class DialogWindows {
     ipcMain.on(CHANNEL.dialogWindowAnswer, (event, answer) => {
       const entry = this.fromDialog(event);
       if (!entry) return;
-      const checked = readDialogAnswer(answer, entry.spec, { quiet: entry.quiet });
+      const checked = readDialogAnswer(answer, entry.spec, { quiet: entry.guard ? !entry.guard.counts() : false });
       if (checked !== undefined) this.settle(entry, checked);
+    });
+    useQuestions({ up: () => this.shellUp(), menuClosed: () => this.restartWait() });
+    for (const contents of webContents.getAllWebContents()) this.notePresses(contents);
+    app.on('web-contents-created', (_event, contents) => this.notePresses(contents));
+    app.on('browser-window-focus', (_event, window) => this.otherWindow(window));
+    app.on('browser-window-created', (_event, window) => {
+      window.on('show', () => this.otherWindow(window));
+      window.on('closed', () => this.otherWindow(window, true));
+    });
+  }
+
+  /** The shell's questions that have a window, the newest last. */
+  private shellShown(): Entry[] {
+    return [...this.shown.values()].filter((entry) => !entry.sender && entry.window && !entry.window.isDestroyed());
+  }
+
+  /** The wait of every question starts over: something of the app's was over it. */
+  private restartWait(): void {
+    for (const entry of this.shellShown()) {
+      this.outOfView(entry);
+      if (entry.window!.isFocused()) this.inView(entry);
+    }
+  }
+
+  private notePresses(contents: WebContents): void {
+    contents.on('input-event', (_event, input) => {
+      // The questions' own windows are on data: pages.
+      if (PRESSES.has(input.type) && !contents.getURL().startsWith('data:')) this.lastPress = Date.now();
+    });
+  }
+
+  /** One try: true when no page has a click left, false when one still has, null when one didn't answer. */
+  private async spendActivation(): Promise<boolean | null> {
+    const pages = webContents.getAllWebContents().filter((page) => !page.isDestroyed() && !page.getURL().startsWith('data:'));
+    const answers = Promise.all(pages.map((page) =>
+      page.executeJavaScriptInIsolatedWorld(987, [{ code: SPEND_ACTIVATION }]).then((gone: unknown) => gone === true, () => page.isDestroyed() || page.isCrashed()),
+    )).then((gone) => gone.every(Boolean));
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const answer = await Promise.race([answers, new Promise<null>((resolve) => (late = setTimeout(() => resolve(null), SPEND_WAIT_MS)))]);
+    clearTimeout(late);
+    return answer;
+  }
+
+  /**
+   * Resolves once no page can open a picker: each said its click is gone, or, with a page too
+   * busy to say, the last press is too old to count. Gives up when `wanted` turns false.
+   */
+  private async clicksUsedUp(wanted: () => boolean): Promise<boolean> {
+    while (wanted()) {
+      const gone = await this.spendActivation();
+      if (gone === true || (gone === null && Date.now() - this.lastPress > ACTIVATION_LIFE_MS)) return wanted();
+      await new Promise((resolve) => setTimeout(resolve, SPEND_AGAIN_MS));
+    }
+    return false;
+  }
+
+  private shellUp(): boolean {
+    return [...this.queues.keys()].some((owner) => owner.startsWith('shell'));
+  }
+
+  /** Resolves when none of the shell's questions is up: a page's dialog may show then. */
+  whenNoShellQuestion(): Promise<void> {
+    if (!this.shellUp()) return Promise.resolve();
+    return new Promise((resolve) => this.waiting.push(resolve));
+  }
+
+  /** Another window showed, took the focus or closed: the questions go back on top and wait again. */
+  private otherWindow(window: BrowserWindow, closed = false): void {
+    const questions = this.shellShown();
+    if (questions.some((entry) => entry.window === window)) return;
+    for (const entry of questions) if (entry.window!.isVisible()) entry.window!.moveTop();
+    this.restartWait();
+    // What closed hands the focus to the window behind: on to the question, while the app has it.
+    const top = questions.at(-1)?.window;
+    if (closed && top) {
+      setImmediate(() => {
+        if (!top.isDestroyed() && top.isVisible() && BrowserWindow.getFocusedWindow()) top.focus();
+      });
+    }
+  }
+
+  /** The wait starts once no page can open a picker over the question. */
+  private inView(entry: Entry): void {
+    if (!entry.guard || entry.timer || entry.arming) return;
+    const turn = {};
+    entry.arming = turn;
+    void this.clicksUsedUp(() => entry.arming === turn && !entry.settled && !!entry.window && !entry.window.isDestroyed()).then((used) => {
+      if (used) this.startWait(entry);
+    });
+  }
+
+  private startWait(entry: Entry): void {
+    entry.guard!.inView();
+    const check = () => {
+      entry.timer = undefined;
+      if (entry.settled || !entry.window || entry.window.isDestroyed()) return;
+      // A timer can fire a moment early.
+      if (!entry.guard!.waited()) {
+        entry.timer = setTimeout(check, 20);
+        return;
+      }
+      entry.window.webContents.send(CHANNEL.dialogWindowCounts, true);
+      entry.counting?.();
+    };
+    entry.timer = setTimeout(check, SHELL_QUIET_MS);
+  }
+
+  private outOfView(entry: Entry): void {
+    if (!entry.guard) return;
+    entry.guard.outOfView();
+    entry.arming = undefined;
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+    if (entry.window && !entry.window.isDestroyed()) entry.window.webContents.send(CHANNEL.dialogWindowCounts, false);
+  }
+
+  /** The window of a question with a guard: when it is in view, and when a button or key goes down. */
+  private guardWindow(entry: Entry, window: BrowserWindow): void {
+    const guard = new AnswerGuard();
+    entry.guard = guard;
+    window.on('focus', () => this.inView(entry));
+    window.on('blur', () => this.outOfView(entry));
+    window.on('hide', () => this.outOfView(entry));
+    window.on('minimize', () => this.outOfView(entry));
+    // macOS reports a covered window as hidden, and may do so only once it is back in front and
+    // has the focus: the wait starts again with the report that it shows.
+    window.on('show', () => {
+      if (window.isFocused()) this.inView(entry);
+    });
+    window.webContents.on('input-event', (_event, raw) => {
+      const input = raw as unknown as { type: string; key?: string; isAutoRepeat?: boolean; modifiers?: string[] };
+      if (input.type === 'mouseDown' || input.type === 'touchStart' || input.type === 'gestureTapDown') guard.press();
+      else if ((input.type === 'rawKeyDown' || input.type === 'keyDown') && (input.key === 'Enter' || input.key === ' ')) {
+        guard.press(input.isAutoRepeat === true || input.modifiers?.includes('isautorepeat') === true);
+      }
     });
   }
 
@@ -131,6 +301,7 @@ export class DialogWindows {
     const owner = hangOn ? `shell:${hangOn.id}` : 'shell';
     if (hangOn) this.watchParent(hangOn, owner);
     const asked = this.enqueue(owner, { ...spec, quiet: true }, null, hangOn);
+    closeMenus();
     signal?.addEventListener('abort', () => {
       const entry = this.queues.get(owner)?.find((candidate) => candidate.id === spec.id);
       if (entry) this.settle(entry, null);
@@ -142,7 +313,7 @@ export class DialogWindows {
     const queue = this.queues.get(owner) ?? [];
     return new Promise((resolve) => {
       const { id, ...rest } = spec;
-      queue.push({ id, spec: rest, owner, sender, parent, resolve, quiet: spec.quiet === true, settled: false });
+      queue.push({ id, spec: rest, owner, sender, parent, resolve, settled: false });
       this.queues.set(owner, queue);
       if (queue.length === 1) this.show(queue[0]);
     });
@@ -230,6 +401,7 @@ export class DialogWindows {
     });
     window.setMenu(null);
     entry.window = window;
+    if (entry.spec.quiet) this.guardWindow(entry, window);
     const contentsId = window.webContents.id;
     this.shown.set(contentsId, entry);
     window.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -246,12 +418,17 @@ export class DialogWindows {
 
   /**
    * The page measured its card: size the window to it, centre it on the parent (or the screen),
-   * show it. Resolves when its buttons count, which is what the page turns them on for.
+   * show it. Resolves when its buttons count, which is what the page turns them on for. A
+   * page's question waits here while one of the shell's is up.
    */
   private async ready(event: IpcMainInvokeEvent, size: unknown): Promise<void> {
     const entry = this.fromDialog(event);
     const window = entry?.window;
     if (!entry || !window || window.isDestroyed()) return;
+    if (entry.sender) await this.whenNoShellQuestion();
+    // A picker already open goes as the question takes the focus, so none may open in between.
+    else await this.clicksUsedUp(() => !entry.settled && !window.isDestroyed());
+    if (entry.settled || window.isDestroyed()) return;
     // The card and its margin as drawn, zoom included: at 100% its CSS pixels are the window's.
     const content = (size && typeof size === 'object' ? size : {}) as { width?: unknown; height?: unknown };
     const width = typeof content.width === 'number' && content.width > 0 ? Math.min(content.width, 6000) : DIALOG_CARD_WIDTH + 2 * DIALOG_SHADOW_MARGIN;
@@ -262,14 +439,17 @@ export class DialogWindows {
     if (window.isVisible()) return;
     window.show();
     window.focus();
-    if (!entry.quiet) return;
-    await new Promise((resolve) => setTimeout(resolve, SHELL_QUIET_MS));
-    entry.quiet = false;
+    if (!entry.guard) return;
+    await new Promise<void>((resolve) => {
+      entry.counting = resolve;
+      if (window.isFocused()) this.inView(entry);
+    });
   }
 
   private settle(entry: Entry, answer: DialogWindowAnswer): void {
     if (entry.settled) return;
     entry.settled = true;
+    clearTimeout(entry.timer);
     const queue = this.queues.get(entry.owner) ?? [];
     const index = queue.indexOf(entry);
     const wasShowing = index === 0;
@@ -280,14 +460,21 @@ export class DialogWindows {
       for (const [id, shown] of this.shown) if (shown === entry) this.shown.delete(id);
       entry.release?.();
       if (!window.isDestroyed()) window.destroy();
-      // The focus goes back to the window behind, where it was before.
-      if (parent && !parent.isDestroyed()) {
+      // The focus goes back to the window behind, where it was before, or to a question still up.
+      const question = this.shellShown().at(-1)?.window;
+      if (question?.isVisible()) {
+        question.focus();
+      } else if (parent && !parent.isDestroyed()) {
         parent.focus();
         if (entry.sender && !entry.sender.isDestroyed()) entry.sender.focus();
       }
     }
+    entry.counting?.();
     entry.resolve(answer);
     if (wasShowing && queue.length > 0) this.show(queue[0]);
+    if (!this.shellUp()) {
+      for (const resume of this.waiting.splice(0)) resume();
+    }
   }
 }
 

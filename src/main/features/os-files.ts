@@ -11,15 +11,14 @@
  * the place to work on. See "OS integration" in the README.
  */
 
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { app, clipboard, nativeImage, type WebContents } from 'electron';
+import { app, nativeImage, type WebContents } from 'electron';
 import { writeFilesToClipboard } from '../file-clipboard';
 import { removeOwn } from '../remove-tree';
-import { safeDragFileName } from './os-rules';
+import { safeDragFileName, overBudget } from './os-rules';
 import { isInstalledBuild } from '../installed';
 
 /** A drop is over when Windows' startDrag returns. Elsewhere it returns at once. */
@@ -28,6 +27,8 @@ const DRAG_FILE_LIFE_MS = process.platform === 'win32' ? 2 * 60 * 1000 : 10 * 60
 const COPY_FILE_LIFE_MS = 10 * 60 * 1000;
 const RETRY_LOCKED_MS = 5 * 60 * 1000;
 const MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
+/** All that is kept for drags and copies at once: past it the oldest go, so none is refused. */
+const MAX_HELD_BYTES = 2 * MAX_TOTAL_BYTES;
 const MAX_FILES = 200;
 
 interface Incoming {
@@ -55,24 +56,6 @@ function cleanFiles(raw: unknown): Incoming[] | null {
     files.push({ name, data: input.data });
   }
   return files;
-}
-
-function copyToClipboard(paths: string[]): Promise<boolean> {
-  // A real file list (CF_HDROP), which is what Explorer pastes, through the native helper.
-  if (process.platform === 'win32') return writeFilesToClipboard(paths);
-  return new Promise((resolve) => {
-    if (process.platform === 'darwin') {
-      const script = 'on run argv\nset out to {}\nrepeat with p in argv\nset end of out to (POSIX file (p as text))\nend repeat\nset the clipboard to out\nend run';
-      execFile('/usr/bin/osascript', ['-e', script, ...paths], { timeout: 15_000 }, (error) => resolve(!error));
-    } else {
-      const uris = paths.map((p) => `file://${p.split('/').map(encodeURIComponent).join('/')}`);
-      // Marked experimental, so it isn't in Electron's types.
-      const writer = clipboard as unknown as { writeBuffer?: (format: string, data: Buffer) => void };
-      writer.writeBuffer?.('text/uri-list', Buffer.from(`${uris.join('\r\n')}\r\n`));
-      writer.writeBuffer?.('x-special/gnome-copied-files', Buffer.from(`copy\n${uris.join('\n')}`));
-      resolve(!!writer.writeBuffer);
-    }
-  });
 }
 
 /**
@@ -134,10 +117,21 @@ export function setupFiles(iconPath: string): FilesHandle {
     timer.unref?.();
   };
 
+  let held: { folder: string; bytes: number }[] = [];
+  const makeRoom = (incoming: number) => {
+    for (const old of overBudget(held, incoming, MAX_HELD_BYTES)) {
+      held = held.filter((entry) => entry !== old);
+      removeLater(old.folder, 0);
+    }
+  };
+
   const prepare = async (raw: unknown) => {
     const files = cleanFiles(raw);
     if (!files) return null;
+    const bytes = files.reduce((sum, file) => sum + file.data.byteLength, 0);
+    makeRoom(bytes);
     const folder = path.join(directory, randomUUID());
+    held.push({ folder, bytes });
     await mkdir(folder, { recursive: true });
     const paths: string[] = [];
     for (const file of files) {
@@ -161,7 +155,7 @@ export function setupFiles(iconPath: string): FilesHandle {
     const prepared = await prepare(raw);
     if (!prepared) return false;
     removeLater(prepared.folder, COPY_FILE_LIFE_MS);
-    return copyToClipboard(prepared.paths);
+    return writeFilesToClipboard(prepared.paths);
   };
 
   const clear = () => sweep(directory);

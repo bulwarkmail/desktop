@@ -32,12 +32,13 @@ import {
   type DesktopServerPrivacy,
 } from '../../shared/desktop-telemetry';
 import { normalizeStack, type MainErrorMessage } from '../../server/protocol';
-import { CRASH_LIMITS, buildCrashUpload, listCrashFiles, noteCrashRun, removeAllCrashFiles, removeCrashFilesOf, sweepCrashFiles, validUploadUrl, type ScrubNames } from '../crash-files';
+import { CRASH_LIMITS, buildCrashUpload, crashFilesOf, listCrashFiles, noteCrashRun, readCrashRuns, removeAllCrashFiles, removeCrash, removeCrashFilesOf, sweepCrashFiles, validUploadUrl, type ScrubNames } from '../crash-files';
 import { MainErrorCounter } from '../main-errors';
 import { profilePaths, telemetryOffInEnv } from '../profile';
 import type { StateFile } from '../state';
 import { strings } from '../strings';
-import { addWipeStep } from './local-wipe';
+import { addWipeStep, legacyOf } from './local-wipe';
+import { takeUserGesture } from '../user-gesture';
 import { policies } from './policies';
 import type { Feature, FeatureContext } from '.';
 import { showMessageBox } from '../message-box';
@@ -151,7 +152,7 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
       crashReports: {
         on: this.crashReportsOn,
         forcedOff: this.forcedOff(policies.snapshot.CrashReportsAllowed),
-        uploadUrl: this.stored.crashUploadUrl ?? '',
+        uploadUrl: this.uploadUrl(),
       },
     };
   }
@@ -374,14 +375,31 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
     this.queued = [];
   }
 
+  /** Where this page's server has crash reports sent. What an earlier version saved counts for any. */
+  private uploadUrl(): string {
+    const own = this.ctx ? this.stored.crashUploadUrls?.[this.ctx.origin] : undefined;
+    return own ?? this.stored.crashUploadUrl ?? '';
+  }
+
+  private storeUploadUrl(url: string): void {
+    if (!this.ctx) return;
+    this.store({ crashUploadUrls: { ...this.stored.crashUploadUrls, [this.ctx.origin]: url } });
+  }
+
+  /** The crash files of this page's runs: another server's are not its to see, send or delete. */
+  private ownCrashes() {
+    const all = listCrashFiles(this.crashDir);
+    return this.ctx ? crashFilesOf(all, readCrashRuns(this.crashDir), this.ctx.origin, legacyOf(this.ctx.state)) : [];
+  }
+
   setCrashUploadUrl(value: unknown): { ok: boolean; state: PrivacyState } {
     const text = typeof value === 'string' ? value.trim() : null;
     if (text === '') {
-      this.store({ crashUploadUrl: '' });
+      this.storeUploadUrl('');
     } else {
       const url = validUploadUrl(text);
       if (!url) return { ok: false, state: this.view() };
-      this.store({ crashUploadUrl: url });
+      this.storeUploadUrl(url);
     }
     this.announce();
     return { ok: true, state: this.view() };
@@ -389,11 +407,11 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
 
   listCrashes(): CrashFileInfo[] {
     if (this.crashDir) sweepCrashFiles(this.crashDir);
-    return listCrashFiles(this.crashDir).map(({ id, createdAt, bytes }) => ({ id, createdAt, bytes }));
+    return this.ownCrashes().map(({ id, createdAt, bytes }) => ({ id, createdAt, bytes }));
   }
 
   deleteCrashes(): void {
-    removeAllCrashFiles(this.crashDir);
+    for (const crash of this.ownCrashes()) removeCrash(this.crashDir, crash);
   }
 
   /** What this app is set up to reach, so a dump doesn't say. */
@@ -410,9 +428,9 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
   /** The one way a crash file leaves. Never called but by the user's own action. */
   async sendCrash(id: unknown, window: BrowserWindow | null, asker: Asker): Promise<CrashSendResult> {
     if (!this.crashReportsOn) return { ok: false, reason: 'no-consent' };
-    const url = validUploadUrl(this.stored.crashUploadUrl);
+    const url = validUploadUrl(this.uploadUrl());
     if (!url) return { ok: false, reason: 'no-url' };
-    const crash = listCrashFiles(this.crashDir).find((candidate) => candidate.id === id);
+    const crash = this.ownCrashes().find((candidate) => candidate.id === id);
     if (!crash || crash.bytes > CRASH_LIMITS.bytes) return { ok: false, reason: 'not-found' };
     const text = strings();
     const host = new URL(url).host;
@@ -458,7 +476,7 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
     ctx.handle(CHANNEL.privacySetTelemetry, (event, window, on) => this.setTelemetry(on, window, askerOf(event.sender, ctx.origin)));
     ctx.handle(CHANNEL.privacySetCrashReports, (event, window, on) => this.setCrashReports(on, window, askerOf(event.sender, ctx.origin)));
     // Where crash dumps go is the user's to say, and only the settings page's Save button says it.
-    ctx.handle(CHANNEL.privacySetCrashUploadUrl, (_event, _window, url, clicked) => (clicked === true ? this.setCrashUploadUrl(url) : { ok: false, state: this.view() }));
+    ctx.handle(CHANNEL.privacySetCrashUploadUrl, (event, _window, url, clicked) => (clicked === true && takeUserGesture(event.sender) ? this.setCrashUploadUrl(url) : { ok: false, state: this.view() }));
     ctx.handle(CHANNEL.privacyListCrashes, () => this.listCrashes());
     ctx.handle(CHANNEL.privacySendCrash, (event, window, id) => this.sendCrash(id, window, askerOf(event.sender, ctx.origin)));
     ctx.handle(CHANNEL.privacyDeleteCrashes, () => this.deleteCrashes());

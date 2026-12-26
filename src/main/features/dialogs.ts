@@ -7,9 +7,10 @@
 import { mkdirSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { app, clipboard, powerMonitor } from 'electron';
+import { app, powerMonitor } from 'electron';
 import { removeOwn } from '../remove-tree';
 import { addWipeStep } from './local-wipe';
+import { appLockGate } from '../app-lock-gate';
 import { CHANNEL, type ConfirmOptions } from '../../shared/bridge';
 import { dialogWindows } from '../dialog-window';
 import { showDialogSurface } from '../dialog-surfaces';
@@ -20,11 +21,6 @@ import type { Feature } from './index';
 import { writeMarkedFile } from './os-files';
 import { safeDragFileName } from './os-rules';
 import { showMessageBox } from '../message-box';
-
-/** In Electron, but left out of its types as experimental. */
-function writeClipboardBuffer(format: string, data: Buffer): void {
-  (clipboard as unknown as { writeBuffer: (format: string, data: Buffer) => void }).writeBuffer(format, data);
-}
 
 const MAX_TEXT = 2000;
 /** More than the page ever has open. Past this, a loop of questions gets "no" and no box. */
@@ -38,31 +34,15 @@ function clipboardFolder(): string {
   return path.join(app.getPath('userData'), 'clipboard-files');
 }
 
-function emptyClipboardFolder(): void {
+function emptyClipboardFolder(keep?: string): void {
   try {
-    for (const entry of readdirSync(clipboardFolder())) removeOwn(path.join(clipboardFolder(), entry), { root: clipboardFolder() });
+    for (const entry of readdirSync(clipboardFolder())) {
+      const folder = path.join(clipboardFolder(), entry);
+      if (folder !== keep) removeOwn(folder, { root: clipboardFolder() });
+    }
   } catch {
     // Nothing there yet.
   }
-}
-
-/**
- * The OS's file clipboard. Electron has no call for it, and on Windows the format
- * Explorer pastes isn't one a buffer can be written to: the native helper writes it.
- */
-function putFileOnClipboard(file: string): Promise<boolean> {
-  if (process.platform === 'darwin') {
-    const plist = `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><array><string>${file.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</string></array></plist>`;
-    writeClipboardBuffer('NSFilenamesPboardType', Buffer.from(plist));
-    return Promise.resolve(true);
-  }
-  if (process.platform === 'linux') {
-    const uri = `file://${file.split('/').map(encodeURIComponent).join('/')}`;
-    writeClipboardBuffer('text/uri-list', Buffer.from(`${uri}\r\n`));
-    writeClipboardBuffer('x-special/gnome-copied-files', Buffer.from(`copy\n${uri}`));
-    return Promise.resolve(true);
-  }
-  return writeFilesToClipboard([file]);
 }
 
 export const dialogsFeature: Feature = {
@@ -73,8 +53,8 @@ export const dialogsFeature: Feature = {
     // so its server's: the folder is emptied at every start and quit.
     addWipeStep(async () => emptyClipboardFolder());
     emptyClipboardFolder();
-    app.on('will-quit', emptyClipboardFolder);
-    powerMonitor.on('lock-screen', emptyClipboardFolder);
+    app.on('will-quit', () => emptyClipboardFolder());
+    powerMonitor.on('lock-screen', () => emptyClipboardFolder());
     ctx.on(CHANNEL.clipboardClearFiles, () => emptyClipboardFolder());
 
     let waitingQuestions = 0;
@@ -114,12 +94,15 @@ export const dialogsFeature: Feature = {
     ctx.handle(CHANNEL.dialogsShow, (event, window, request) => windows.ask(event.sender, window, request));
     ctx.on(CHANNEL.dialogsCancel, (event, _window, id) => windows.cancel(event.sender, id));
     // The page's own dialogs in windows of their own (dialog-surfaces.ts).
-    ctx.handle(CHANNEL.dialogsShowWindow, (event, _window, name) => showDialogSurface(event.sender, name));
+    ctx.handle(CHANNEL.dialogsShowWindow, async (event, _window, name) => {
+      await windows.whenNoShellQuestion();
+      return !event.sender.isDestroyed() && showDialogSurface(event.sender, name);
+    });
 
     ctx.handle(CHANNEL.clipboardCopyFile, async (_event, _window, name, data) => {
       if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) return false;
       const bytes = data instanceof ArrayBuffer ? Buffer.from(data) : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-      if (bytes.byteLength > MAX_FILE_BYTES) return false;
+      if (bytes.byteLength > MAX_FILE_BYTES || appLockGate.locked) return false;
       // Its own folder, so two attachments with the same name don't overwrite each other.
       const folder = path.join(clipboardFolder(), randomBytes(8).toString('hex'));
       mkdirSync(folder, { recursive: true });
@@ -132,7 +115,10 @@ export const dialogsFeature: Feature = {
           // Held by a program: the folder is emptied at the next quit or start.
         }
       }, CLIPBOARD_FILE_MS).unref?.();
-      return putFileOnClipboard(file);
+      const put = await writeFilesToClipboard([file]);
+      // The clipboard holds one of these: the earlier ones have no use left.
+      if (put) emptyClipboardFolder(folder);
+      return put;
     });
   },
 };

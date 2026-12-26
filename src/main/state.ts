@@ -48,7 +48,10 @@ export interface PrivacyChoices {
   asked?: boolean;
   telemetry?: boolean;
   crashReports?: boolean;
+  /** Saved by an earlier version, for whichever server was in use. */
   crashUploadUrl?: string;
+  /** Where crash reports go, by the page's origin. */
+  crashUploadUrls?: Record<string, string>;
   /** The shell's own id for its heartbeat. Instance mode only. */
   id?: string;
   lastPingAt?: number;
