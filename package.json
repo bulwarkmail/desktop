@@ -33,7 +33,7 @@
     "@noble/post-quantum": "0.8.0",
     "@playwright/test": "^1.66.0",
     "@types/node": "^24.19.2",
-    "electron": "^45.7.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "electron-updater": "^6.8.11",
     "esbuild": "^0.28.2",
