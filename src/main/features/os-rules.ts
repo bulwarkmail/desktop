@@ -501,7 +501,23 @@ export function safeFileName(name: unknown, fallback = 'file'): string {
  * A file that runs something by being opened, and that Windows doesn't warn about the way it
  * does for an executable from the internet. Kept readable, not active.
  */
-const RISKY_EXTENSIONS = new Set(['.lnk', '.url', '.scf', '.library-ms', '.search-ms', '.searchconnector-ms', '.appref-ms', '.website', '.desktop']);
+const RISKY_EXTENSIONS = new Set([
+  '.lnk', '.url', '.scf', '.library-ms', '.search-ms', '.searchconnector-ms', '.settingcontent-ms', '.appref-ms', '.website', '.desktop',
+  // macOS runs these in Terminal or Automator.
+  '.command', '.terminal', '.action', '.workflow',
+]);
+
+/** Which of the folders, oldest first, go so that `incoming` bytes more stay within `limit`. */
+export function overBudget<T extends { bytes: number }>(held: readonly T[], incoming: number, limit: number): T[] {
+  let total = held.reduce((sum, entry) => sum + entry.bytes, incoming);
+  const gone: T[] = [];
+  for (const entry of held) {
+    if (total <= limit) break;
+    gone.push(entry);
+    total -= entry.bytes;
+  }
+  return gone;
+}
 
 export function safeDragFileName(name: unknown): string {
   const clean = safeFileName(name);

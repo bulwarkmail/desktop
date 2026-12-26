@@ -10,6 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { app, clipboard, powerMonitor } from 'electron';
 import { removeOwn } from '../remove-tree';
 import { addWipeStep } from './local-wipe';
+import { appLockGate } from '../app-lock-gate';
 import { CHANNEL, type ConfirmOptions } from '../../shared/bridge';
 import { dialogWindows } from '../dialog-window';
 import { showDialogSurface } from '../dialog-surfaces';
@@ -38,9 +39,12 @@ function clipboardFolder(): string {
   return path.join(app.getPath('userData'), 'clipboard-files');
 }
 
-function emptyClipboardFolder(): void {
+function emptyClipboardFolder(keep?: string): void {
   try {
-    for (const entry of readdirSync(clipboardFolder())) removeOwn(path.join(clipboardFolder(), entry), { root: clipboardFolder() });
+    for (const entry of readdirSync(clipboardFolder())) {
+      const folder = path.join(clipboardFolder(), entry);
+      if (folder !== keep) removeOwn(folder, { root: clipboardFolder() });
+    }
   } catch {
     // Nothing there yet.
   }
@@ -73,8 +77,8 @@ export const dialogsFeature: Feature = {
     // so its server's: the folder is emptied at every start and quit.
     addWipeStep(async () => emptyClipboardFolder());
     emptyClipboardFolder();
-    app.on('will-quit', emptyClipboardFolder);
-    powerMonitor.on('lock-screen', emptyClipboardFolder);
+    app.on('will-quit', () => emptyClipboardFolder());
+    powerMonitor.on('lock-screen', () => emptyClipboardFolder());
     ctx.on(CHANNEL.clipboardClearFiles, () => emptyClipboardFolder());
 
     let waitingQuestions = 0;
@@ -122,7 +126,7 @@ export const dialogsFeature: Feature = {
     ctx.handle(CHANNEL.clipboardCopyFile, async (_event, _window, name, data) => {
       if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) return false;
       const bytes = data instanceof ArrayBuffer ? Buffer.from(data) : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-      if (bytes.byteLength > MAX_FILE_BYTES) return false;
+      if (bytes.byteLength > MAX_FILE_BYTES || appLockGate.locked) return false;
       // Its own folder, so two attachments with the same name don't overwrite each other.
       const folder = path.join(clipboardFolder(), randomBytes(8).toString('hex'));
       mkdirSync(folder, { recursive: true });
@@ -135,7 +139,10 @@ export const dialogsFeature: Feature = {
           // Held by a program: the folder is emptied at the next quit or start.
         }
       }, CLIPBOARD_FILE_MS).unref?.();
-      return putFileOnClipboard(file);
+      const put = await putFileOnClipboard(file);
+      // The clipboard holds one of these: the earlier ones have no use left.
+      if (put) emptyClipboardFolder(folder);
+      return put;
     });
   },
 };

@@ -156,8 +156,9 @@ function setup(ctx: FeatureContext): void {
   ctx.on(CHANNEL.osSetLocked, (event, _window, locked) => hub.setLockedByPage(locked !== false, event.sender));
   ctx.on(CHANNEL.osClearSurfaces, () => hub.clearSurfaces());
   ctx.handle(CHANNEL.osNotify, (_event, _window, notification) => toasts.notify(notification));
-  ctx.handle(CHANNEL.osStartDrag, (event, _window, list) => files.startDrag(event.sender, list));
-  ctx.handle(CHANNEL.osCopyFiles, (_event, _window, list) => files.copy(list));
+  // Nothing of the app's mail goes to the desktop or the clipboard from behind the lock.
+  ctx.handle(CHANNEL.osStartDrag, (event, _window, list) => (appLockGate.locked ? false : files.startDrag(event.sender, list)));
+  ctx.handle(CHANNEL.osCopyFiles, (_event, _window, list) => (appLockGate.locked ? false : files.copy(list)));
   ctx.handle(CHANNEL.osDefaultAppStatus, () => defaultApp.status());
   ctx.handle(CHANNEL.osDefaultAppOpen, () => defaultApp.open());
 
