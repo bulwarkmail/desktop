@@ -10,5 +10,9 @@ contextBridge.exposeInMainWorld('bulwarkDialog', {
   spec: (): Promise<unknown> => ipcRenderer.invoke(CHANNEL.dialogWindowSpec),
   /** Resolves when the buttons count: at once, or a moment after one of the shell's own questions shows. */
   ready: (size: { width: number; height: number }): Promise<void> => ipcRenderer.invoke(CHANNEL.dialogWindowReady, size),
+  /** Whether the buttons count, each time that changes. */
+  onCounts: (listener: (counts: boolean) => void) => {
+    ipcRenderer.on(CHANNEL.dialogWindowCounts, (_event, counts: unknown) => listener(counts === true));
+  },
   answer: (answer: DialogWindowAnswer) => ipcRenderer.send(CHANNEL.dialogWindowAnswer, answer),
 });

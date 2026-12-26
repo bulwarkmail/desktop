@@ -25,6 +25,7 @@ import { app, dialog, shell, type BrowserWindow, type WebContents } from 'electr
 import { CHANNEL, type FilesChangeEvent, type FilesLocalEntry, type FilesResult, type FilesRoot } from '../../shared/bridge';
 import { effectivePolicyValue } from '../../shared/policy-schema';
 import { appLockGate } from '../app-lock-gate';
+import { questionUp } from '../native-popups';
 import { entryOf, errorOf, fail, FilesDisk, ok } from '../files/disk';
 import { driveHooks } from '../files/drive-hooks';
 import { isNetworkFsType, isNetworkPath, overlapReason, systemFolders } from '../files/paths';
@@ -245,6 +246,8 @@ export const filesFoldersFeature: Feature = {
     };
 
     const pickFolder = async (window: BrowserWindow, remoteLabel: string | null): Promise<string | null> => {
+      // Not over a question of the shell's.
+      if (questionUp()) return null;
       const text = strings();
       const answer = await dialog.showOpenDialog(window, {
         title: remoteLabel === null ? text.filesChooseFolderTitle : fill(text.filesPickFolderTitle, { folder: remoteLabel || '/' }),

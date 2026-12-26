@@ -114,7 +114,10 @@ export const dialogsFeature: Feature = {
     ctx.handle(CHANNEL.dialogsShow, (event, window, request) => windows.ask(event.sender, window, request));
     ctx.on(CHANNEL.dialogsCancel, (event, _window, id) => windows.cancel(event.sender, id));
     // The page's own dialogs in windows of their own (dialog-surfaces.ts).
-    ctx.handle(CHANNEL.dialogsShowWindow, (event, _window, name) => showDialogSurface(event.sender, name));
+    ctx.handle(CHANNEL.dialogsShowWindow, async (event, _window, name) => {
+      await windows.whenNoShellQuestion();
+      return !event.sender.isDestroyed() && showDialogSurface(event.sender, name);
+    });
 
     ctx.handle(CHANNEL.clipboardCopyFile, async (_event, _window, name, data) => {
       if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) return false;

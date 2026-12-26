@@ -25,6 +25,7 @@ import { openExternally } from '../navigation';
 import { missingDictionaries, onDictionaryMissing, openDictionaryDownloads, outsideHostsAllowed } from '../spellcheck';
 import { setUiLanguage, strings } from '../strings';
 import { noteUserGesture, watchUserGestures } from '../user-gesture';
+import { popupMenu } from '../native-popups';
 import { clientAuth } from './client-certificates';
 import type { Feature } from './index';
 
@@ -180,7 +181,7 @@ export const contextMenuFeature: Feature = {
           },
         });
         if (template.length === 0) return;
-        Menu.buildFromTemplate(template).popup({ window });
+        popupMenu(Menu.buildFromTemplate(template), { window });
       });
     });
 
@@ -215,7 +216,7 @@ export const contextMenuFeature: Feature = {
         }
         void window.webContents.executeJavaScript('0', true).catch(() => {}).finally(() => resolve(picked));
       };
-      Menu.buildFromTemplate(template).popup({ window, ...place, callback: () => setTimeout(finish, 0) });
+      popupMenu(Menu.buildFromTemplate(template), { window, ...place, callback: () => setTimeout(finish, 0) });
     }));
 
     ctx.handle(CHANNEL.menuBarEntries, (): MenuBarEntry[] => menu.barEntries());

@@ -22,6 +22,7 @@ import path from 'node:path';
 import { app, dialog, type BrowserWindow, type WebContents } from 'electron';
 import { CHANNEL, type SaveAsBegin, type SaveAsResult } from '../../shared/bridge';
 import { appLockGate } from '../app-lock-gate';
+import { questionUp } from '../native-popups';
 import {
   cleanSaveRequest,
   MAX_SAVE_FILE_BYTES,
@@ -90,7 +91,7 @@ export function setupSaveOpen(hub: OsHub, launch: LaunchHandle): SaveOpenHandle 
   };
 
   const open = async (window: BrowserWindow) => {
-    if (appLockGate.locked || window.isDestroyed()) return;
+    if (appLockGate.locked || questionUp() || window.isDestroyed()) return;
     const text = strings();
     const answer = await dialog.showOpenDialog(window, {
       defaultPath: rememberedFolder(ctx.state.data.openFolder) ?? defaultFolder(),
@@ -109,6 +110,8 @@ export function setupSaveOpen(hub: OsHub, launch: LaunchHandle): SaveOpenHandle 
     // Spent either way: one click, one dialog.
     const gesture = takeUserGesture(event.sender);
     if (appLockGate.locked) return { refused: 'locked' };
+    // A file picker doesn't go over a question of the shell's.
+    if (questionUp()) return { refused: 'gesture' };
     // The page's word for "no exporting mail" on any signed-in account. A page from before it says nothing.
     if (ctx.menu.commandState(window)?.['policy.export'] === false) return { refused: 'policy' };
     if (!gesture || clicked !== true) return { refused: 'gesture' };

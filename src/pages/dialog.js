@@ -47,10 +47,8 @@ function shadowReach(element) {
   return Math.max(32, Math.ceil(reach));
 }
 
-let answered = false;
+// Main takes the first answer that counts and drops the rest.
 function answer(value) {
-  if (answered) return;
-  answered = true;
   window.bulwarkDialog.answer(value);
 }
 
@@ -277,6 +275,17 @@ async function main() {
     });
   }
 
+  // Off while main says they don't count. Turned on again, the focus returns to where it
+  // was, or to the default button: not away from the checkbox the user went to meanwhile.
+  let held = null;
+  const count = (counts) => {
+    const focused = document.activeElement;
+    if (!counts && buttons.includes(focused)) held = focused;
+    for (const button of buttons) button.disabled = !counts;
+    if (counts && (document.activeElement === document.body || !document.activeElement)) (held ?? fallback).focus();
+  };
+  if (quiet) window.bulwarkDialog.onCounts?.(count);
+
   await document.fonts?.ready;
   if (!quiet) fallback.focus();
   // The scale the card is drawn at, as measured: the zoom asked for, and whatever the
@@ -299,9 +308,7 @@ async function main() {
   clamp();
   if (!quiet) return;
   await ready;
-  for (const button of buttons) button.disabled = false;
-  // Not away from what the user went to meanwhile: the checkbox, the menu.
-  if (document.activeElement === document.body) fallback.focus();
+  count(true);
 }
 
 void main();

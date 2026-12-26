@@ -270,3 +270,42 @@ test('closing the parent window cancels its questions', async () => {
   await (await dialogPage()).getByRole('button', { name: 'Cancel' }).click();
   expect(await answer('after-close')).toEqual({ button: 0 });
 });
+
+test('a question of the app stays on top and takes a button only after it has been in view', async () => {
+  const main = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && Boolean(w.webContents?.getURL().startsWith('https://app.bulwark.localhost')))!.id);
+  const mainId = await main();
+  await page.evaluate(() => {
+    const w = window as unknown as { __confirm: Promise<number>; bulwarkDesktop: { dialogs: { confirm(o: unknown): Promise<number> } } };
+    w.__confirm = w.bulwarkDesktop.dialogs.confirm({ message: 'From the app?', buttons: ['Allow', 'Deny'] });
+  });
+  const question = await dialogPage();
+  // Sent past the disabled button: main doesn't take it either.
+  const early = () => question.evaluate(() => (window as unknown as { bulwarkDialog: { answer(a: unknown): void } }).bulwarkDialog.answer({ button: 0 }));
+  await early();
+  await ask({ ...QUESTION, id: 'cover' });
+  // A button held down since before the wait was over doesn't count either.
+  await question.mouse.move(2, 2);
+  await question.mouse.down();
+  const allow = question.getByRole('button', { name: 'Allow' });
+  await expect(allow).toBeEnabled();
+  await early();
+  await question.mouse.up();
+  expect((await dialogWindows()).filter((w) => w.visible).map((w) => w.title)).toHaveLength(1);
+
+  await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)!.focus(), mainId);
+  await expect(allow).toBeDisabled();
+  await early();
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().startsWith('data:') && w.isVisible())!.focus());
+  await expect(allow).toBeDisabled();
+  await expect(allow).toBeEnabled();
+  expect(await dialogWindows()).toHaveLength(2);
+  await allow.click();
+  expect(await page.evaluate(() => (window as unknown as { __confirm: Promise<number> }).__confirm)).toBe(0);
+  // Then the page's own question comes up.
+  const own = await dialogPage();
+  // As with a key: the window can be gone before the click is done with it.
+  await own.getByRole('button', { name: 'Cancel' }).click().catch((error: Error) => {
+    if (!/closed/.test(error.message)) throw error;
+  });
+  expect(await answer('cover')).toEqual({ button: 0 });
+});
