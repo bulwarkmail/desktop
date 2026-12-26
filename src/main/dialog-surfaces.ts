@@ -20,8 +20,9 @@
  * macOS: `modal` would make a sheet, so there the parent is held by hand (parent-hold.ts).
  */
 
-import { BrowserWindow, type BrowserWindowConstructorOptions, type WebContents, type WebPreferences } from 'electron';
+import { BrowserWindow, webContents, type BrowserWindowConstructorOptions, type WebContents, type WebPreferences } from 'electron';
 import { holdParent, parentHeldByHand } from './parent-hold';
+import { forwardUserGestures } from './user-gesture';
 
 export const DIALOG_FRAME_NAME = /^bulwark-dialog-[a-z0-9-]{1,60}$/;
 
@@ -99,6 +100,8 @@ export function adoptDialogSurface(child: BrowserWindow, opener: WebContents, na
   const id = child.webContents.id;
   const surface: Surface = { window: child, parent, owner: ownerOf(opener), name, drawn: false };
   surfaces.set(id, surface);
+  const page = webContents.fromId(surface.owner);
+  if (page) forwardUserGestures(child.webContents, page);
   child.on('show', () => {
     if (!surface.drawn) child.hide();
   });

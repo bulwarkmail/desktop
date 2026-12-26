@@ -168,15 +168,17 @@ export function cleanSettingsPatch(patch: unknown): Partial<OsSettings> {
 const STARTS_WITH_OS = ['startAtLogin', 'reopenAfterRestart'] as const;
 
 /**
- * Starting with the OS is persistence: it outlasts this run and the page that asked. A same-origin
- * plugin frame can make this call, so turning it on takes a real click. Turning it off doesn't.
+ * Starting with the OS is persistence: it outlasts this run and the page that asked, and a shortcut
+ * takes keys from every other program. A same-origin plugin frame can make this call, so turning
+ * either on takes a real click. Turning it off doesn't.
  */
 export function settingsAllowedWithoutClick(patch: unknown, clicked: boolean): unknown {
   if (clicked || !patch || typeof patch !== 'object') return patch;
   const input = patch as Record<string, unknown>;
-  if (!STARTS_WITH_OS.some((key) => input[key] === true)) return patch;
+  const on = [...STARTS_WITH_OS.filter((key) => input[key] === true), ...(typeof input.showShortcut === 'string' ? ['showShortcut'] : [])];
+  if (on.length === 0) return patch;
   const rest = { ...input };
-  for (const key of STARTS_WITH_OS) if (rest[key] === true) delete rest[key];
+  for (const key of on) delete rest[key];
   return rest;
 }
 

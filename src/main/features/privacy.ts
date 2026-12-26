@@ -38,6 +38,7 @@ import { profilePaths, telemetryOffInEnv } from '../profile';
 import type { StateFile } from '../state';
 import { strings } from '../strings';
 import { addWipeStep, legacyOf } from './local-wipe';
+import { takeUserGesture } from '../user-gesture';
 import { policies } from './policies';
 import type { Feature, FeatureContext } from '.';
 import { showMessageBox } from '../message-box';
@@ -475,7 +476,7 @@ export class PrivacyManager extends EventEmitter<PrivacyEvents> {
     ctx.handle(CHANNEL.privacySetTelemetry, (event, window, on) => this.setTelemetry(on, window, askerOf(event.sender, ctx.origin)));
     ctx.handle(CHANNEL.privacySetCrashReports, (event, window, on) => this.setCrashReports(on, window, askerOf(event.sender, ctx.origin)));
     // Where crash dumps go is the user's to say, and only the settings page's Save button says it.
-    ctx.handle(CHANNEL.privacySetCrashUploadUrl, (_event, _window, url, clicked) => (clicked === true ? this.setCrashUploadUrl(url) : { ok: false, state: this.view() }));
+    ctx.handle(CHANNEL.privacySetCrashUploadUrl, (event, _window, url, clicked) => (clicked === true && takeUserGesture(event.sender) ? this.setCrashUploadUrl(url) : { ok: false, state: this.view() }));
     ctx.handle(CHANNEL.privacyListCrashes, () => this.listCrashes());
     ctx.handle(CHANNEL.privacySendCrash, (event, window, id) => this.sendCrash(id, window, askerOf(event.sender, ctx.origin)));
     ctx.handle(CHANNEL.privacyDeleteCrashes, () => this.deleteCrashes());

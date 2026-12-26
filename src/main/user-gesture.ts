@@ -89,10 +89,25 @@ export function takePick(contents: WebContents): MenuPick | null {
   return pick && Date.now() - pick.at <= PICK_LIFE_MS ? pick : null;
 }
 
+/** Like takeUserGesture without spending it: for a call whose click another call still needs. */
+export function recentUserGesture(contents: WebContents): boolean {
+  const at = gestures.get(contents);
+  return at !== undefined && Date.now() - at <= GESTURE_LIFE_MS;
+}
+
 export function watchUserGestures(contents: WebContents): void {
   if (watched.has(contents)) return;
   watched.add(contents);
-  contents.on('input-event', (_event, raw) => {
+  noteInput(contents, contents);
+}
+
+/** Clicks and keys in `from`, a dialog window the page draws into, are that page's. */
+export function forwardUserGestures(from: WebContents, page: WebContents): void {
+  noteInput(from, page);
+}
+
+function noteInput(from: WebContents, contents: WebContents): void {
+  from.on('input-event', (_event, raw) => {
     const input = raw as unknown as SeenInput;
     const key = keyPressed(input);
     const clicked = input.type === 'mouseDown' && input.button === 'left';

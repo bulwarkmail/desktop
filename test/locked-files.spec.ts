@@ -37,6 +37,8 @@ test('nothing is copied or dragged out of a locked app', async () => {
     }, which);
   try {
     const first = await start();
+    // Setting a lock up takes a real click.
+    await first.page.mouse.click(5, 5);
     expect(await first.page.evaluate(() => (window as unknown as { bulwarkDesktop: Bridge }).bulwarkDesktop.appLock.enroll(new Uint8Array(32)))).toBe(true);
     await first.app.close();
     // A new start with a lock set up is locked.

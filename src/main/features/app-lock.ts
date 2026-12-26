@@ -28,6 +28,7 @@ import path from 'node:path';
 import { app, BrowserWindow, powerMonitor, safeStorage, systemPreferences } from 'electron';
 import { CHANNEL, type AppLockStatus, type OsUnlockAnswer, type OsUnlockKind, type PinStepAnswer } from '../../shared/bridge';
 import { appLockGate, appLockSite as siteOf, isSiteFile } from '../app-lock-gate';
+import { takeUserGesture } from '../user-gesture';
 import { AppLockHello, HELLO_SALT_BYTES, helloKeyName, removeAllHelloKeys, removeHelloKeyOf, type HelloAnswer, type HelloKeys } from '../app-lock-hello';
 import { fakeHelloKeys } from '../app-lock-hello-fake';
 import { native } from '../native';
@@ -238,10 +239,11 @@ function setup(ctx: FeatureContext): void {
 
   let enrollDeclined = false;
   // A lock survives a restart and only its PIN opens it, so setting one up isn't for just any
-  // call: a same-origin plugin frame gets here too. The page's own setup comes from a click, and
-  // whatever took longer than a click lasts is the user's to allow.
-  ctx.handle(CHANNEL.appLockEnroll, async (_event, window, proof, clicked) => {
-    if (clicked !== true) {
+  // call: a same-origin plugin frame gets here too. The page's own setup comes from a click main
+  // saw, and whatever took longer than a click lasts is the user's to allow.
+  ctx.handle(CHANNEL.appLockEnroll, async (event, window, proof, clicked) => {
+    // With a lock already held, enrolling only confirms the same one: the click is left alone.
+    if (clicked !== true || (!appLockGate.enrolled && !takeUserGesture(event.sender))) {
       if (enrollDeclined || !(proof instanceof Uint8Array) || proof.length !== 32 || appLockGate.enrolled) return false;
       const text = strings();
       const allowed = await oneAtATime<boolean | null>(null, () => askOnce(text.appLockEnrollTitle, text.appLockEnrollDetail, text.appLockEnrollConfirm, text.appLockForgetCancel, window));
@@ -303,7 +305,8 @@ function setup(ctx: FeatureContext): void {
     await secrets.set(osKeyName, Buffer.from(key).toString('base64'));
     return true;
   }));
-  ctx.handle(CHANNEL.appLockOsRemove, () => {
+  ctx.handle(CHANNEL.appLockOsRemove, (event) => {
+    if (!takeUserGesture(event.sender)) return;
     // Only ever narrows.
     rmSync(path.join(folder, `${osKeyName}.bin`), { force: true });
   });

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { app, autoUpdater, BrowserWindow, powerMonitor } from 'electron';
 import { CHANNEL, type OsSummary, type OsTrayMessage } from '../../shared/bridge';
 import { appLockGate } from '../app-lock-gate';
+import { recentUserGesture } from '../user-gesture';
 import { strings } from '../strings';
 import type { Feature, FeatureContext } from './index';
 import { setupDefaultApp } from './os-default-app';
@@ -140,7 +141,9 @@ function setup(ctx: FeatureContext): void {
 
   ctx.on(CHANNEL.osSubscribe, (event, _window, options) => hub.subscribe(event.sender, options));
   ctx.handle(CHANNEL.osGetStatus, () => hub.status());
-  ctx.handle(CHANNEL.osSetSettings, (_event, _window, patch, clicked) => hub.update(settingsAllowedWithoutClick(patch, clicked === true)));
+  // Main's own word on the click. Not spent: switching a Files drive on sends this first, and
+  // the drive needs the same click.
+  ctx.handle(CHANNEL.osSetSettings, (event, _window, patch, clicked) => hub.update(settingsAllowedWithoutClick(patch, clicked === true && recentUserGesture(event.sender))));
   ctx.on(CHANNEL.osSetPaused, (_event, _window, until) => hub.setPaused(pageSetPause(until, Date.now())));
   ctx.on(CHANNEL.osSetBadge, (_event, _window, count) => {
     hub.setBadge(typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0);

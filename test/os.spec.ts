@@ -902,6 +902,8 @@ test.describe('OS integration', () => {
     const RUN = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
     expect(reg('query', RUN, '/v', 'Bulwark Dev').ok).toBe(false);
 
+    // Turning it on takes a real click.
+    await page.mouse.click(1, 1);
     await os(page, 'setSettings({ startAtLogin: true })');
     const run = reg('query', RUN, '/v', 'Bulwark Dev');
     expect(run.ok).toBe(true);
@@ -1050,6 +1052,8 @@ test.describe('OS integration', () => {
     const { app, page } = running;
     const held = () => app.evaluate(({ globalShortcut }, key) => globalShortcut.isRegistered(key), SHOW_SHORTCUT);
     expect(await held()).toBe(false);
+    // Turning it on takes a real click.
+    await page.mouse.click(1, 1);
     const status = await os(page, `setSettings({ showShortcut: '${SHOW_SHORTCUT}' })`) as { shortcutActive: boolean };
     expect(status.shortcutActive).toBe(true);
     expect(await held()).toBe(true);
