@@ -59,7 +59,7 @@ export function listCrashFiles(dir: string): CrashFile[] {
   return found.sort((a, b) => b.createdAt - a.createdAt);
 }
 
-function removeCrash(dir: string, crash: CrashFile): void {
+export function removeCrash(dir: string, crash: CrashFile): void {
   rmSync(crash.file, { force: true });
   removeOwn(path.join(dir, 'attachments', crash.id), { root: dir });
 }

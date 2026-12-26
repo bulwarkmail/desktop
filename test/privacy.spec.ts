@@ -10,6 +10,7 @@ import { hasCollector, loadCollectorValidator } from './collector';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { generateCertificate } from '../src/main/cert';
 import { APP_ORIGIN, chooseConnection, ENT_PASSWORD, fakeOsIntegration, launch, prompts, removeProfile, SCREENSHOTS, shownPage, signIn, STALWARTS, tempProfile } from './helpers';
+import { noteCrashRun } from '../src/main/crash-files';
 
 /**
  * Telemetry and crash reports, on the real app, watching a real socket: a local collector
@@ -561,6 +562,19 @@ test.describe('crash files', () => {
     expect(dumps(profile)).toEqual([]);
     expect(await bridge(page, (privacy) => privacy.listCrashes())).toEqual([]);
     expect(hits).toEqual([]);
+  });
+
+  test('another server\'s crash reports can\'t be listed, sent or deleted', async () => {
+    const profile = tempProfile('privacy');
+    const dir = path.join(profile, 'crash-reports');
+    mkdirSync(path.join(dir, 'reports'), { recursive: true });
+    noteCrashRun(dir, 'https://other.example', Date.now() - 60_000);
+    writeFileSync(path.join(dir, 'reports', 'theirs.dmp'), 'MDMP');
+    const { page } = await startInstance({ profile, privacy: { asked: true, crashReports: true, crashUploadUrl: `${collectorUrl}/upload` } });
+    expect(await bridge(page, (privacy) => privacy.listCrashes())).toEqual([]);
+    expect(await bridge(page, (privacy, id) => privacy.sendCrash(id), 'theirs')).toEqual({ ok: false, reason: 'not-found' });
+    await bridge(page, (privacy) => privacy.deleteCrashes());
+    expect(dumps(profile)).toHaveLength(1);
   });
 
   test('with no address set, the action says so and sends nothing', async () => {
