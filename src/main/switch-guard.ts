@@ -18,6 +18,8 @@ const DENIED: readonly RegExp[] = [
   /^devtools/,
   /^auto-open-devtools/,
   /^user-data-dir$/,
+  // macOS: a key anyone knows instead of the Keychain's.
+  /^use-mock-keychain$/,
   /^disk-cache-/,
   /^host-rules$/,
   /^host-resolver-rules$/,
