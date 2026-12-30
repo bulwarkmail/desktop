@@ -456,6 +456,30 @@ export function linkAddressLabel(url: string, max = 70): string {
   return escapeMenuLabel(text.length > keep ? `${text.slice(0, keep - 1)}…` : text);
 }
 
+/** The recipient addresses a mailto: link points to, decoded and without headers. */
+export function mailAddress(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'mailto:') return raw;
+    // In a mailto address a plus is part of the recipient, including in a to field.
+    const to = [...new URLSearchParams(url.search.replace(/\+/g, '%2B'))]
+      .filter(([key]) => key.toLowerCase() === 'to')
+      .map(([, value]) => value)
+      .filter(Boolean);
+    let head = url.pathname;
+    if (head) {
+      try {
+        head = decodeURIComponent(head);
+      } catch {
+        // Malformed percent-encoding: keep as written.
+      }
+    }
+    return [head, ...to].filter(Boolean).join(', ');
+  } catch {
+    return raw.replace(/^mailto:/i, '').split('?')[0];
+  }
+}
+
 export function linkOffersOpen(url: string, origin: string): boolean {
   try {
     const parsed = new URL(url);

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { appPathOfDeepLink, deepLinkFromArgv, deepLinkWindowKey, LinkRateLimit, parseDeepLink } from '../src/main/deep-link';
 import { AltTracker } from '../src/main/features/window-input';
-import { assignMnemonics, barItemsOf, escapeMenuLabel, findBarItem, holdsOsMenuLine, labelParts, lineMnemonics, linkAddressLabel, linkOffersOpen, pageBarMayRun, pdfFileName, pickSpellLanguages, safeFileName, safeImageName, shownAccelerator, tidySeparators, toMenuTemplate, windowMenuNames, type BarSourceItem } from '../src/main/menu-text';
+import { assignMnemonics, barItemsOf, escapeMenuLabel, findBarItem, holdsOsMenuLine, labelParts, lineMnemonics, linkAddressLabel, linkOffersOpen, mailAddress, pageBarMayRun, pdfFileName, pickSpellLanguages, safeFileName, safeImageName, shownAccelerator, tidySeparators, toMenuTemplate, windowMenuNames, type BarSourceItem } from '../src/main/menu-text';
 import { LABEL_KEY } from '../src/main/label-keys';
 import { accentHex, highContrastColours } from '../src/main/chrome-colours';
 import { nextInCycle, sumAnswers } from '../src/main/window-logic';
@@ -92,6 +92,14 @@ test.describe('the pure parts', () => {
     expect(linkOffersOpen('file:///C:/Windows/win.ini', origin)).toBe(false);
     expect(linkOffersOpen('javascript:alert(1)', origin)).toBe(false);
     expect(linkOffersOpen('https://user:pw@example.org/', origin)).toBe(false);
+  });
+
+  test('Copy address decodes only the recipients and keeps literal plus signs', () => {
+    expect(mailAddress('mailto:team%2Bsales%40example.org?subject=Hello')).toBe('team+sales@example.org');
+    expect(mailAddress('mailto:?To=a+b%40example.org&to=c%40example.org&body=text')).toBe('a+b@example.org, c@example.org');
+    expect(mailAddress('mailto:a%40example.org?to=b%2B1%40example.org')).toBe('a@example.org, b+1@example.org');
+    expect(mailAddress('mailto:bad%zz@example.org')).toBe('bad%zz@example.org');
+    expect(mailAddress('not-a-url')).toBe('not-a-url');
   });
 
   test('a link menu shows its address, with the host whole however long the rest is (#10)', () => {
@@ -1252,7 +1260,7 @@ test.describe('the app menu and windows', () => {
 
     test('a mail address copies as an address', async () => {
       await pickNext(app, 'Copy address');
-      await contextMenuAt({ linkURL: 'mailto:someone@example.org?subject=x' });
+      await contextMenuAt({ linkURL: 'mailto:someone%40example.org?subject=x' });
       expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('someone@example.org');
     });
 
