@@ -37,7 +37,6 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, screen, session as electronSession, type IpcMainEvent, type IpcMainInvokeEvent, type Session, type WebContents } from 'electron';
@@ -48,6 +47,7 @@ import { holdParent, parentHeldByHand } from './parent-hold';
 import { PDF_VIEWER } from './pdf-viewer-print';
 import { pdfFileName } from './menu-text';
 import { showMessageBox } from './message-box';
+import { replaceExport } from './replace-export';
 import { native } from './native';
 import type { WindowsPrintResult } from './native-loader';
 import { tellPdfNotSaved } from './print';
@@ -704,7 +704,7 @@ export class PrintPreviews {
       this.remember(choices);
       this.hide(preview);
       try {
-        await writeFile(answer.filePath, result.data);
+        await replaceExport(answer.filePath, result.data);
       } catch (error) {
         console.error('A PDF could not be saved:', error);
         this.close(preview, 'failed');

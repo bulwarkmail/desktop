@@ -23,6 +23,7 @@ import { app, dialog, type BrowserWindow, type WebContents } from 'electron';
 import { CHANNEL, type SaveAsBegin, type SaveAsResult } from '../../shared/bridge';
 import { appLockGate } from '../app-lock-gate';
 import { questionUp } from '../native-popups';
+import { replaceExport } from '../replace-export';
 import {
   cleanSaveRequest,
   MAX_SAVE_FILE_BYTES,
@@ -36,7 +37,7 @@ import { strings } from '../strings';
 import { takeUserGesture, watchUserGestures } from '../user-gesture';
 import type { LaunchHandle } from './os-launch';
 import type { OsHub } from './os-hub';
-import { writeMarkedFile } from './os-files';
+import { markFromInternet, writeMarkedFile } from './os-files';
 
 interface SaveSession {
   contents: WebContents;
@@ -160,7 +161,7 @@ export function setupSaveOpen(hub: OsHub, launch: LaunchHandle): SaveOpenHandle 
     if (!bytes || bytes.byteLength > MAX_SAVE_FILE_BYTES || appLockGate.locked) return false;
     try {
       // The user chose this name in the dialog, and said yes to replacing what was there.
-      if (session.file) await writeMarkedFile(session.file, bytes);
+      if (session.file) await replaceExport(session.file, bytes, markFromInternet);
       else await writeNumbered(session.folder!, session.names[index], bytes);
       session.progress.written();
       return true;
