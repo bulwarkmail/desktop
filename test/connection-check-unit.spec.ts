@@ -53,6 +53,12 @@ test.describe('checking an organisation address before the first run takes it', 
     expect(await checkInstance('https://example.com/', server({ 'https://example.com/api/config': () => json(BULWARK_CONFIG, 500) }))).toEqual({ ok: false, error: 'not_bulwark' });
   });
 
+  test('a stalled configuration body cannot keep signed-in windows waiting indefinitely', async () => {
+    const stalled: CheckFetch = async () => new Response(new ReadableStream());
+    const limit = new Promise<string>((resolve) => setTimeout(() => resolve('still waiting'), 1000));
+    expect(await Promise.race([findBasePath('https://example.org/mail/', stalled, 50), limit])).toBeNull();
+  });
+
   test('the path a webmail is under is told from a page of one at the root', async () => {
     const html = () => new Response('<!doctype html><title>Webmail</title>', { status: 200, headers: { 'content-type': 'text/html' } });
     const underPath = server({ 'https://example.org/mail/api/config': () => json(BULWARK_CONFIG) });

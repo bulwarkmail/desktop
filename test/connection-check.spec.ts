@@ -81,6 +81,36 @@ async function proxy(handler: RequestListener) {
   return { server, url: 'https://localhost:' + (server.address() as AddressInfo).port + '/mail/' };
 }
 
+test('a queued message waits for the signed-in path under a proxy', async () => {
+  let signedIn = false;
+  const { server, url } = await proxy((req, res) => {
+    if (req.url === '/mail/api/config') {
+      if (!signedIn) {
+        res.writeHead(407).end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      setTimeout(() => res.end(JSON.stringify({ appName: 'Mail', jmapServerUrl: '' })), 100);
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<style>:root{--titlebar-right-inset:0px}</style>Mail');
+  });
+  const profile = tempProfile('proxy-path');
+  const app = await launch(profile, '--instance=' + url, '--ignore-certificate-errors', 'bulwark://message/bookmark');
+  try {
+    const page = await shownPage(app);
+    signedIn = true;
+    await page.evaluate(() => (window as unknown as { bulwarkDesktop: { windows: { sessionReady(): void } } }).bulwarkDesktop.windows.sessionReady());
+    await expect.poll(() => app.windows().map((w) => w.url())).toContain(url + 'popout/message/bookmark?via=link');
+  } finally {
+    await app.close();
+    server.close();
+    server.closeAllConnections();
+    removeProfile(profile);
+  }
+});
+
 test('a completed proxy error shows recovery controls and retries the mail page on wake', async () => {
   let offline = true;
   const { server, url } = await proxy((_req, res) => {

@@ -652,24 +652,29 @@ async function bootInstance(instanceUrl: string, theme: ThemeController): Promis
   applyPermissionPolicy(session, origin);
   const windows = createWindowManager('instance', origin, session, theme, instanceUrl);
   const ctx: FeatureContext = { mode: 'instance', origin, session, state: stateFile, theme, windows, menu: menu!, zoom, showMain, openLink: openDeepLink, ...createChannels(origin) };
-  registerBridge(ctx, { origin });
+  // Once a page is there. It can still be the sign-in of a proxy in front, which answers for the
+  // webmail too: only when someone is signed in is "not under this path" the last word.
+  let pathFound = false;
+  let generation = 0;
+  windows.on('sessionEnded', () => { generation++; });
+  const findPath = async (signedIn: boolean) => {
+    if (pathFound) return true;
+    const current = generation;
+    const path = await findBasePath(instanceUrl, (url, init) => session.fetch(url, { ...init, cache: 'no-store' }));
+    // A logout or the last main window closing cancels the pending sign-in.
+    if (current !== generation) return false;
+    if (path !== null && !pathFound) {
+      pathFound = signedIn || path !== '';
+      windows.setBasePath(path);
+    }
+    return true;
+  };
+  registerBridge(ctx, { origin, beforeSessionReady: () => findPath(true) });
   setupFeatures(ctx);
   windows.on('created', ({ window }) => watchForFailedLoads(window, origin, instanceUrl));
   mainWindowAllowed = true;
   const main = windows.open({ type: 'main', url: takeResumeUrl(stateFile, 'instance', origin, Date.now()) ?? instanceUrl });
-  // Once a page is there. It can still be the sign-in of a proxy in front, which answers for the
-  // webmail too: only when someone is signed in is "not under this path" the last word.
-  let pathFound = false;
-  const findPath = (signedIn: boolean) => {
-    if (pathFound) return;
-    void findBasePath(instanceUrl, (url, init) => session.fetch(url, { ...init, cache: 'no-store' })).then((path) => {
-      if (path === null || pathFound) return;
-      pathFound = signedIn || path !== '';
-      windows.setBasePath(path);
-    });
-  };
-  main.webContents.once('did-finish-load', () => findPath(false));
-  windows.on('sessionReady', () => findPath(true));
+  main.webContents.once('did-finish-load', () => void findPath(false));
 }
 
 /** The first-run window, the same on every page. A small screen gets less, and the page scrolls. */

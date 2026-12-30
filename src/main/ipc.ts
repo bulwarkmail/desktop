@@ -44,6 +44,7 @@ export function senderAllowed(frame: WebFrameMain | null | undefined, origin: st
 export interface IpcOptions {
   origin: string;
   pluginPolicy?: PluginPolicyCheck;
+  beforeSessionReady?: () => Promise<boolean>;
 }
 
 export function createChannels(origin: string): Pick<FeatureContext, 'handle' | 'on'> {
@@ -131,7 +132,10 @@ export function registerBridge(ctx: FeatureContext, options: IpcOptions): void {
   ctx.on(CHANNEL.windowsSetMenuName, (_event, window, name) => {
     if (window && typeof name === 'string') windows.setMenuName(window, name);
   });
-  ctx.on(CHANNEL.windowsSessionReady, () => windows.emit('sessionReady'));
+  ctx.on(CHANNEL.windowsSessionReady, async (event) => {
+    if (options.beforeSessionReady && !(await options.beforeSessionReady())) return;
+    if (!event.sender.isDestroyed() && !windows.isQuitting()) windows.emit('sessionReady');
+  });
   ctx.on(CHANNEL.windowsSessionEnded, () => windows.emit('sessionEnded'));
   ctx.on(CHANNEL.windowsSpareReady, (_event, window) => {
     if (window) windows.spareReady(window);
