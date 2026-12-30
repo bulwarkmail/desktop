@@ -115,6 +115,32 @@ test.describe('the first-run pages', () => {
     expect(await calls(page)).toEqual([['answerPrivacy', null]]);
   });
 
+  for (const privacy of [true, false]) {
+    test('a failed save lets the user retry ' + (privacy ? 'the privacy answers' : 'the connection'), async ({ page }) => {
+      await open(page, { options: { askTelemetry: privacy, askCrashReports: privacy }, answer: { ok: true, next: privacy ? 'privacy' : 'finish' } });
+      await page.click('#choice-continue');
+      await page.fill('#url', 'mail.example.org');
+      if (privacy) {
+        await page.click('#server-continue');
+        await page.check('#telemetry');
+      }
+      await page.evaluate(() => {
+        const { bulwarkWelcome: bridge } = window as unknown as { bulwarkWelcome: { answerPrivacy: (answers: unknown) => Promise<unknown> } };
+        const retry = bridge.answerPrivacy;
+        bridge.answerPrivacy = async () => {
+          bridge.answerPrivacy = retry;
+          throw new Error('disk full');
+        };
+      });
+      const button = page.locator(privacy ? '#privacy-continue' : '#server-continue');
+      await button.click();
+      await expect(button).toBeEnabled({ timeout: 2000 });
+      await expect(page.getByRole('alert').filter({ hasText: text.saveError })).toBeVisible({ timeout: 2000 });
+      await button.click();
+      expect((await calls(page)).at(-1)).toEqual(['answerPrivacy', privacy ? { telemetry: true, crashReports: false } : null]);
+    });
+  }
+
   test('Back works on every page and keeps what was typed and ticked', async ({ page }) => {
     await open(page);
     await page.click('#choice-continue');

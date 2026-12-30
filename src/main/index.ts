@@ -768,27 +768,40 @@ function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { 
     }
     // Kept until the last answer: closing the window here leaves the first run still to do.
     const mode = choice.mode as Mode;
-    const finish = async () => {
-      stateFile.data.mode = mode;
-      if (instanceUrl) stateFile.data.instanceUrl = instanceUrl;
-      stateFile.data.askConnection = undefined;
-      stateFile.data.askConnectionPage = undefined;
-      stateFile.data.previousConnection = undefined;
-      stateFile.save();
-      ipcMain.removeHandler(CHANNEL.welcomeChoose);
-      ipcMain.removeHandler(CHANNEL.welcomePrivacy);
-      await boot(theme);
-      window.destroy();
-      return { ok: true };
-    };
     // Even without a privacy step, only the page knows if the user still wants this choice.
     const askPrivacy = questions.telemetry || questions.crashReports;
     ipcMain.removeHandler(CHANNEL.welcomePrivacy);
     ipcMain.handle(CHANNEL.welcomePrivacy, async (answerEvent, answers: { telemetry?: unknown; crashReports?: unknown }) => {
       if (answerEvent.sender !== window.webContents || !answerEvent.senderFrame?.url.startsWith('data:')) throw new Error('Not allowed');
       if (thisChoice !== latestChoice) return { ok: false, error: 'superseded' };
-      if (askPrivacy) privacy.answerFirstRun(answers ?? {});
-      return finish();
+      const { data } = stateFile;
+      const previous = {
+        mode: data.mode,
+        instanceUrl: data.instanceUrl,
+        askConnection: data.askConnection,
+        askConnectionPage: data.askConnectionPage,
+        previousConnection: data.previousConnection,
+        privacy: data.privacy ? { ...data.privacy } : undefined,
+      };
+      data.mode = mode;
+      if (instanceUrl) data.instanceUrl = instanceUrl;
+      data.askConnection = undefined;
+      data.askConnectionPage = undefined;
+      data.previousConnection = undefined;
+      try {
+        // Saving the answers writes the whole state, including the connection.
+        if (askPrivacy) privacy.answerFirstRun(answers ?? {});
+        else stateFile.save();
+      } catch (error) {
+        // The state file retries later, even if the user has since gone back.
+        Object.assign(data, previous);
+        throw error;
+      }
+      ipcMain.removeHandler(CHANNEL.welcomeChoose);
+      ipcMain.removeHandler(CHANNEL.welcomePrivacy);
+      await boot(theme).catch(startupFailed);
+      if (!window.isDestroyed()) window.destroy();
+      return { ok: true };
     });
     return { ok: true, next: askPrivacy ? 'privacy' : 'finish' };
   });
@@ -1184,11 +1197,13 @@ if (gotLock) {
     await boot(theme);
     policies.watch();
     watchPolicyForRestart();
-  }).catch((error) => {
-    console.error(error);
-    // Native on purpose: the start failed, and nothing of the app's can be shown.
-    dialog.showErrorBox('Bulwark', String(error instanceof Error ? error.message : error));
-    app.exit(1);
-  });
+  }).catch(startupFailed);
+}
+
+function startupFailed(error: unknown): void {
+  console.error(error);
+  // Native on purpose: the start failed, and nothing of the app's can be shown.
+  dialog.showErrorBox('Bulwark', String(error instanceof Error ? error.message : error));
+  app.exit(1);
 }
 
