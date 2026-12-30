@@ -1058,20 +1058,29 @@ export function setupEdit(hub: OsHub): EditHandle {
   ctx.handle(CHANNEL.editSettle, async () => {
     if (hub.locked) return [];
     await settle();
-    // A failed read or an incomplete save leaves the previous version in the list.
-    const current = await Promise.all([...sessions.values()].map(async (session) => {
-      const { record } = session;
-      if (record.origin !== origin || record.closing) return true;
-      let info;
-      try {
-        info = await stat(fileOf(record));
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code === 'ENOENT';
-      }
-      return !sessions.has(record.id) || (!session.checking && !session.heldStat && info.size === session.seenSize && info.mtimeMs === session.seenMtime);
-    }));
-    if (current.includes(false)) throw new Error('busy');
-    return list();
+    if (hub.locked) return [];
+    // A failed read or an incomplete save leaves the previous version on the session, so
+    // mark only that session out of date instead of blocking unrelated drafts.
+    const snapshots = await Promise.all([...sessions.values()]
+      .filter(({ record }) => record.origin === origin)
+      .map(async (session): Promise<EditSession | null> => {
+        const { record } = session;
+        if (record.closing) return view(session);
+        let info;
+        try {
+          info = await stat(fileOf(record));
+        } catch (error) {
+          if (!sessions.has(record.id)) return null;
+          const current = view(session);
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !session.checking && !session.heldStat) return current;
+          return { ...current, changed: true, hash: '' };
+        }
+        if (!sessions.has(record.id)) return null;
+        const current = view(session);
+        const verified = !session.checking && !session.heldStat && info.size === session.seenSize && info.mtimeMs === session.seenMtime;
+        return verified ? current : { ...current, changed: true, hash: '' };
+      }));
+    return hub.locked ? [] : snapshots.filter((item): item is EditSession => item !== null);
   });
   ctx.handle(CHANNEL.editRead, (_event, _window, id) => read(id));
   ctx.handle(CHANNEL.editTaken, (_event, _window, id, hash) => taken(id, hash));

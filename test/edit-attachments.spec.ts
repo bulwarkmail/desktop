@@ -14,7 +14,7 @@ import { fakeOsIntegration, launch, launchStandalone, removeProfile, shownPage, 
  * test/edit-attachments-mail.spec.ts.
  */
 
-interface SessionView { id: string; name: string; account: string; source: string; changed: boolean; version: number; claimed: boolean; held: boolean; savedAs: boolean; lastChance: boolean }
+interface SessionView { id: string; name: string; account: string; source: string; changed: boolean; version: number; hash: string; claimed: boolean; held: boolean; savedAs: boolean; lastChance: boolean }
 interface ReadResult { ok: boolean; reason?: string; name?: string; data?: number[]; hash?: string }
 interface Answer { ok: boolean; id?: string; reason?: string; reopened?: boolean; ticket?: string; open?: string }
 
@@ -499,11 +499,21 @@ test.describe('in the app', () => {
     }
   });
 
-  test('settling refuses to confirm the previous version of an incomplete save', async () => {
+  test('settling marks only an incomplete save out of date without blocking unrelated attachments', async () => {
     const { app, page } = started;
-    const { id } = await startEdit(app, { name: 'report.docx', bytes: [...wholeZip()] });
-    writeFileSync(fileIn(profile, id!), 'unfinished');
-    await expect(call(page, 'settle')).rejects.toThrow(/busy/);
+    const clean = await startEdit(app, { key: 'k-clean', name: 'notes.txt', text: 'ready' });
+    const broken = await startEdit(app, { key: 'k-broken', name: 'report.docx', bytes: [...wholeZip()] });
+    const before = await list(page);
+    const cleanBefore = before.find((s) => s.id === clean.id)!;
+    const brokenBefore = before.find((s) => s.id === broken.id)!;
+    writeFileSync(fileIn(profile, broken.id!), 'unfinished');
+
+    const settled = await call(page, 'settle');
+    expect(settled.find((s) => s.id === clean.id)).toMatchObject({ changed: false, version: 0, hash: cleanBefore.hash });
+    expect(settled.find((s) => s.id === broken.id)).toMatchObject({ changed: true, version: 0, hash: '' });
+    expect(brokenBefore.hash).not.toBe('');
+    expect((await list(page)).find((s) => s.id === broken.id)).toMatchObject({ changed: false, version: 0, hash: brokenBefore.hash });
+    expect(await readBack(page, broken.id!)).toMatchObject({ ok: false, reason: 'busy' });
   });
 
   test('Edit on the same attachment again opens the same file and keeps its edits', async () => {
