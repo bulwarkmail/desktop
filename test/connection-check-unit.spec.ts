@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test';
+import WELCOME from '../src/pages/welcome-strings.json' with { type: 'json' };
 import { checkInstance, configUrls, findBasePath, looksLikeBulwarkConfig, sentTo, type CheckFetch } from '../src/main/instance-check';
 import { changeConnectionUrl, isGatewayFailure, LOAD_ERROR_TEXT, loadErrorPage, loadErrorTextFor, noteLoadErrorPage, retryTarget, showsLoadError, showsLoadErrorPage } from '../src/main/load-error';
 
-const LANGUAGES = ['ar', 'ca', 'cs', 'da', 'de', 'en', 'es', 'et', 'fa', 'fr', 'he', 'hu', 'it', 'ja', 'ko', 'lv', 'mn', 'nb', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'th', 'tr', 'uk', 'vi', 'zh', 'zh-TW'];
+const LANGUAGES = Object.keys(WELCOME);
 const BULWARK_CONFIG = { appName: 'Webmail', jmapServerUrl: 'https://mail.example.org', oauthEnabled: false };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -196,7 +197,7 @@ test.describe('the page for a server that does not load', () => {
     expect(showsLoadErrorPage(contents, page)).toBe(false);
   });
 
-  test('is in all 30 languages, none left in English', () => {
+  test('is in all welcome page languages, none left in English', () => {
     expect(Object.keys(LOAD_ERROR_TEXT).sort()).toEqual([...LANGUAGES].sort());
     for (const language of LANGUAGES) {
       const text = LOAD_ERROR_TEXT[language];
@@ -209,7 +210,8 @@ test.describe('the page for a server that does not load', () => {
     }
     expect(loadErrorTextFor('de-AT')).toBe(LOAD_ERROR_TEXT.de);
     expect(loadErrorTextFor('zh-Hant-HK')).toBe(LOAD_ERROR_TEXT['zh-TW']);
-    expect(loadErrorTextFor('nn')).toBe(LOAD_ERROR_TEXT.nb);
+    expect(loadErrorTextFor('nn-NO')).toBe(LOAD_ERROR_TEXT.nn);
+    expect(loadErrorTextFor('no-NO')).toBe(LOAD_ERROR_TEXT.nb);
     expect(loadErrorTextFor('xx')).toBe(LOAD_ERROR_TEXT.en);
   });
 });

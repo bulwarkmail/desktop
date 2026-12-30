@@ -1,5 +1,5 @@
 /**
- * The keystore's native questions, in the webmail's 30 languages. They live here and not in
+ * The keystore's native questions, in the webmail's languages. They live here and not in
  * the labels a page sends (strings.ts, `shell.setLanguages`): a same-origin plugin can reach
  * that call, and could reword the very question that asks whether it may use a key.
  * No Electron in this file, so plain Node tests read it.
@@ -723,6 +723,98 @@ export const KEYSTORE_TEXT: Record<string, KeystoreText> = {
     permission: '使用這部電腦上的憑證',
     newPermissions: '此版本新增:',
   },
+  el: {
+    allow: 'Να επιτραπεί',
+    allowSession: 'Να επιτραπεί για αυτή τη συνεδρία',
+    allowTimed: 'Να επιτραπεί για 15 λεπτά',
+    allowAlways: 'Να επιτρέπεται πάντα',
+    allowOnce: 'Να επιτραπεί μία φορά',
+    deny: 'Απόρριψη',
+    thisApp: 'αυτή την εφαρμογή',
+    firstUseTitle: 'Να επιτραπεί σε {who} να χρησιμοποιεί πιστοποιητικά σε αυτόν τον υπολογιστή;',
+    firstUseDetail: 'Ο διακομιστής {who} και τα πρόσθετά του θα μπορούν τότε να ζητούν να υπογράφουν και να αποκρυπτογραφούν email με τα πιστοποιητικά και τις έξυπνες κάρτες σας. Θα ερωτηθείτε ξανά πριν χρησιμοποιηθεί κάποιο πιστοποιητικό. Μπορείτε να το ανακαλέσετε στις ρυθμίσεις.',
+    listTitle: 'Να επιτραπεί σε {who} να βλέπει τα πιστοποιητικά σας;',
+    listDetail: 'Λαμβάνει τα ονόματα και τα στοιχεία των πιστοποιητικών σε αυτόν τον υπολογιστή που μπορούν να χρησιμοποιηθούν για email, όχι τα ιδιωτικά κλειδιά. Μπορεί να το ζητά ένα πρόσθετο.',
+    signTitle: 'Να επιτραπεί σε {who} να υπογράφει με το πιστοποιητικό σας;',
+    signDetail: 'Λαμβάνει μία υπογραφή στο όνομά σας. Μπορεί να το ζητά ένα πρόσθετο. Επιτρέψτε το μόνο αν στέλνετε υπογεγραμμένο email αυτή τη στιγμή.',
+    unwrapTitle: 'Να επιτραπεί σε {who} να αποκρυπτογραφεί με το πιστοποιητικό σας;',
+    unwrapDetail: 'Θα μπορούσε να διαβάσει email που έχουν κρυπτογραφηθεί για αυτό το πιστοποιητικό. Μπορεί να το ζητά ένα πρόσθετο. Επιτρέψτε το μόνο αν μόλις ζητήσατε να ανοίξετε ένα κρυπτογραφημένο email.',
+    certificate: 'Πιστοποιητικό: {subject}',
+    issued: 'Εκδόθηκε από {issuer}, ισχύει έως {date}',
+    overRate: 'Χρησιμοποιήθηκε πολύ συχνά το τελευταίο λεπτό.',
+    perOperation: 'Αυτό το πιστοποιητικό μπορεί να κάνει περισσότερα από email, όπως σύνδεση αλλού, οπότε ερωτάστε κάθε φορά.',
+    permission: 'Χρήση πιστοποιητικών σε αυτόν τον υπολογιστή',
+    newPermissions: 'Νέο σε αυτή την έκδοση:',
+  },
+  nn: {
+    allow: 'Tillat',
+    allowSession: 'Tillat i denne økta',
+    allowTimed: 'Tillat i 15 minutt',
+    allowAlways: 'Tillat alltid',
+    allowOnce: 'Tillat éin gong',
+    deny: 'Avslå',
+    thisApp: 'denne appen',
+    firstUseTitle: 'Skal {who} få bruke sertifikat på denne datamaskina?',
+    firstUseDetail: 'Tenaren {who} og programtillegga hans kan då be om å signere og dekryptere e-post med sertifikata og smartkorta dine. Du vert spurd igjen før eit sertifikat vert brukt. Du kan trekkje dette tilbake i innstillingane.',
+    listTitle: 'Skal {who} få sjå sertifikata dine?',
+    listDetail: 'Han får namn og opplysningar om sertifikata på denne datamaskina som kan brukast til e-post, ikkje dei private nøklane. Kanskje er det eit programtillegg som spør.',
+    signTitle: 'Skal {who} få signere med sertifikatet ditt?',
+    signDetail: 'Han får éin signatur i ditt namn. Kanskje er det eit programtillegg som spør. Tillat dette berre dersom du sender signert e-post akkurat no.',
+    unwrapTitle: 'Skal {who} få dekryptere med sertifikatet ditt?',
+    unwrapDetail: 'Han kan lese e-post som er kryptert til dette sertifikatet. Kanskje er det eit programtillegg som spør. Tillat dette berre dersom du nett bad om å opne kryptert e-post.',
+    certificate: 'Sertifikat: {subject}',
+    issued: 'Utferda av {issuer}, gyldig til {date}',
+    overRate: 'Han har brukt dette svært ofte det siste minuttet.',
+    perOperation: 'Dette sertifikatet kan meir enn e-post, til dømes logge deg på andre stader, så du vert spurd kvar gong.',
+    permission: 'Bruke sertifikat på denne datamaskina',
+    newPermissions: 'Nytt i denne versjonen:',
+  },
+  sl: {
+    allow: 'Dovoli',
+    allowSession: 'Dovoli za to sejo',
+    allowTimed: 'Dovoli za 15 minut',
+    allowAlways: 'Vedno dovoli',
+    allowOnce: 'Dovoli enkrat',
+    deny: 'Zavrni',
+    thisApp: 'ta aplikacija',
+    firstUseTitle: 'Dovoliti, da {who} uporablja potrdila v tem računalniku?',
+    firstUseDetail: 'Strežnik {who} in njegovi vtičniki bodo lahko nato prosili za podpisovanje in dešifriranje pošte z vašimi potrdili in pametnimi karticami. Pred uporabo potrdila vas bomo znova vprašali. To lahko prekličete v nastavitvah.',
+    listTitle: 'Dovoliti, da {who} vidi vaša potrdila?',
+    listDetail: 'Prejme imena in podatke potrdil v tem računalniku, ki jih je mogoče uporabiti za pošto, ne pa zasebnih ključev. Morda sprašuje vtičnik.',
+    signTitle: 'Dovoliti, da {who} podpiše z vašim potrdilom?',
+    signDetail: 'Prejme en podpis v vašem imenu. Morda sprašuje vtičnik. To dovolite le, če prav zdaj pošiljate podpisano pošto.',
+    unwrapTitle: 'Dovoliti, da {who} dešifrira z vašim potrdilom?',
+    unwrapDetail: 'Lahko bi prebral pošto, šifrirano za to potrdilo. Morda sprašuje vtičnik. To dovolite le, če ste pravkar prosili za odprtje šifrirane pošte.',
+    certificate: 'Potrdilo: {subject}',
+    issued: 'Izdajatelj: {issuer}, veljavno do {date}',
+    overRate: 'V zadnji minuti je bilo to uporabljeno zelo pogosto.',
+    perOperation: 'To potrdilo omogoča več kot samo pošto, na primer prijavo drugje, zato vas vprašamo vsakič.',
+    permission: 'Uporaba potrdil v tem računalniku',
+    newPermissions: 'Novo v tej različici:',
+  },
+  sv: {
+    allow: 'Tillåt',
+    allowSession: 'Tillåt under den här sessionen',
+    allowTimed: 'Tillåt i 15 minuter',
+    allowAlways: 'Tillåt alltid',
+    allowOnce: 'Tillåt en gång',
+    deny: 'Neka',
+    thisApp: 'den här appen',
+    firstUseTitle: 'Låta {who} använda certifikat på den här datorn?',
+    firstUseDetail: 'Servern {who} och dess insticksprogram kan då be om att signera och dekryptera e-post med dina certifikat och smartkort. Du tillfrågas igen innan ett certifikat används. Du kan återkalla det i inställningarna.',
+    listTitle: 'Låta {who} se dina certifikat?',
+    listDetail: 'Den får namn och uppgifter om certifikaten på den här datorn som kan användas för e-post, inte de privata nycklarna. Det kan vara ett insticksprogram som frågar.',
+    signTitle: 'Låta {who} signera med ditt certifikat?',
+    signDetail: 'Den får en signatur i ditt namn. Det kan vara ett insticksprogram som frågar. Tillåt bara detta om du skickar signerad e-post just nu.',
+    unwrapTitle: 'Låta {who} dekryptera med ditt certifikat?',
+    unwrapDetail: 'Den kan läsa e-post som är krypterad för det här certifikatet. Det kan vara ett insticksprogram som frågar. Tillåt bara detta om du nyss bad om att öppna krypterad e-post.',
+    certificate: 'Certifikat: {subject}',
+    issued: 'Utfärdat av {issuer}, giltigt till {date}',
+    overRate: 'Det har använts mycket ofta under den senaste minuten.',
+    perOperation: 'Det här certifikatet kan mer än e-post, som att logga in dig på andra ställen, så du får frågan varje gång.',
+    permission: 'Använda certifikat på den här datorn',
+    newPermissions: 'Nytt i den här versionen:',
+  },
 };
 
 export function fillKeystoreText(text: string, values: Record<string, string>): string {
@@ -734,6 +826,6 @@ export function keystoreTextFor(language: string): KeystoreText {
   const lower = language.toLowerCase();
   if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo' || lower.startsWith('zh-hant')) return KEYSTORE_TEXT['zh-TW'];
   const base = lower.split(/[-_]/)[0];
-  if (base === 'no' || base === 'nn') return KEYSTORE_TEXT.nb;
+  if (base === 'no') return KEYSTORE_TEXT.nb;
   return Object.hasOwn(KEYSTORE_TEXT, base) ? KEYSTORE_TEXT[base] : KEYSTORE_TEXT.en;
 }

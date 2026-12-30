@@ -1,5 +1,5 @@
 /**
- * The warning before developer tools come on, in the webmail's 30 languages. Kept here, not in
+ * The warning before developer tools come on, in the webmail's languages. Kept here, not in
  * the labels a page sends (strings.ts, `shell.setLanguages`): a same-origin plugin can reach that
  * call, and could reword the very warning that asks whether it may read everything.
  * No Electron in this file, so plain Node tests read it.
@@ -193,6 +193,30 @@ export const DEVTOOLS_TEXT: Record<string, DevToolsText> = {
     turnOn: '開啟',
     cancel: '取消',
   },
+  el: {
+    title: 'Ενεργοποίηση των εργαλείων προγραμματιστή;',
+    detail: 'Οποιοσδήποτε βρίσκεται σε αυτό το πληκτρολόγιο θα μπορεί τότε να ανοίξει τα εργαλεία προγραμματιστή και να διαβάσει τα πάντα στην εφαρμογή: τα email σας, τις επαφές σας και τους κωδικούς πρόσβασης που κρατά η εφαρμογή στη μνήμη. Ενεργοποιήστε το μόνο όσο το χρειάζεστε. Απενεργοποιείται ξανά όταν κλειδώνει η εφαρμογή.',
+    turnOn: 'Ενεργοποίηση',
+    cancel: 'Ακύρωση',
+  },
+  nn: {
+    title: 'Slå på utviklarverktøy?',
+    detail: 'Då kan alle ved dette tastaturet opne utviklarverktøya og lese alt i appen: e-posten din, kontaktane dine og passorda appen har i minnet. Slå dette på berre medan du treng det. Det vert slått av igjen når appen vert låst.',
+    turnOn: 'Slå på',
+    cancel: 'Avbryt',
+  },
+  sl: {
+    title: 'Vklopiti orodja za razvijalce?',
+    detail: 'Vsakdo za to tipkovnico bo lahko nato odprl orodja za razvijalce in prebral vse v aplikaciji: vašo pošto, stike in gesla, ki jih aplikacija hrani v pomnilniku. To vklopite samo za čas, ko potrebujete. Ko se aplikacija zaklene, se znova izklopi.',
+    turnOn: 'Vklopi',
+    cancel: 'Prekliči',
+  },
+  sv: {
+    title: 'Slå på utvecklarverktyg?',
+    detail: 'Alla vid det här tangentbordet kan då öppna utvecklarverktygen och läsa allt i appen: din e-post, dina kontakter och lösenorden som appen håller i minnet. Slå bara på det medan du behöver det. Det stängs av igen när appen låses.',
+    turnOn: 'Slå på',
+    cancel: 'Avbryt',
+  },
 };
 
 /** The language's own, or its region's, or English. */
@@ -200,6 +224,6 @@ export function devToolsTextFor(language: string): DevToolsText {
   const lower = language.toLowerCase();
   if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo' || lower.startsWith('zh-hant')) return DEVTOOLS_TEXT['zh-TW'];
   const base = lower.split(/[-_]/)[0];
-  if (base === 'no' || base === 'nn') return DEVTOOLS_TEXT.nb;
+  if (base === 'no') return DEVTOOLS_TEXT.nb;
   return Object.hasOwn(DEVTOOLS_TEXT, base) ? DEVTOOLS_TEXT[base] : DEVTOOLS_TEXT.en;
 }

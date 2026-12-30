@@ -319,7 +319,7 @@ export function toMenuTemplate(items: unknown, onPick: (id: string) => void): Me
 /** Where a bare language is mostly written, when the OS names no region for it. */
 const USUAL_REGION: Record<string, string> = {
   ar: 'SA', ca: 'ES', cs: 'CZ', da: 'DK', el: 'GR', en: 'US', et: 'EE', fa: 'IR', he: 'IL', ja: 'JP',
-  ko: 'KR', nb: 'NO', pt: 'BR', sl: 'SI', sr: 'RS', sv: 'SE', uk: 'UA', vi: 'VN', zh: 'CN',
+  ko: 'KR', nb: 'NO', nn: 'NO', pt: 'BR', sl: 'SI', sr: 'RS', sv: 'SE', uk: 'UA', vi: 'VN', zh: 'CN',
 };
 
 const LANGUAGE_TAG = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;

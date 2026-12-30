@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
+import WELCOME from '../src/pages/welcome-strings.json' with { type: 'json' };
 import type { ConsentQuestion } from '../src/main/keystore-consent';
 import { keystoreDialog } from '../src/main/keystore-dialog';
 import { fillKeystoreText, KEYSTORE_TEXT, keystoreTextFor, type KeystoreText } from '../src/main/keystore-strings';
@@ -8,7 +9,7 @@ import { LABEL_KEY } from '../src/main/label-keys';
 
 /** What the native question says. The consent decisions are in keystore-consent.spec.ts. */
 
-const LOCALES = ['ar', 'ca', 'cs', 'da', 'de', 'en', 'es', 'et', 'fa', 'fr', 'he', 'hu', 'it', 'ja', 'ko', 'lv', 'mn', 'nb', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'th', 'tr', 'uk', 'vi', 'zh', 'zh-TW'];
+const LOCALES = Object.keys(WELCOME);
 const en = KEYSTORE_TEXT.en;
 const INTERNAL = 'https://app.bulwark.localhost';
 const INSTANCE = 'https://mail.example.org';
@@ -110,6 +111,8 @@ test('nothing is left in English outside English', () => {
 });
 
 test('the language comes from its tag, and German says Sie', () => {
+  expect(keystoreTextFor('nn-NO')).toBe(KEYSTORE_TEXT.nn);
+  expect(keystoreTextFor('no-NO')).toBe(KEYSTORE_TEXT.nb);
   expect(keystoreTextFor('de-AT')).toBe(KEYSTORE_TEXT.de);
   expect(keystoreTextFor('zh-Hant-HK')).toBe(KEYSTORE_TEXT['zh-TW']);
   expect(keystoreTextFor('zh-TW')).toBe(KEYSTORE_TEXT['zh-TW']);
