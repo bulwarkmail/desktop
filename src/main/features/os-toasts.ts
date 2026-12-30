@@ -162,7 +162,7 @@ export function setupToasts(hub: OsHub, attention: () => void): ToastHandle {
     setTimeout(() => showNotice(text.replyLostTitle, text.replyLostBody), 3000).unref?.();
   }
 
-  const present = (request: OsNotification): Promise<boolean> => {
+  const present = async (request: OsNotification, reservedAt: number): Promise<boolean> => {
     const toast = hub.locked
       ? {
           title: strings().toastLockedTitle,
@@ -208,13 +208,20 @@ export function setupToasts(hub: OsHub, attention: () => void): ToastHandle {
         clearTimeout(waiting);
         resolve(true);
       });
-      notification.on('failed', (_event, error) => {
+      const failed = (error: unknown) => {
         console.warn('Notification failed:', error);
         forget();
         clearTimeout(waiting);
+        // The OS may report the failure after our wait has ended.
+        if (seen.get(request.id) === reservedAt) seen.delete(request.id);
         resolve(false);
-      });
-      notification.show();
+      };
+      notification.once('failed', (_event, error) => failed(error));
+      try {
+        notification.show();
+      } catch (error) {
+        failed(error);
+      }
     });
   };
 
@@ -225,7 +232,6 @@ export function setupToasts(hub: OsHub, attention: () => void): ToastHandle {
     const now = Date.now();
     for (const [key, at] of seen) if (now - at > REPEAT_MS) seen.delete(key);
     if (seen.has(request.id)) return { shown: false, reason: 'duplicate', playSound: false };
-    seen.set(request.id, now);
     // An Undo answers what the user just did in a window that has gone: no pause or
     // quiet hours holds it back, and the main window in front doesn't say it instead.
     const answer = request.kind === 'undo';
@@ -233,6 +239,7 @@ export function setupToasts(hub: OsHub, attention: () => void): ToastHandle {
     if (answer && hub.locked) return { shown: false, reason: 'failed', playSound: false };
     if (!answer && hub.pausedUntil() !== null) return { shown: false, reason: 'paused', playSound: false };
     if (!answer && inQuietHours(hub.settings(), new Date())) return { shown: false, reason: 'quiet-hours', playSound: false };
+    seen.set(request.id, now);
     const quiet = (await focusAssist()) !== 'off';
     const playSound = !!request.sound && !quiet && process.platform !== 'darwin';
     // In front of the user the app says it itself, which only the main window does:
@@ -241,11 +248,15 @@ export function setupToasts(hub: OsHub, attention: () => void): ToastHandle {
     if (!answer && focused && focused === hub.ctx.windows.mainWindow() && focused.isVisible()) return { shown: false, reason: 'focused', playSound };
     if (!toastLimit.allow(Date.now())) {
       // Not shown, so the same one may come again.
-      seen.delete(request.id);
+      if (seen.get(request.id) === now) seen.delete(request.id);
       return { shown: false, reason: 'failed', playSound: false };
     }
     // In Do Not Disturb Windows keeps it in the Action Center without a banner.
-    if (!(await present(request))) return { shown: false, reason: 'failed', playSound };
+    const delivered = await present(request, now).catch(() => {
+      if (seen.get(request.id) === now) seen.delete(request.id);
+      return false;
+    });
+    if (!delivered) return { shown: false, reason: 'failed', playSound };
     if (request.attention && !quiet) attention();
     return { shown: true, playSound };
   };

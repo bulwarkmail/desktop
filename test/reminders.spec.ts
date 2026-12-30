@@ -14,6 +14,7 @@ async function record(app: ElectronApplication): Promise<void> {
   await app.evaluate(({ BrowserWindow, Notification }) => {
     const g = globalThis as unknown as { __shown: Toast[] };
     g.__shown = [];
+    Notification.isSupported = () => true;
     Notification.prototype.show = function show(this: Electron.Notification) {
       g.__shown.push({ title: this.title, body: this.body, toastXml: this.toastXml });
     };
@@ -125,9 +126,30 @@ test.describe('reminder toasts', () => {
     await running.page.evaluate(() => (window as unknown as { bulwarkDesktop: { os: { setPaused: (u: number) => void } } }).bulwarkDesktop.os.setPaused(Date.now() + 3_600_000));
     await expect.poll(() => running.app.evaluate(() => (globalThis as unknown as { __bulwarkOs: { hub: { pausedUntil: () => number | null } } }).__bulwarkOs.hub.pausedUntil())).not.toBeNull();
     expect(await notify(running.page, REMINDER)).toEqual({ shown: false, reason: 'paused', playSound: false });
-    await running.page.evaluate(() => (window as unknown as { bulwarkDesktop: { os: { setPaused: (u: null) => void; setSettings: (s: unknown) => Promise<unknown> } } }).bulwarkDesktop.os.setPaused(null));
-    await running.page.evaluate(() => (window as unknown as { bulwarkDesktop: { os: { setSettings: (s: unknown) => Promise<unknown> } } }).bulwarkDesktop.os.setSettings({ quietHoursEnabled: true, quietHoursStart: '00:00', quietHoursEnd: '23:59' }));
-    expect(await notify(running.page, { ...REMINDER, id: 'reminder:two' })).toEqual({ shown: false, reason: 'quiet-hours', playSound: false });
+    const setQuiet = (enabled: boolean) => running.page.evaluate((quietHoursEnabled) => {
+      const os = (window as unknown as { bulwarkDesktop: { os: { setSettings: (s: unknown) => Promise<unknown> } } }).bulwarkDesktop.os;
+      const hour = (offset: number) => `${String((new Date().getHours() + offset + 24) % 24).padStart(2, '0')}:00`;
+      return os.setSettings({ quietHoursEnabled, quietHoursStart: hour(-1), quietHoursEnd: hour(2) });
+    }, enabled);
+    await running.page.evaluate(() => (window as unknown as { bulwarkDesktop: { os: { setPaused: (u: null) => void } } }).bulwarkDesktop.os.setPaused(null));
+    await setQuiet(true);
+    expect(await notify(running.page, REMINDER)).toEqual({ shown: false, reason: 'quiet-hours', playSound: false });
     expect(await shown(running.app)).toEqual([]);
+    await setQuiet(false);
+    expect(await notify(running.page, REMINDER)).toMatchObject({ shown: true });
+    expect(await notify(running.page, REMINDER)).toMatchObject({ reason: 'duplicate' });
+  });
+
+  test('a failed notification can be retried under the same ID', async () => {
+    await running.app.evaluate(({ Notification }) => {
+      const show = Notification.prototype.show;
+      Notification.prototype.show = function (this: Electron.Notification) {
+        Notification.prototype.show = show;
+        this.emit('failed', {}, 'unavailable');
+      };
+    });
+    expect(await notify(running.page, REMINDER)).toMatchObject({ shown: false, reason: 'failed' });
+    expect(await notify(running.page, REMINDER)).toMatchObject({ shown: true });
+    expect(await shown(running.app)).toHaveLength(1);
   });
 });
