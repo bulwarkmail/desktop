@@ -225,7 +225,8 @@ export class WindowManager extends EventEmitter<{
       this.storeSession();
     });
     const { state } = options;
-    this.savedSession = state.data.restoreWindows === false ? [] : (state.data.session ?? []);
+    this.savedSession = state.data.restoreWindows === false ? [] :
+      (state.data.session ?? []).filter((entry) => urlOfOrigin(entry.url, options.origin));
     if (state.data.restoreWindows === false && state.data.session) {
       delete state.data.session;
       state.touch();
@@ -1035,7 +1036,9 @@ export class WindowManager extends EventEmitter<{
     // With the setting off nothing is written. Before the restore, the old list stands.
     const { state } = this.options;
     if (state.data.restoreWindows === false || (this.savedSession.length > 0 && !this.restoring)) return;
-    state.data.session = [...this.sessionWindows(), ...this.savedSession];
+    // Keep what other connections left open, unless a wipe has removed it since startup.
+    const others = (state.data.session ?? []).filter((entry) => !urlOfOrigin(entry.url, this.options.origin));
+    state.data.session = [...others, ...this.sessionWindows(), ...this.savedSession];
     state.touch();
   }
 

@@ -1889,6 +1889,25 @@ test.describe('coming back after a crash', () => {
     }
   });
 
+  test('restoring and closing mail keeps another connection\'s windows', async () => {
+    const profile = tempProfile('other-connection');
+    const other = { type: 'message', url: 'https://other.example/popout/message/keep' };
+    seedSession(profile, { session: [other, { type: 'message', url: APP_ORIGIN + '/popout/message/here' }] });
+    const { app, page } = await launchStandalone(profile);
+    try {
+      await waitForLogin(page);
+      await sessionReady(page);
+      await expect.poll(() => windowCount(app)).toBe(2);
+      await app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows().sort((a, b) => b.id - a.id)[0].close();
+      });
+      await expect.poll(() => readState(profile).session).toEqual([other]);
+    } finally {
+      await app.close();
+      removeProfile(profile);
+    }
+  });
+
   test('a quit before anyone signed in keeps what was to come back', async () => {
     const profile = tempProfile('early');
     seedSession(profile);
