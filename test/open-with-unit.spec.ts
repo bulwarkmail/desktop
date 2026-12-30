@@ -142,7 +142,7 @@ test.describe('the Windows registration for Open with', () => {
     const removed = [...nsis.matchAll(/DeleteRegValue HKCU "Software\\Classes\\(\.[a-z0-9]+)\\OpenWithProgids" "Bulwark\.File\.attach"/g)].map((match) => match[1]);
     expect(written).toEqual([...OPEN_WITH_EXTENSIONS]);
     expect(removed).toEqual([...OPEN_WITH_EXTENSIONS]);
-    expect(nsis).toContain('Delete "$APPDATA\\Microsoft\\Windows\\SendTo\\Bulwark (as attachment).lnk"');
+    expect(nsis).not.toContain('Delete "$APPDATA\\Microsoft\\Windows\\SendTo\\Bulwark (as attachment).lnk"');
   });
 });
 

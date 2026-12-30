@@ -298,7 +298,7 @@ bulwarkPoliciesDone:
     DeleteRegValue HKCU "Software\Classes\.eml\OpenWithProgids" "Bulwark.File.eml"
     DeleteRegValue HKCU "Software\Classes\.ics\OpenWithProgids" "Bulwark.File.ics"
     DeleteRegValue HKCU "Software\Classes\.vcf\OpenWithProgids" "Bulwark.File.vcf"
-    ; "Open with", "Choose another app" and "Send to" (os-rules.ts OPEN_WITH_EXTENSIONS).
+    ; "Open with" and "Choose another app" (os-rules.ts OPEN_WITH_EXTENSIONS).
     DeleteRegKey HKCU "Software\Classes\Bulwark.File.attach"
     DeleteRegKey HKCU "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}"
     DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "Bulwark.File.attach"
@@ -325,7 +325,6 @@ bulwarkPoliciesDone:
     DeleteRegValue HKCU "Software\Classes\.tiff\OpenWithProgids" "Bulwark.File.attach"
     DeleteRegValue HKCU "Software\Classes\.svg\OpenWithProgids" "Bulwark.File.attach"
     DeleteRegValue HKCU "Software\Classes\.zip\OpenWithProgids" "Bulwark.File.attach"
-    Delete "$APPDATA\Microsoft\Windows\SendTo\Bulwark (as attachment).lnk"
     DeleteRegKey HKCU "Software\Classes\CLSID\{7B1E4F2A-93C6-4D0E-A5B8-2F6C1D9E3A47}"
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Bulwark"
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Bulwark"

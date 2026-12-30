@@ -106,7 +106,7 @@ if (asksForUninstallCleanup(process.argv)) {
     // never a package with a test profile compiled in.
     const profile = __BULWARK_TEST_BUILD__ ? argValue('bulwark-user-data') ?? null : __BULWARK_TEST_PROFILE__ ? null : app.getPath('userData');
     const drive = profile ? { helper: native().files, places: uninstallDrivePlaces(profile) } : null;
-    await uninstallCleanup({ root, exe: process.execPath, sendTo: sendToFolder(), local }, native().system.registry, drive).catch(() => undefined);
+    await uninstallCleanup({ root, exe: process.execPath, sendTo: sendToFolder(), local, readLink: (file) => shell.readShortcutLink(file) }, native().system.registry, drive).catch(() => undefined);
   }
   app.exit(allowed || process.platform !== 'win32' ? 0 : 1);
   await new Promise(() => {});

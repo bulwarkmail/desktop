@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { windowsOpenWithRegistration, windowsRegistration } from '../src/main/features/os-rules';
+import { sendToShortcut, SEND_TO_NAME, windowsOpenWithRegistration, windowsRegistration } from '../src/main/features/os-rules';
 import { driveLettersFrom, registryFrom, wrapHelper, type NativeModule, type NativeSystemModule } from '../src/main/native-loader';
 import { makeFolderPrivate } from '../src/main/private-folder';
 import { hasValue, readKey, readString } from '../src/main/registry-values';
@@ -258,14 +258,31 @@ test.describe('the uninstall cleanup, on a registry of its own', () => {
     expect(hasValue(registry, run, 'Bulwark')).toBe(true);
   });
 
+  test('only removes a Send to shortcut for the copy being uninstalled', async () => {
+    const sendTo = mkdtempSync(path.join(tmpdir(), 'bw-sendto-'));
+    const file = path.join(sendTo, `${SEND_TO_NAME}.lnk`);
+    const places = { root, exe, sendTo, local: null };
+    try {
+      writeFileSync(file, '');
+      for (const link of [{ target: exe, args: '--custom' }, sendToShortcut('C:\\Other\\Bulwark.exe')]) {
+        await uninstallCleanup({ ...places, readLink: () => link }, null);
+        expect(existsSync(file)).toBe(true);
+      }
+      await uninstallCleanup({ ...places, readLink: () => sendToShortcut(exe) }, null);
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      rmSync(sendTo, { recursive: true, force: true });
+    }
+  });
+
   test('without a registry the folders still go', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'bw-cleanup-'));
     try {
       mkdirSync(path.join(dir, 'SendTo'));
       writeFileSync(path.join(dir, 'SendTo', 'Bulwark (as attachment).lnk'), '');
       mkdirSync(path.join(dir, 'Local', 'Bulwark', 'os-files'), { recursive: true });
-      await uninstallCleanup({ root, exe, sendTo: path.join(dir, 'SendTo'), local: path.join(dir, 'Local') }, null);
-      expect(existsSync(path.join(dir, 'SendTo', 'Bulwark (as attachment).lnk'))).toBe(false);
+      await uninstallCleanup({ root, exe, sendTo: path.join(dir, 'SendTo'), local: path.join(dir, 'Local'), readLink: () => { throw new Error('unreadable'); } }, null);
+      expect(existsSync(path.join(dir, 'SendTo', 'Bulwark (as attachment).lnk'))).toBe(true);
       expect(existsSync(path.join(dir, 'Local', 'Bulwark'))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
