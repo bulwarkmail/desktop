@@ -1141,10 +1141,10 @@
     "details": "Τι ακριβώς αποστέλλεται",
     "telemetryLabel": "Αποστολή πληροφοριών χρήσης",
     "telemetryShort": "Τεχνικά στοιχεία μία φορά την ημέρα. Ποτέ μηνύματα, διευθύνσεις ή ονόματα διακομιστών.",
-    "telemetryText": "Μία φορά την ημέρα: ένα τυχαίο αναγνωριστικό, οι αριθμοί έκδοσης της εφαρμογής, το λειτουργικό σας σύστημα, πόσο καιρό λειτουργεί η εφαρμογή και πώς συνδέεται. Με τον δικό σας διακομιστή αλληλογραφίας, επίσης ποιες λειτουργίες είναι ενεργοποιημένες, έναν κατά προσέγγιση αριθμό λογαριασμών και πόσες προσθήκες και θέματα έχετε. Ποτέ μηνυμάτων αλληλογραφίας, διευθύνσεων ή διακομιστών.",
+    "telemetryText": "Μία φορά την ημέρα: ένα τυχαίο αναγνωριστικό, οι αριθμοί έκδοσης της εφαρμογής, το λειτουργικό σας σύστημα, πόσο καιρό λειτουργεί η εφαρμογή και πώς συνδέεται. Με τον δικό σας διακομιστή αλληλογραφίας, επίσης ποιες λειτουργίες είναι ενεργοποιημένες, έναν κατά προσέγγιση αριθμό λογαριασμών και πόσες προσθήκες και θέματα έχετε. Ποτέ μηνύματα, διευθύνσεις ή ονόματα διακομιστών.",
     "crashLabel": "Αποστολή αναφορών σφαλμάτων",
     "crashShort": "Σύντομα μηνύματα όταν κάτι πάει στραβά. Ένα αρχείο που μπορεί να περιέχει κείμενο από τα email σας φεύγει μόνο όταν το στείλετε εσείς.",
-    "crashText": "Τα σφάλματα στην εφαρμογή εμφανίζονται με ένα τυχαίο αναγνωριστικό, ονόματα αρχείων από τον κωδικό της εφαρμογής και σύντομα, καθαρισμένα μηνύματα. Εάν η ίδια η εφαρμογή διακοπεί, ένα αρχείο σφάλματος παραμένει σε αυτόν τον υπολογιστή και φεύγει μόνο όταν το στείλετε."
+    "crashText": "Τα σφάλματα στην εφαρμογή αποστέλλονται με ένα τυχαίο αναγνωριστικό, ονόματα αρχείων από τον κωδικό της εφαρμογής και σύντομα, καθαρισμένα μηνύματα. Εάν η ίδια η εφαρμογή διακοπεί, ένα αρχείο σφάλματος παραμένει σε αυτόν τον υπολογιστή. Είναι αντίγραφο μέρους της μνήμης της εφαρμογής, οπότε μπορεί να περιέχει κείμενο από τα email σας. Ένα αρχείο σφάλματος φεύγει από τον υπολογιστή μόνο όταν το στείλετε."
   },
   "nn": {
     "choiceTitle": "Korleis vil du bruke Bulwark?",
@@ -1178,10 +1178,10 @@
     "details": "Kva som vert sendt",
     "telemetryLabel": "Send bruksinfo",
     "telemetryShort": "Tekniske opplysningar éin gong om dagen. Aldri e-post, adresser eller tenarnamn.",
-    "telemetryText": "Ein gong om dagen: ein tilfeldig ID, appen sin versjonsnummer, styresystemet ditt, kor lenge appen har vore i drift og korleis han koplar til. Med din eigen tenar, også kva funksjonar som er på, eit omtrentleg tal på kontoar og kor mange tillegg og tema du har. Aldri e-post, adresser eller tenarnamn.",
+    "telemetryText": "Ein gong om dagen: ein tilfeldig ID, versjonsnummera til appen, styresystemet ditt, kor lenge appen har vore i drift og korleis han koplar til. Med din eigen e-posttenar, også kva funksjonar som er på, eit omtrentleg tal på kontoar og kor mange programtillegg og tema du har. Aldri e-post, adresser eller tenarnamn.",
     "crashLabel": "Send krasjrapportar",
     "crashShort": "Korte meldingar når noko går gale. Ei fil som kan innehalde tekst frå e-postane dine, vert berre send når du gjer det sjølv.",
-    "crashText": "Feil i appen vert sende ut med ein tilfeldig ID, filnamn frå appen sin eigen kode og korte, reinsa meldingar. Om sjølve appen krasjar, vert ei krasjfil liggjande på denne datamaskina og vert berre sendt når du sender det."
+    "crashText": "Feil i appen vert sende ut med ein tilfeldig ID, filnamn frå appen sin eigen kode og korte, reinsa meldingar. Om sjølve appen krasjar, vert ei krasjfil liggjande på denne datamaskina. Ho er ein kopi av ein del av minnet til appen, så ho kan innehalde teksten i e-postane dine. Ei krasjfil forlèt berre datamaskina når du sender ho."
   },
   "sl": {
     "choiceTitle": "Kako želite uporabljati Bulwark?",
@@ -1218,7 +1218,7 @@
     "telemetryText": "Enkrat na dan: naključni ID, številke različic aplikacije, vaš operacijski sistem, kako dolgo aplikacija že teče in kako se povezuje. Pri lastnem poštnem strežniku tudi, katere funkcije so vklopljene, približno število računov ter koliko vtičnikov in tem imate. Nikoli pošte, naslovov ali imen strežnikov.",
     "crashLabel": "Pošiljaj poročila o zrušitvah",
     "crashShort": "Kratka sporočila, ko gre kaj narobe. Datoteka, ki bi lahko vsebovala besedilo vaše pošte, se pošlje samo, če jo pošljete sami.",
-    "crashText": "Napake v aplikaciji se pošljejo z naključnim ID-jem, imeni datotek iz lastne kode aplikacije in kratkimi, prečiščenimi sporočili. Če se aplikacija sama zruši, datoteka o zrušitvi ostane v tem računalniku in ga zapusti le, ko jo pošljete."
+    "crashText": "Napake v aplikaciji se pošljejo z naključnim ID-jem, imeni datotek iz lastne kode aplikacije in kratkimi, prečiščenimi sporočili. Če se aplikacija sama zruši, datoteka o zrušitvi ostane v tem računalniku. Gre za kopijo dela pomnilnika aplikacije, zato lahko vsebuje besedilo vaše pošte. Datoteka o zrušitvi zapusti računalnik samo, ko jo pošljete."
   },
   "sv": {
     "choiceTitle": "Hur vill du använda Bulwark?",
@@ -1255,6 +1255,6 @@
     "telemetryText": "En gång om dagen: ett slumpmässigt ID, appens versionsnummer, ditt operativsystem, hur länge appen har körts och hur den ansluter. Med en egen e-postserver även vilka funktioner som är på, ett ungefärligt antal konton och hur många insticksprogram och teman du har. Aldrig e-post, adresser eller servernamn.",
     "crashLabel": "Skicka kraschrapporter",
     "crashShort": "Korta meddelanden när något går fel. En fil som kan innehålla text från din e-post skickas bara när du själv gör det.",
-    "crashText": "Fel i appen skickas med ett slumpmässigt ID, filnamn från appens egen kod och korta, rensade meddelanden. Om själva appen kraschar stannar en kraschfil på den här datorn och lämnar den bara när du skickar den."
+    "crashText": "Fel i appen skickas med ett slumpmässigt ID, filnamn från appens egen kod och korta, rensade meddelanden. Om själva appen kraschar stannar en kraschfil på den här datorn. Det är en kopia av en del av appens minne, så den kan innehålla texten från din e-post. En kraschfil lämnar bara datorn när du skickar den."
   }
 }
