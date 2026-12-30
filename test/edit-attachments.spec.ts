@@ -937,6 +937,27 @@ test.describe('across a restart', () => {
     }
   });
 
+  test('a save after quitting cancels a release that could not remove the file', async () => {
+    let started = await start();
+    const { id } = await startEdit(started.app);
+    const file = fileIn(profile, id!);
+    await started.app.close();
+
+    // The record left when a program held the copy against deletion at send time.
+    const record = path.join(profile, 'edit-files', id!, 'session.json');
+    writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, 'utf8')), closing: 'release' }));
+    writeFileSync(file, 'a later save');
+
+    started = await start();
+    try {
+      await changedSoon(started.page, id!);
+      expect((await list(started.page))[0]).toMatchObject({ id, held: false, version: 1 });
+      expect(textOf(await readBack(started.page, id!))).toBe('a later save');
+    } finally {
+      await started.app.close();
+    }
+  });
+
   test('Save As survives a restart too, with the file it came from gone', async () => {
     let started = await start();
     const { id } = await startEdit(started.app);

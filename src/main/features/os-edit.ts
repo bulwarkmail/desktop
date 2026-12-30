@@ -395,16 +395,29 @@ export function setupEdit(hub: OsHub): EditHandle {
     return true;
   };
 
-  const retryClosing = async () => {
-    let removed = false;
-    for (const session of [...sessions.values()]) {
-      const { record } = session;
-      if (record.closing === 'release' && await moveOut(session)) await settle(session);
-      // Saved or opened again, or gone, while files were moving.
-      if (record.closing && sessions.has(record.id) && removeSession(session, record.closing)) removed = true;
-    }
-    retryHeldFolders();
-    if (removed) announce();
+  let closingRun: Promise<void> | null = null;
+  const retryClosing = (): Promise<void> => {
+    if (closingRun) return closingRun;
+    const run = (async () => {
+      let removed = false;
+      for (const session of [...sessions.values()]) {
+        const { record } = session;
+        if (record.closing === 'release') {
+          await moveOut(session);
+          // A program may have saved after the last failed removal, even while we were closed.
+          // Only a completed read of the released version permits another removal.
+          if (await check(session) !== record.baseHash) continue;
+        }
+        // Saved or opened again, or gone, while files were moving or being checked.
+        if (record.closing && sessions.has(record.id) && removeSession(session, record.closing)) removed = true;
+      }
+      retryHeldFolders();
+      if (removed) announce();
+    })().finally(() => {
+      if (closingRun === run) closingRun = null;
+    });
+    closingRun = run;
+    return run;
   };
   const retryClosingSoon = () => void retryClosing().catch((error: unknown) => console.error('Could not remove an edited file:', error));
 
@@ -500,7 +513,7 @@ export function setupEdit(hub: OsHub): EditHandle {
     }
   };
 
-  const check = async (session: LiveSession): Promise<void> => {
+  const check = async (session: LiveSession): Promise<string | undefined> => {
     if (session.checking) {
       session.checkAgain = true;
       return;
@@ -510,7 +523,10 @@ export function setupEdit(hub: OsHub): EditHandle {
     const file = fileOf(record);
     try {
       await scanForSavedAs(session);
-      const first = await stat(file).catch(() => null);
+      const first = await stat(file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
       if (!first) {
         session.missingSince ??= Date.now();
         if (Date.now() - session.missingSince > MISSING_LIMIT_MS && sessions.has(record.id)) {
@@ -521,7 +537,7 @@ export function setupEdit(hub: OsHub): EditHandle {
         return;
       }
       session.missingSince = null;
-      if (first.size === session.seenSize && first.mtimeMs === session.seenMtime) return;
+      if (record.closing !== 'release' && first.size === session.seenSize && first.mtimeMs === session.seenMtime) return;
       await new Promise((resolve) => setTimeout(resolve, STABLE_MS));
       const second = await stat(file).catch(() => null);
       if (!second || second.size !== first.size || second.mtimeMs !== first.mtimeMs) {
@@ -545,10 +561,18 @@ export function setupEdit(hub: OsHub): EditHandle {
       session.heldStat = null;
       // A program may hold it against reading while it writes. The seen values stay, so the next look reads again.
       const hash = await hashFile(file);
-      if (hash === record.currentHash || !sessions.has(record.id)) {
+      if (!sessions.has(record.id)) return;
+      if (record.closing === 'release') {
+        const after = await stat(file);
+        if (after.size !== second.size || after.mtimeMs !== second.mtimeMs) {
+          session.checkAgain = true;
+          return;
+        }
+      }
+      if (hash === record.currentHash) {
         session.seenSize = second.size;
         session.seenMtime = second.mtimeMs;
-        return;
+        return hash;
       }
       // Empty or cut off: not offered, and the next look reads it again.
       if (!(await looksWhole(file, record.name, second.size))) return;
@@ -591,7 +615,7 @@ export function setupEdit(hub: OsHub): EditHandle {
   // up for this. Whatever adds a session or a held folder starts it again.
   const startPoll = () => {
     pollTimer ??= setInterval(() => {
-      for (const session of sessions.values()) void check(session);
+      for (const session of sessions.values()) if (!session.record.closing) void check(session);
       retryClosingSoon();
       if (Date.now() - lastExpiryCheck > EXPIRY_CHECK_MS) expire();
       if (unread.size > 0) {
@@ -651,7 +675,7 @@ export function setupEdit(hub: OsHub): EditHandle {
     for (const name of readdirSync(root)) loadFolder(name);
     startPoll();
     retryClosingSoon();
-    await Promise.all([...sessions.values()].map(check));
+    await Promise.all([...sessions.values()].filter(({ record }) => !record.closing).map(check));
     expire();
     announce();
   };
