@@ -189,3 +189,15 @@ export function windowTypeOf(pathname: string): WindowType {
   if (/^\/settings(\/|$)/.test(path)) return 'settings';
   return 'main';
 }
+
+/** Whether a saved session entry may reopen under `origin`: https or an explicitly allowed http origin. */
+export function isRestorableSessionUrl(raw: string, origin: string, type: WindowType, addressPath = ''): boolean {
+  // Saved by an older version, which opened Settings as a window.
+  if (type === 'settings') return false;
+  try {
+    const url = new URL(raw);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === origin && windowTypeOf(withoutBasePath(url.pathname, addressPath)) === type;
+  } catch {
+    return false;
+  }
+}

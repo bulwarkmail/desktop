@@ -27,7 +27,7 @@ import { showMessageBox } from './message-box';
 import { strings, unsentDetail } from './strings';
 import type { ChromeColours, ThemeController } from './theme';
 import { fitInto, isOnSomeDisplay, placeWindow, type Rect } from './window-placement';
-import { chromeOptionsFor, MAC_TITLE_BAR_CSS, MainStart, messageIdentity, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath, TITLE_BAR_HEIGHT } from './window-logic';
+import { chromeOptionsFor, isRestorableSessionUrl, MAC_TITLE_BAR_CSS, MainStart, messageIdentity, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath, TITLE_BAR_HEIGHT } from './window-logic';
 
 export { MAC_TITLE_BAR_HEIGHT, TITLE_BAR_HEIGHT } from './window-logic';
 
@@ -1118,14 +1118,7 @@ export class WindowManager extends EventEmitter<{
   }
 
   private validSessionEntry(entry: SessionWindow): boolean {
-    // Saved by an older version, which opened Settings as a window.
-    if (entry.type === 'settings') return false;
-    try {
-      const url = new URL(entry.url);
-      return url.protocol === 'https:' && url.origin === this.options.origin && windowTypeOf(this.appPath(url.pathname)) === entry.type;
-    } catch {
-      return false;
-    }
+    return isRestorableSessionUrl(entry.url, this.options.origin, entry.type, this.options.addressPath);
   }
 
   // ─── Finding and focusing ───────────────────────────────────

@@ -335,6 +335,19 @@ test.describe('an invalid value fails closed', () => {
     expect((await bridgePolicy(started.page)).InstanceUrl.value).toBe(insecure);
   });
 
+  test('an allowed HTTP connection restores only its own windows', async () => {
+    const root = freshRoot();
+    setString(key(root, 'Machine'), 'InstanceUrl', insecure);
+    setNumber(key(root, 'Machine'), 'AllowInsecureInstance', 1);
+    const target = `${insecure}popout/message/one`;
+    const { app, page } = await start(root, { state: { session: [
+      { type: 'message', url: target },
+      { type: 'message', url: `${instanceA}popout/message/other` },
+    ] } });
+    await page.evaluate(() => (window as unknown as { bulwarkDesktop: { windows: { sessionReady(): void } } }).bulwarkDesktop.windows.sessionReady());
+    await expect.poll(async () => (await windowUrls(app)).sort()).toEqual([insecure, target]);
+  });
+
   test('a junk PluginsMode reaches the page as off', async () => {
     const root = freshRoot();
     setString(key(root, 'Machine'), 'InstanceUrl', instanceA);

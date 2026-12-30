@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { messageIdentity, sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath } from '../src/main/window-logic';
+import { isRestorableSessionUrl, messageIdentity, sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath } from '../src/main/window-logic';
 
 /** A document in a window of its own (/popout/document). */
 
@@ -51,4 +51,13 @@ test('the question before closing names the documents, unless a draft is lost as
 test('takes nothing but lines of text for a name', () => {
   expect(sumAnswers([{ failed: 1, documents: [{ evil: true }, 'x'.repeat(5000)] as never }]).documents).toEqual(['x'.repeat(200)]);
   expect(sumAnswers([{ failed: 1, documents: 'no list' as never }]).documents).toEqual([]);
+});
+
+test('saved session windows restore on an allowed http connection as well as https, never on another origin', () => {
+  expect(isRestorableSessionUrl('http://mail.local:8080/popout/message/one', 'http://mail.local:8080', 'message')).toBe(true);
+  expect(isRestorableSessionUrl('http://mail.local:8080/mail/popout/message/one', 'http://mail.local:8080', 'message', '/mail')).toBe(true);
+  expect(isRestorableSessionUrl('https://mail.local:8080/popout/message/one', 'http://mail.local:8080', 'message')).toBe(false);
+  expect(isRestorableSessionUrl('http://mail.local:8080/popout/message/one', 'https://mail.local:8080', 'message')).toBe(false);
+  expect(isRestorableSessionUrl('http://mail.local:8080/settings', 'http://mail.local:8080', 'settings')).toBe(false);
+  expect(isRestorableSessionUrl('file:///etc/passwd', 'file://', 'main')).toBe(false);
 });
