@@ -624,7 +624,18 @@ async function bootStandaloneServer(theme: ThemeController): Promise<void> {
       }
       server = spawnServer(true);
       watch();
-      server.ready.catch((error) => console.error(error));
+      const replacement = server;
+      void replacement.ready.catch((error) => {
+        console.error(error);
+        // The host can still be listening. Its exit counts as the one failed attempt.
+        if (server === replacement && !replacement.stopped() && replacement.process.pid != null) {
+          try {
+            replacement.process.kill();
+          } catch {
+            // Already gone.
+          }
+        }
+      });
     });
   };
   watch();
