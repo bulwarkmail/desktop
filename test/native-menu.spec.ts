@@ -1999,6 +1999,48 @@ test.describe('coming back after a crash', () => {
     }
   });
 
+  test('quitting with a second main window keeps the original main window bounds', async () => {
+    const profile = tempProfile('quit-two-mains');
+    const { app, page } = await launchStandalone(profile);
+    try {
+      await waitForLogin(page);
+      await clickMenuItem(app, 'file.newWindow');
+      await expect.poll(() => windowCount(app)).toBe(2);
+      const { firstBounds, secondBounds } = await app.evaluate(({ BrowserWindow }) => {
+        const [first, second] = BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id);
+        first.setBounds({ x: 40, y: 50, width: 900, height: 620 });
+        second.setBounds({ x: 260, y: 180, width: 700, height: 520 });
+        return { firstBounds: first.getNormalBounds(), secondBounds: second.getNormalBounds() };
+      });
+      await expect.poll(() => readState(profile), { timeout: 5000 }).toMatchObject({ windowBounds: { main: firstBounds } });
+      // During quit, closing the original main window before the second must not overwrite main bounds.
+      const savedDuringQuit = await app.evaluate(({ BrowserWindow }) => new Promise<Record<string, unknown> | undefined>((resolve) => {
+        const [first, second] = BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id);
+        const ctx = (globalThis as unknown as { __bulwarkOs: { hub: { ctx: { state: { data: { windowBounds: { main?: Record<string, unknown> } } }; windows: { beginQuit(): void } } } } }).__bulwarkOs.hub.ctx;
+        ctx.windows.beginQuit();
+        first.once('closed', () => {
+          second.once('close', (event) => {
+            event.preventDefault();
+            resolve(ctx.state.data.windowBounds.main);
+          });
+          second.close();
+        });
+        first.close();
+      }));
+      expect(savedDuringQuit).not.toMatchObject({ ...secondBounds });
+      expect(savedDuringQuit).toMatchObject({ ...firstBounds });
+      // If the quit is called off after the original closed, the survivor takes over the primary slot.
+      await app.evaluate(() => {
+        const ctx = (globalThis as unknown as { __bulwarkOs: { hub: { ctx: { windows: { cancelQuit(): void } } } } }).__bulwarkOs.hub.ctx;
+        ctx.windows.cancelQuit();
+      });
+      await expect.poll(() => readState(profile)).toMatchObject({ session: [], windowBounds: { main: secondBounds } });
+    } finally {
+      await app.close().catch(() => {});
+      removeProfile(profile);
+    }
+  });
+
   test('a restored normal window keeps its size when the first main window is maximized', async () => {
     const profile = tempProfile('normal-size');
     seedSession(profile, {

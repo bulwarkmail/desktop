@@ -743,6 +743,10 @@ export class WindowManager extends EventEmitter<{
       const managed = this.windows.get(main.id);
       if (managed) {
         managed.key = 'main';
+        if (!main.isFullScreen() && !main.isMinimized()) {
+          this.options.state.data.windowBounds.main = { ...main.getNormalBounds(), maximized: main.isMaximized() };
+          this.options.state.touch();
+        }
         this.storeSession();
       }
     }
@@ -809,7 +813,7 @@ export class WindowManager extends EventEmitter<{
   private rememberBounds(managed: ManagedWindow): void {
     const { window } = managed;
     const type = managed.boundsKey ?? managed.type;
-    if (type === 'main' && managed.window !== this.mainWindow()) return;
+    if (type === 'main' && managed.key !== 'main') return;
     if (window.isDestroyed() || window.isFullScreen() || window.isMinimized()) return;
     const bounds = window.getNormalBounds();
     // On a scaled display a window comes out a few pixels off what was asked for.
