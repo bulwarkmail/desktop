@@ -211,6 +211,7 @@ test.describe('the page for a server that does not load', () => {
     expect(loadErrorTextFor('de-AT')).toBe(LOAD_ERROR_TEXT.de);
     expect(loadErrorTextFor('zh-Hant-HK')).toBe(LOAD_ERROR_TEXT['zh-TW']);
     expect(loadErrorTextFor('nn-NO')).toBe(LOAD_ERROR_TEXT.nn);
+    expect(LOAD_ERROR_TEXT.nn.change).toBe('Endre tilkopling…');
     expect(loadErrorTextFor('no-NO')).toBe(LOAD_ERROR_TEXT.nb);
     expect(loadErrorTextFor('xx')).toBe(LOAD_ERROR_TEXT.en);
   });

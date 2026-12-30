@@ -784,7 +784,7 @@ export const KEYSTORE_TEXT: Record<string, KeystoreText> = {
     signTitle: 'Dovoliti, da {who} podpiše z vašim potrdilom?',
     signDetail: 'Prejme en podpis v vašem imenu. Morda sprašuje vtičnik. To dovolite le, če prav zdaj pošiljate podpisano pošto.',
     unwrapTitle: 'Dovoliti, da {who} dešifrira z vašim potrdilom?',
-    unwrapDetail: 'Lahko bi prebral pošto, šifrirano za to potrdilo. Morda sprašuje vtičnik. To dovolite le, če ste pravkar prosili za odprtje šifrirane pošte.',
+    unwrapDetail: 'S tem bi bilo mogoče prebrati pošto, šifrirano za to potrdilo. Morda sprašuje vtičnik. To dovolite le, če ste pravkar prosili za odprtje šifrirane pošte.',
     certificate: 'Potrdilo: {subject}',
     issued: 'Izdajatelj: {issuer}, veljavno do {date}',
     overRate: 'V zadnji minuti je bilo to uporabljeno zelo pogosto.',

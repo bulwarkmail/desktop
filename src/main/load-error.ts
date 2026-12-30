@@ -210,7 +210,7 @@ export const LOAD_ERROR_TEXT: Record<string, LoadErrorText> = {
     title: 'Bulwark når ikkje tenaren til organisasjonen din',
     body: '{host} svarar ikkje, eller tilkoplinga er ikkje trygg. Sjekk internettilkoplinga og prøv igjen. Dersom det held fram, spør organisasjonen din.',
     tryAgain: 'Prøv igjen',
-    change: 'Byt tilkopling…',
+    change: 'Endre tilkopling…',
   },
   sl: {
     title: 'Bulwark ne doseže strežnika vaše organizacije',

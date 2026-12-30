@@ -121,6 +121,7 @@ test('the language comes from its tag, and German says Sie', () => {
   expect(keystoreTextFor('__proto__')).toBe(KEYSTORE_TEXT.en);
   expect(KEYSTORE_TEXT.de.signDetail).toMatch(/Ihrem|Sie/);
   expect(`${KEYSTORE_TEXT.de.signDetail} ${KEYSTORE_TEXT.de.unwrapDetail}`).not.toMatch(/\b(du|dein|dir)\b/i);
+  expect(KEYSTORE_TEXT.sl.unwrapDetail).not.toMatch(/\bprebral\b/);
 });
 
 test('a page cannot reword the question: none of these are labels', () => {

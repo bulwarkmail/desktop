@@ -207,7 +207,7 @@ export const DEVTOOLS_TEXT: Record<string, DevToolsText> = {
   },
   sl: {
     title: 'Vklopiti orodja za razvijalce?',
-    detail: 'Vsakdo za to tipkovnico bo lahko nato odprl orodja za razvijalce in prebral vse v aplikaciji: vašo pošto, stike in gesla, ki jih aplikacija hrani v pomnilniku. To vklopite samo za čas, ko potrebujete. Ko se aplikacija zaklene, se znova izklopi.',
+    detail: 'Vsakdo za to tipkovnico bo lahko nato odprl orodja za razvijalce in prebral vse v aplikaciji: vašo pošto, stike in gesla, ki jih aplikacija hrani v pomnilniku. To vklopite samo za čas, ko to potrebujete. Ko se aplikacija zaklene, se znova izklopi.',
     turnOn: 'Vklopi',
     cancel: 'Prekliči',
   },

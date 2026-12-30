@@ -48,6 +48,7 @@ test.describe('the developer tools switch', () => {
     for (const text of Object.values(DEVTOOLS_TEXT)) expect(Object.values(text).every((value) => value.trim().length > 0)).toBe(true);
     expect(DEVTOOLS_TEXT.en.detail).toMatch(/mail/);
     expect(DEVTOOLS_TEXT.en.detail).toMatch(/passwords/);
+    expect(DEVTOOLS_TEXT.sl.detail).toContain('ko to potrebujete');
     expect(devToolsTextFor('nn-NO')).toBe(DEVTOOLS_TEXT.nn);
     expect(devToolsTextFor('no-NO')).toBe(DEVTOOLS_TEXT.nb);
     expect(devToolsTextFor('de-AT')).toBe(DEVTOOLS_TEXT.de);

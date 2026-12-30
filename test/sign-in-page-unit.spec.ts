@@ -139,6 +139,8 @@ test.describe('the language', () => {
       for (const [key, value] of Object.entries(words)) expect(value.trim(), `${language}.${key}`).not.toBe('');
       if (language !== 'en') expect(words.doneTitle, language).not.toBe(STRINGS.en.doneTitle);
     }
+    expect(STRINGS.el.doneAs).toBe('Συνδεθήκατε ως {address}.');
+    expect(STRINGS.el.codeNeeded).toContain('κωδικό επαλήθευσης');
   });
 
   test('the redirect\'s page speaks the browser\'s language: German, English, Arabic right to left', async () => {
