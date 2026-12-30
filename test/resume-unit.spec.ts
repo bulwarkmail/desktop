@@ -119,6 +119,27 @@ test.describe('open again after a restart: the login entry', () => {
     expect(takeResumeUrl(file, 'standalone', LOCAL, NOW)).toBeNull();
   });
 
+  test('retries removal after the page was consumed without treating the retry as another restart', () => {
+    const file = state({ path: '/en/mail', mode: 'standalone', at: NOW, loginItem: true });
+    expect(settleRestartLoginEntry(file, false, () => { throw new Error('EROFS'); })).toBe(true);
+    expect(takeResumeUrl(file, 'standalone', LOCAL, NOW)).toBe(`${LOCAL}/en/mail`);
+    const login: boolean[] = [];
+    expect(settleRestartLoginEntry(file, false, (on) => login.push(on))).toBe(false);
+    expect(login).toEqual([false]);
+    expect(takeResumeUrl(file, 'standalone', LOCAL, NOW)).toBeNull();
+    settleRestartLoginEntry(file, false, (on) => login.push(on));
+    expect(login).toEqual([false]);
+  });
+
+  test('a pending removal leaves a newly enabled login entry alone', () => {
+    const file = state();
+    file.data.pendingLoginRemoval = true;
+    const login: boolean[] = [];
+    expect(settleRestartLoginEntry(file, true, (on) => login.push(on))).toBe(false);
+    expect(login).toEqual([]);
+    expect(file.data.pendingLoginRemoval).toBeUndefined();
+  });
+
   test('the session ends: the page is kept, and with start at login off the app starts once at the next sign-in', () => {
     const file = state();
     const login: boolean[] = [];

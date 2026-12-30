@@ -95,6 +95,8 @@ export interface ShellState {
   restoreAttempts?: number;
   /** The main window's page when the computer restarted, with "Open again after a restart" on. */
   resumeAfterRestart?: ResumeMark;
+  /** A temporary login entry could not be removed on the last start. */
+  pendingLoginRemoval?: boolean;
   /** When a pop-out last opened: whether a warm spare is worth its memory. */
   lastPopoutAt?: number;
   /** Chromium's zoom level: 0 is 100%. */

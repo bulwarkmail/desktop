@@ -76,7 +76,7 @@ export function resumeUrlFrom(mark: unknown, options: { mode: Mode; origin: stri
 
 /** The part of the state file this needs. */
 export interface ResumeState {
-  data: { resumeAfterRestart?: ResumeMark };
+  data: { resumeAfterRestart?: ResumeMark; pendingLoginRemoval?: boolean };
   trySave(): boolean;
 }
 
@@ -86,11 +86,13 @@ export interface ResumeState {
  */
 export function settleRestartLoginEntry(state: ResumeState, startAtLogin: boolean, applyLoginItem: ApplyLoginItem): boolean {
   const mark = state.data.resumeAfterRestart;
-  if (!mark || typeof mark !== 'object' || mark.loginItem !== true) return false;
-  tryLoginItem(applyLoginItem, startAtLogin);
-  state.data.resumeAfterRestart = { ...mark, loginItem: false };
+  const once = !!mark && typeof mark === 'object' && mark.loginItem === true;
+  if (!once && !state.data.pendingLoginRemoval) return false;
+  if (startAtLogin || tryLoginItem(applyLoginItem, false)) delete state.data.pendingLoginRemoval;
+  else state.data.pendingLoginRemoval = true;
+  if (once) state.data.resumeAfterRestart = { ...mark, loginItem: false };
   state.trySave();
-  return true;
+  return once;
 }
 
 /** The session ends with the setting on: keep the page, and make sure the app starts at the next sign-in. */
