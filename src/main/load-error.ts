@@ -240,6 +240,46 @@ export function loadErrorTextFor(language: string): LoadErrorText {
   return LOAD_ERROR_TEXT[languageFor(language)];
 }
 
+/**
+ * System or CLI language tags before Chromium collapses locales without a resource pack
+ * (such as Norwegian Nynorsk `nn-NO` falling back to `nb`).
+ */
+export function preferredSystemLanguages(options: {
+  cliLang?: string;
+  systemLanguages?: readonly string[];
+  appLocale: string;
+}): string[] {
+  const clean = (raw: string | undefined): string | null => {
+    const tag = raw?.trim().replace(/_/g, '-').split(/[.@]/)[0] ?? '';
+    return /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(tag) ? tag : null;
+  };
+  const out: string[] = [];
+  const add = (raw: string | undefined) => {
+    const tag = clean(raw);
+    if (tag && !out.includes(tag)) out.push(tag);
+  };
+  const cli = clean(options.cliLang);
+  if (cli) {
+    add(cli);
+    add(options.appLocale);
+    return out;
+  }
+  for (const tag of options.systemLanguages ?? []) add(tag);
+  add(options.appLocale);
+  return out;
+}
+
+/** First tag in `languages` that matches a supported shell language, preserving region subtags. */
+export function firstSupportedLanguage(languages: readonly string[]): string | null {
+  for (const raw of languages) {
+    const lower = raw.toLowerCase();
+    if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo' || lower.startsWith('zh-hant')) return raw;
+    const base = lower.split(/[-_]/)[0];
+    if (base === 'no' || Object.hasOwn(LOAD_ERROR_TEXT, base)) return raw;
+  }
+  return null;
+}
+
 /** A proxy's HTML error page can finish loading just like the webmail. */
 export function isGatewayFailure(url: string, status: number, origin: string): boolean {
   if (status !== 502 && status !== 503 && status !== 504) return false;

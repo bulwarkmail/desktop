@@ -53,7 +53,7 @@ import { startServerProcess, ServerStartError, type ServerProcess } from './serv
 import { RestartLimit } from './server-start-watch';
 import { ServerRegistry } from './servers';
 import { StateFile } from './state';
-import { strings, uiLanguageNow, unsentDetail } from './strings';
+import { strings, systemLanguagesNow, uiLanguageNow, unsentDetail } from './strings';
 import { checkInstance, findBasePath, sentTo, type CheckFetch } from './instance-check';
 import { noteFirstRun } from './features/first-run';
 import { useWelcomeMenu } from './welcome-menu';
@@ -743,7 +743,7 @@ function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { 
       nodeIntegration: false,
       devTools,
       // Encoded: quotes don't survive Chromium's command line on Windows.
-      additionalArguments: [`--bulwark-welcome=${encodeURIComponent(JSON.stringify({ allowStandalone: decision.allowStandalone, mode: decision.mode, instanceUrl: decision.instanceUrl, urlLocked: decision.urlLocked, page: decision.page ?? null, askTelemetry: questions.telemetry, askCrashReports: questions.crashReports }))}`],
+      additionalArguments: [`--bulwark-welcome=${encodeURIComponent(JSON.stringify({ allowStandalone: decision.allowStandalone, mode: decision.mode, instanceUrl: decision.instanceUrl, urlLocked: decision.urlLocked, page: decision.page ?? null, askTelemetry: questions.telemetry, askCrashReports: questions.crashReports, languages: systemLanguagesNow() }))}`],
     },
   });
   focusOnLaunch(window);

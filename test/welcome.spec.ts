@@ -7,7 +7,7 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const STRINGS = JSON.parse(readFileSync(path.join(ROOT, 'src/pages/welcome-strings.json'), 'utf8')) as Record<string, Record<string, string>>;
 
 // The system language as Chromium is told it, and the page's language it should pick.
-const LANGUAGES: Array<[string, string]> = [['en-US', 'en'], ['de-DE', 'de'], ['fr-FR', 'fr'], ['ar', 'ar']];
+const LANGUAGES: Array<[string, string]> = [['en-US', 'en'], ['de-DE', 'de'], ['fr-FR', 'fr'], ['ar', 'ar'], ['nn-NO', 'nn']];
 
 for (const setup of [true, false]) {
   test(`a second launch restores the minimized ${setup ? 'connection chooser' : 'startup error'}`, async () => {

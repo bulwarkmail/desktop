@@ -18,7 +18,11 @@ function pickLanguage(languages) {
   return 'en';
 }
 
-const language = pickLanguage([navigator.language, ...(navigator.languages || [])]);
+const language = pickLanguage([
+  ...(Array.isArray(window.bulwarkWelcome?.options?.languages) ? window.bulwarkWelcome.options.languages : []),
+  navigator.language,
+  ...(navigator.languages || []),
+]);
 const text = STRINGS[language];
 document.documentElement.lang = language;
 document.documentElement.dir = RTL.includes(language) ? 'rtl' : 'ltr';

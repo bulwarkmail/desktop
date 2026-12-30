@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import WELCOME from '../src/pages/welcome-strings.json' with { type: 'json' };
 import { checkInstance, configUrls, findBasePath, looksLikeBulwarkConfig, sentTo, type CheckFetch } from '../src/main/instance-check';
-import { changeConnectionUrl, isGatewayFailure, LOAD_ERROR_TEXT, loadErrorPage, loadErrorTextFor, noteLoadErrorPage, retryTarget, showsLoadError, showsLoadErrorPage } from '../src/main/load-error';
+import { changeConnectionUrl, firstSupportedLanguage, isGatewayFailure, LOAD_ERROR_TEXT, loadErrorPage, loadErrorTextFor, noteLoadErrorPage, preferredSystemLanguages, retryTarget, showsLoadError, showsLoadErrorPage } from '../src/main/load-error';
 
 const LANGUAGES = Object.keys(WELCOME);
 const BULWARK_CONFIG = { appName: 'Webmail', jmapServerUrl: 'https://mail.example.org', oauthEnabled: false };
@@ -214,5 +214,19 @@ test.describe('the page for a server that does not load', () => {
     expect(LOAD_ERROR_TEXT.nn.change).toBe('Endre tilkopling…');
     expect(loadErrorTextFor('no-NO')).toBe(LOAD_ERROR_TEXT.nb);
     expect(loadErrorTextFor('xx')).toBe(LOAD_ERROR_TEXT.en);
+  });
+
+  test('keeps preferred OS and CLI languages ahead of Chromium locale fallbacks like nn-NO -> nb', () => {
+    const osNynorsk = preferredSystemLanguages({ systemLanguages: ['nn_NO.UTF-8', 'nn', 'nb'], appLocale: 'nb' });
+    expect(osNynorsk).toEqual(['nn-NO', 'nn', 'nb']);
+    expect(firstSupportedLanguage(osNynorsk)).toBe('nn-NO');
+    expect(loadErrorTextFor(firstSupportedLanguage(osNynorsk)!)).toBe(LOAD_ERROR_TEXT.nn);
+
+    const cliNynorsk = preferredSystemLanguages({ cliLang: 'nn-NO', systemLanguages: ['en-US'], appLocale: 'nb' });
+    expect(cliNynorsk).toEqual(['nn-NO', 'nb']);
+    expect(firstSupportedLanguage(cliNynorsk)).toBe('nn-NO');
+
+    const unsupportedFirst = preferredSystemLanguages({ systemLanguages: ['c', 'xx-YY', 'de-AT'], appLocale: 'de' });
+    expect(firstSupportedLanguage(unsupportedFirst)).toBe('de-AT');
   });
 });
