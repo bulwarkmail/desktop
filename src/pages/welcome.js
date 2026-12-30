@@ -133,10 +133,18 @@ function setQuestion(host) {
   byId('url-question').textContent = askedAnyway ? text.signInElsewhere.replace('{host}', () => host) : '';
   byId('server-continue').textContent = askedAnyway ? text.continueAnyway : text.continueLabel;
 }
-byId('url').addEventListener('input', () => setQuestion(null));
 
 /** The latest choice sent to main: an earlier answer arriving late is ignored. */
 let request = 0;
+function cancelChoice() {
+  request++;
+  byId('status').textContent = '';
+  byId(shown).querySelector('.primary').disabled = false;
+}
+for (const field of Object.values(FIELDS)) byId(field).addEventListener('input', () => {
+  cancelChoice();
+  setQuestion(null);
+});
 
 /** Sends the choice to main, which checks it. The page after it, or why not. */
 async function choose(choice, form) {
@@ -151,10 +159,13 @@ async function choose(choice, form) {
   let result = { ok: false };
   try {
     result = await window.bulwarkWelcome.choose(choice);
+    if (mine === request && result.ok && result.next === 'finish') {
+      result = await window.bulwarkWelcome.answerPrivacy();
+    }
   } finally {
     if (mine === request) byId('status').textContent = '';
     // Without another page the app opens now, and this window goes.
-    if (!result.ok || result.next) button.disabled = false;
+    if (mine === request && (!result.ok || result.next)) button.disabled = false;
   }
   // The user went back meanwhile, or chose the other way.
   if (mine !== request || result.error === 'superseded') return;
@@ -199,8 +210,7 @@ byId('privacy').addEventListener('submit', (event) => {
 for (const id of ['server-back', 'account-back']) {
   byId(id)?.addEventListener('click', () => {
     // An answer on its way is for a page that's gone.
-    request += 1;
-    byId('status').textContent = '';
+    cancelChoice();
     show('choice');
   });
 }

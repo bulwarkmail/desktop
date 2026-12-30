@@ -781,14 +781,16 @@ function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { 
       window.destroy();
       return { ok: true };
     };
-    if (!questions.telemetry && !questions.crashReports) return finish();
+    // Even without a privacy step, only the page knows if the user still wants this choice.
+    const askPrivacy = questions.telemetry || questions.crashReports;
     ipcMain.removeHandler(CHANNEL.welcomePrivacy);
     ipcMain.handle(CHANNEL.welcomePrivacy, async (answerEvent, answers: { telemetry?: unknown; crashReports?: unknown }) => {
       if (answerEvent.sender !== window.webContents || !answerEvent.senderFrame?.url.startsWith('data:')) throw new Error('Not allowed');
-      privacy.answerFirstRun(answers ?? {});
+      if (thisChoice !== latestChoice) return { ok: false, error: 'superseded' };
+      if (askPrivacy) privacy.answerFirstRun(answers ?? {});
       return finish();
     });
-    return { ok: true, next: 'privacy' };
+    return { ok: true, next: askPrivacy ? 'privacy' : 'finish' };
   });
   // A data: page: with the grantFileProtocolExtraPrivileges fuse off, a file: one doesn't run.
   void window.loadURL(`data:text/html;charset=utf-8;base64,${readFileSync(WELCOME_PAGE).toString('base64')}`);
