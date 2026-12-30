@@ -44,7 +44,7 @@ import path from 'node:path';
 import { app, shell, type WebContents } from 'electron';
 import { CHANNEL, type EditBeginResult, type EditClearResult, type EditFile, type EditOpenResult, type EditReadResult, type EditSession } from '../../shared/bridge';
 import { allowEditExtensionForTest, EDIT_CHANGED_KEEP_MS, EDIT_CHANGED_MAX_MS, EDIT_LAST_CALL_MS, EDIT_TAIL_BYTES, EDIT_UNCHANGED_KEEP_MS, editFileLooksWhole, editFileName, editNeedsMark, isEditSavedName, isEditTempName } from '../../shared/edit-rules';
-import { FILE_FOLDER, keptWithoutRecord, moveRefused, PRIMARY_RECORD, readRecords, RECORD_NAME, refusedFiles, untrackedFiles, writeRecord, type SessionRecord } from '../edit-records';
+import { FILE_FOLDER, keptWithoutRecord, moveRefused, PRIMARY_RECORD, readRecords, RECORD_NAME, refusedFiles, trackedNames, untrackedFiles, writeRecord, type SessionRecord } from '../edit-records';
 import { driveNotice } from '../files/drive-hooks';
 import { versionAt } from '../files/drive-rescue';
 import { strings } from '../strings';
@@ -463,9 +463,10 @@ export function setupEdit(hub: OsHub): EditHandle {
     scanning.add(folderId);
     try {
       const dir = filesOf(record);
-      const tracked = new Set([...sessions.values()].filter((other) => folderIdOf(other.record) === folderId).map((other) => other.record.name.toLowerCase()));
-      for (const name of await readdir(dir)) {
-        if (tracked.has(name.toLowerCase()) || isEditTempName(name) || !isEditSavedName(name)) continue;
+      const names = await readdir(dir);
+      const tracked = trackedNames(namesInFolder(session), names);
+      for (const name of names) {
+        if (tracked.has(name) || isEditTempName(name) || !isEditSavedName(name)) continue;
         const file = path.join(dir, name);
         const now = await stat(file).catch(() => null);
         if (!now || !now.isFile() || now.size === 0) continue;

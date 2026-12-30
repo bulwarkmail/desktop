@@ -56,6 +56,14 @@ test('a file saved under a new name is seen, a program\'s own files are not', ()
   expect(untrackedFiles(folder, ['letter.docx'], Date.now())).toEqual(['final.docx']);
 });
 
+test('a second directory entry differing only by case is a separate save', () => {
+  writeFileSync(file('letter.docx'), 'first');
+  test.skip(existsSync(file('Letter.docx')), 'This folder ignores case.');
+  writeFileSync(file('Letter.docx'), 'second');
+  expect(untrackedFiles(folder, ['letter.docx'], Date.now())).toEqual(['Letter.docx']);
+  expect(untrackedFiles(folder, ['letter.docx', 'Letter.docx'], Date.now())).toEqual([]);
+});
+
 test('a long name, a space before the extension or a sign at the start is still a file to offer', async () => {
   const names = [`${'x'.repeat(120)}.docx`, 'report .docx', '#1 plan.docx', '$budget.xlsx'];
   for (const name of names) writeFileSync(file(name), 'x');
