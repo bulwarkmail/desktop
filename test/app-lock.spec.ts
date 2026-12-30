@@ -333,6 +333,25 @@ test.describe('through the real preload and IPC', () => {
     });
   });
 
+  test('Stay on an unsent mail warning keeps the unlocked menu available', async () => {
+    await run('yes', async (app, page) => {
+      await fakeOsIntegration(app, 1);
+      try {
+        expect(await call(page, 'enroll', 1)).toBe(true);
+        await page.evaluate(() => {
+          const { lifecycle } = (window as unknown as { bulwarkDesktop: { lifecycle: { onFlushRequest(handler: () => Promise<unknown>): void } } }).bulwarkDesktop;
+          lifecycle.onFlushRequest(async () => ({ unsent: 1 }));
+        });
+        await app.evaluate(({ app: electronApp }) => electronApp.quit());
+        await expect.poll(async () => (await prompts(app)).length).toBe(1);
+        expect(await gateLocked(app)).toBe(false);
+        expect(await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('file.print')?.enabled)).toBe(true);
+      } finally {
+        await fakeOsIntegration(app, 0);
+      }
+    });
+  });
+
   test('locked, the menus offer About, Unlock, Exit and the Window basics, nothing that shows mail', async () => {
     await run('yes', async (app, page) => {
       const state = () => app.evaluate(({ Menu }) => {

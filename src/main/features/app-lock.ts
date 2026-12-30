@@ -212,7 +212,7 @@ function setup(ctx: FeatureContext): void {
     if (appLockGate.locksWithScreen || policies.snapshot.AppLockTimeoutMinutes.locked) appLockGate.requestLock();
   });
   // Toasts, the jump list and window titles outlive this run, or come up before the next page does.
-  app.on('before-quit', () => {
+  app.on('will-quit', () => {
     if (appLockGate.enrolled) appLockGate.lock();
   });
 
