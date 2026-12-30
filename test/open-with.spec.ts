@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { SEND_TO_NAME, WINDOWS_ATTACH_PROGID } from '../src/main/features/os-rules';
+import { MAX_LAUNCH_FILES, SEND_TO_NAME, WINDOWS_ATTACH_PROGID } from '../src/main/features/os-rules';
 import { launch, removeProfile, shownPage, tempProfile, waitForLogin } from './helpers';
 
 const win = process.platform === 'win32';
@@ -299,6 +299,17 @@ test.describe('files handed to the app', () => {
     await handle(['Bulwark.exe', '--', pdf]);
     await handle(['Bulwark.exe', '--', png]);
     await expect.poll(taken, { timeout: 10_000 }).toEqual([{ type: 'files', reason: 'attach', ask: undefined, names: ['report.pdf', 'chart.png'], failed: [] }]);
+  });
+
+  test('two launches share the attachment limit and name every file left out', async () => {
+    const names = Array.from({ length: MAX_LAUNCH_FILES + 2 }, (_, index) => `part-${index}.txt`);
+    const files = names.map((name) => path.join(folder, name));
+    for (const file of files) writeFileSync(file, 'part');
+    await handle(['Bulwark.exe', '--', ...files.slice(0, -3)]);
+    await handle(['Bulwark.exe', '--', ...files.slice(-3)]);
+    await expect.poll(taken, { timeout: 10_000 }).toEqual([{
+      type: 'files', reason: 'attach', ask: undefined, names: names.slice(0, MAX_LAUNCH_FILES), failed: names.slice(MAX_LAUNCH_FILES),
+    }]);
   });
 
   test('Send to puts everything on one message without asking, an .eml too', async () => {

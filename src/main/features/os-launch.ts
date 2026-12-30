@@ -93,9 +93,14 @@ async function readFiles(files: readonly string[], sendTo: boolean): Promise<Fil
         byReason[reason].failed.push(name);
         continue;
       }
+      const bytes = await readFile(file);
+      if (bytes.length > MAX_LAUNCH_FILE_BYTES || total + bytes.length > MAX_LAUNCH_TOTAL_BYTES) {
+        byReason[reason].failed.push(name);
+        continue;
+      }
       count += 1;
-      total += info.size;
-      byReason[reason].files.push({ name, data: new Uint8Array(await readFile(file)) });
+      total += bytes.length;
+      byReason[reason].files.push({ name, data: new Uint8Array(bytes) });
     } catch {
       // Named on a command line and not there: only worth saying if it looks meant.
       if (path.extname(file)) byReason[reason].failed.push(name);
@@ -120,19 +125,34 @@ export function setupLaunch(hub: OsHub): LaunchHandle {
 
   // Files for a message arrive one launch each from "Open with" on several files, and one
   // open-file each on macOS: picked together, they go on one message, behind one question.
-  const asking = new LaunchFileBatch<FilesCommand>((command) => hub.dispatch(command));
-  const sending = new LaunchFileBatch<FilesCommand>((command) => hub.dispatch(command));
+  // Gather paths before reading: the file and byte limits apply to the whole message.
+  const attachmentBatch = (ask: boolean) => new LaunchFileBatch<{ files: string[]; failed: string[] }>(({ files }) => {
+    void readFiles(files, true)
+      .then((commands) => {
+        for (const command of commands) hub.dispatch(ask ? { ...command, ask: true } : command);
+      })
+      .catch((error) => console.error(error));
+  });
+  const asking = attachmentBatch(true);
+  const sending = attachmentBatch(false);
 
   const run = async (request: LaunchRequest): Promise<number> => {
-    const commands = [...request.commands, ...(await readFiles(request.files, request.sendTo))];
-    for (const command of commands) {
-      if (command.type === 'files' && command.reason === 'attach') (command.ask ? asking : sending).add(command);
-      else hub.dispatch(command);
+    const open: string[] = [];
+    const ask: string[] = [];
+    const send: string[] = [];
+    for (const file of request.files) {
+      const action = launchFileCommand(fileReason(file), request.sendTo);
+      if (action.reason === 'open') open.push(file);
+      else (action.ask ? ask : send).push(file);
     }
+    if (ask.length) asking.add({ files: ask, failed: [] });
+    if (send.length) sending.add({ files: send, failed: [] });
+    const commands = [...request.commands, ...(await readFiles(open, false))];
+    for (const command of commands) hub.dispatch(command);
     for (const link of request.links) hub.ctx.openLink(link);
     const actions = toastActions(request);
     for (const { action, context } of actions) hub.toastAction(action, context);
-    return commands.length + request.links.length + actions.length;
+    return commands.length + Number(ask.length > 0) + Number(send.length > 0) + request.links.length + actions.length;
   };
 
   /** Pressing Archive shows nothing. Any other launch means "show me the app". */
