@@ -1935,6 +1935,26 @@ test.describe('coming back after a crash', () => {
     }
   });
 
+  test("closing the original main window leaves one default window at the survivor's position", async () => {
+    const profile = tempProfile('surviving-main');
+    const { app, page } = await launchStandalone(profile);
+    try {
+      await waitForLogin(page);
+      await clickMenuItem(app, 'file.newWindow');
+      await expect.poll(() => windowCount(app)).toBe(2);
+      const bounds = await app.evaluate(({ BrowserWindow }) => {
+        const [first, second] = BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id);
+        first.close();
+        return second.getNormalBounds();
+      });
+      await expect.poll(() => windowCount(app)).toBe(1);
+      await expect.poll(() => readState(profile)).toMatchObject({ session: [], windowBounds: { main: bounds } });
+    } finally {
+      await app.close();
+      removeProfile(profile);
+    }
+  });
+
   test('a quit before anyone signed in keeps what was to come back', async () => {
     const profile = tempProfile('early');
     seedSession(profile);

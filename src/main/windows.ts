@@ -564,6 +564,17 @@ export class WindowManager extends EventEmitter<{
     });
     window.once('closed', () => {
       this.windows.delete(window.id);
+      // Startup always opens one main window. The first survivor takes that place.
+      if (!this.quitting && managed.type === 'main' && managed.key === 'main') {
+        const next = this.mainWindow();
+        if (next) {
+          this.windows.get(next.id)!.key = 'main';
+          if (!next.isFullScreen() && !next.isMinimized()) {
+            this.options.state.data.windowBounds.main = { ...next.getNormalBounds(), maximized: next.isMaximized() };
+            this.options.state.touch();
+          }
+        }
+      }
       if (this.lastFocused === window.id) this.lastFocused = null;
       if (managed.type === 'main' && !this.mainWindow()) this.emit('sessionEnded');
       this.emit('closed', managed);
@@ -718,6 +729,14 @@ export class WindowManager extends EventEmitter<{
     this.quitSave = 'idle';
     this.quitting = false;
     for (const managed of this.windows.values()) managed.flushed = false;
+    const main = this.mainWindow();
+    if (main && !this.findByKey('main')) {
+      const managed = this.windows.get(main.id);
+      if (managed) {
+        managed.key = 'main';
+        this.storeSession();
+      }
+    }
   }
 
   private showWhenPainted(managed: ManagedWindow, inactive = false): void {
@@ -781,6 +800,7 @@ export class WindowManager extends EventEmitter<{
   private rememberBounds(managed: ManagedWindow): void {
     const { window } = managed;
     const type = managed.boundsKey ?? managed.type;
+    if (type === 'main' && managed.window !== this.mainWindow()) return;
     if (window.isDestroyed() || window.isFullScreen() || window.isMinimized()) return;
     const bounds = window.getNormalBounds();
     // On a scaled display a window comes out a few pixels off what was asked for.
@@ -994,6 +1014,7 @@ export class WindowManager extends EventEmitter<{
 
   private sessionWindows(): SessionWindow[] {
     const entries: SessionWindow[] = [];
+    const primary = this.mainWindow();
     for (const managed of this.windows.values()) {
       const { window, type, key } = managed;
       if (window.isDestroyed()) continue;
@@ -1003,7 +1024,7 @@ export class WindowManager extends EventEmitter<{
       // bring back.
       if (type === 'message') {
         entries.push({ type, url: this.messageUrl(managed), key: key ?? undefined, bounds, maximized: window.isMaximized() });
-      } else if (type === 'main' && key !== 'main') {
+      } else if (type === 'main' && window !== primary) {
         entries.push({ type, url: managed.url, key: key ?? undefined, bounds, maximized: window.isMaximized() });
       }
       for (const url of managed.restoreUrls ?? []) {
