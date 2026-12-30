@@ -31,6 +31,7 @@ import {
   type PickQuestion,
   type RememberedChoices,
 } from '../client-auth';
+import { isSignInWindow } from '../navigation';
 import { requestGate, responseGate } from '../request-gate';
 import type { StateFile } from '../state';
 import { fill, strings } from '../strings';
@@ -228,7 +229,8 @@ class ClientAuth {
     // Hosts that had this user's Windows sign-in this run: such a connection stays signed in.
     const signedIn = new Set<string>();
     const inBareWindow = (contents: WebContents | undefined) => {
-      if (!contents) return false;
+      // A sign-in window is outside the manager too, but its provider may want either credential.
+      if (!contents || isSignInWindow(contents)) return false;
       const window = BrowserWindow.fromWebContents(contents);
       return !window || !ctx.windows.managedFor(window);
     };

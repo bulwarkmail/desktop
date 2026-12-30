@@ -338,12 +338,23 @@ function closeOnceHandedOver(window: BrowserWindow, origin: string): void {
   });
 }
 
+const signInWindows = new WeakSet<WebContents>();
+
+/**
+ * Whether a page is in a sign-in window the user asked for (signInWindow). It goes to the
+ * provider for the user as the main window would, unlike a pop-up with a document of its own.
+ */
+export function isSignInWindow(contents: WebContents): boolean {
+  return signInWindows.has(contents);
+}
+
 /** A window without the bridge on the app's session, the size of a provider's sign-in page. */
 function signInWindow(parent: BrowserWindow | null, options: GuardOptions): BrowserWindow {
   const preferences = options.windows().webPreferences();
   const bare = bareWindowOptions(preferences);
   const window = new BrowserWindow({ ...bare, width: 520, height: 720, ...(parent ? { parent } : {}), webPreferences: { ...bare.webPreferences, session: preferences.session } });
   window.setBounds(fitInto(window.getBounds(), screen.getDisplayMatching(parent?.getBounds() ?? window.getBounds()).workArea));
+  signInWindows.add(window.webContents);
   return window;
 }
 
