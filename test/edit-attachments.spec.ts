@@ -484,6 +484,28 @@ test.describe('in the app', () => {
     expect(sessions[0]).toMatchObject({ id, changed: true, version: 1 });
   });
 
+  test('settling waits for a new save while Word still holds the file', async () => {
+    test.skip(process.platform !== 'win32', 'Only Windows locks a file like this.');
+    const { app, page } = started;
+    const { id } = await startEdit(app);
+    const holder = holdFile(fileIn(profile, id!), 'Read');
+    try {
+      await holder.ready;
+      await holder.write('saved just before sending');
+      expect((await call(page, 'settle'))[0]).toMatchObject({ id, changed: true, version: 1 });
+    } finally {
+      holder.release();
+      await holder.gone;
+    }
+  });
+
+  test('settling refuses to confirm the previous version of an incomplete save', async () => {
+    const { app, page } = started;
+    const { id } = await startEdit(app, { name: 'report.docx', bytes: [...wholeZip()] });
+    writeFileSync(fileIn(profile, id!), 'unfinished');
+    await expect(call(page, 'settle')).rejects.toThrow(/busy/);
+  });
+
   test('Edit on the same attachment again opens the same file and keeps its edits', async () => {
     const { app, page } = started;
     const { id } = await startEdit(app);

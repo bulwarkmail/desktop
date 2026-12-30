@@ -538,7 +538,10 @@ export function setupEdit(hub: OsHub): EditHandle {
         return;
       }
       session.missingSince = null;
-      if (record.closing !== 'release' && first.size === session.seenSize && first.mtimeMs === session.seenMtime) return;
+      if (record.closing !== 'release' && first.size === session.seenSize && first.mtimeMs === session.seenMtime) {
+        session.heldStat = null;
+        return;
+      }
       await new Promise((resolve) => setTimeout(resolve, STABLE_MS));
       const second = await stat(file).catch(() => null);
       if (!second || second.size !== first.size || second.mtimeMs !== first.mtimeMs) {
@@ -831,7 +834,9 @@ export function setupEdit(hub: OsHub): EditHandle {
     await quiet();
     // A Save As a moment ago has to hold still before it gets a session. One that never does isn't waited for each time.
     const taking = () => those.some((session) => session.record.closing !== 'forced' && savedAsWaiting(session).some((file) => Date.now() - (candidates.get(file)?.at ?? Date.now()) < SAVED_AS_WAIT_MS));
-    for (const until = Date.now() + 2 * SAVED_AS_WAIT_MS; taking() && Date.now() < until; ) {
+    // A held file can be between stability checks with no read running.
+    const pending = () => those.some((s) => sessions.has(s.record.id) && (only || (s.record.origin === origin && !s.record.closing)) && (s.checking || s.heldStat !== null));
+    for (const until = Date.now() + 2 * SAVED_AS_WAIT_MS; (taking() || pending()) && Date.now() < until; ) {
       await new Promise((resolve) => setTimeout(resolve, 500));
       await Promise.all(those.filter(({ record }) => sessions.has(record.id)).map(check));
       await quiet();
@@ -1051,7 +1056,21 @@ export function setupEdit(hub: OsHub): EditHandle {
   ctx.handle(CHANNEL.editReopen, (event, _window, ticket, id) => reopen(event.sender, ticket, id));
   ctx.handle(CHANNEL.editList, () => list());
   ctx.handle(CHANNEL.editSettle, async () => {
+    if (hub.locked) return [];
     await settle();
+    // A failed read or an incomplete save leaves the previous version in the list.
+    const current = await Promise.all([...sessions.values()].map(async (session) => {
+      const { record } = session;
+      if (record.origin !== origin || record.closing) return true;
+      let info;
+      try {
+        info = await stat(fileOf(record));
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ENOENT';
+      }
+      return !sessions.has(record.id) || (!session.checking && !session.heldStat && info.size === session.seenSize && info.mtimeMs === session.seenMtime);
+    }));
+    if (current.includes(false)) throw new Error('busy');
     return list();
   });
   ctx.handle(CHANNEL.editRead, (_event, _window, id) => read(id));
