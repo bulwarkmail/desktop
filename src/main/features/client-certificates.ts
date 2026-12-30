@@ -23,6 +23,7 @@ import {
   hostPortOf,
   narrowedList,
   NO_INTEGRATED_SIGN_IN,
+  isOwnFetch,
   pickerPages,
   RequestLedger,
   signInListUrls,
@@ -242,7 +243,7 @@ class ClientAuth {
       const standing = classifyRequest(details, origin, isListedServer, () => inBareWindow(details.webContents));
       const trusted = standing === 'first-party' || standing === 'listed-server';
       if (!trusted && chooser.holds(hostPort)) return true;
-      if (standing !== 'first-party' && signedIn.has(hostPort)) return true;
+      if (standing !== 'first-party' && signedIn.has(hostPort) && (inBareWindow(details.webContents) || !isOwnFetch(details, origin))) return true;
       ledger.note(details.id, hostPort, standing);
       return false;
     });

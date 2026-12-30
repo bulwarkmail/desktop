@@ -4,6 +4,7 @@ import {
   CertificateChooser,
   certificateRow,
   classifyRequest,
+  isOwnFetch,
   cleanName,
   hostOnSignInList,
   cookieToSetBack,
@@ -83,6 +84,17 @@ test.describe('who is asking', () => {
     expect(classifyRequest(facts, OWN, () => true, () => true)).toBe('frame');
     expect(classifyRequest(facts, OWN, () => true, () => false)).toBe('first-party');
     expect(classifyRequest({ ...facts, url: `${OWN}/x.png` }, OWN, () => true, () => true)).toBe('first-party');
+  });
+
+  test('the webmail\'s own fetch is told from a plugin\'s, a worker\'s, another page\'s, a WebSocket and an image', () => {
+    const fetch = { url: 'https://idp.example/token', resourceType: 'xhr', webContentsId: 1, initiatorOrigin: OWN, frame: top };
+    expect(isOwnFetch(fetch, OWN)).toBe(true);
+    expect(isOwnFetch({ ...fetch, frame: { parent: {}, origin: OWN } }, OWN), 'from its empty frame').toBe(true);
+    expect(isOwnFetch({ ...fetch, initiatorOrigin: 'null', frame: pluginFrame }, OWN)).toBe(false);
+    expect(isOwnFetch({ ...fetch, webContentsId: undefined, frame: null }, OWN)).toBe(false);
+    expect(isOwnFetch({ ...fetch, initiatorOrigin: SERVER, frame: { parent: null, origin: SERVER } }, OWN)).toBe(false);
+    expect(isOwnFetch({ ...fetch, resourceType: 'webSocket' }, OWN)).toBe(false);
+    expect(isOwnFetch({ ...fetch, resourceType: 'image', frame: mailFrame }, OWN)).toBe(false);
   });
 
   test('addresses read as the event spells them', () => {

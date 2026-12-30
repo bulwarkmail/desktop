@@ -85,6 +85,17 @@ export function classifyRequest(facts: RequestFacts, ownOrigin: string, isListed
   return from === ownOrigin && isListedServer(target) ? 'listed-server' : 'other-page';
 }
 
+/**
+ * The webmail's own fetch elsewhere, such as a plugin's token request, which it makes for the
+ * plugin from an empty frame of its own. It leaves out credentials, and Chromium keeps such
+ * requests off a connection that signed in. By origin, not by frame: a mail frame has the page's
+ * too, but runs no script, and a plugin's is opaque. Not a worker's: that has no frame, and can
+ * be a plugin's.
+ */
+export function isOwnFetch(facts: RequestFacts, ownOrigin: string): boolean {
+  return facts.resourceType === 'xhr' && facts.frame?.origin === ownOrigin && (facts.initiatorOrigin ?? ownOrigin) === ownOrigin;
+}
+
 interface OpenRequest {
   hostPort: string;
   standing: Standing;

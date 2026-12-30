@@ -35,11 +35,14 @@ const PAGE = `<!doctype html><title>Mail</title>
 <iframe src="${APP}/"></iframe>`;
 
 let servers: Server[] = [];
+/** What reached the provider. */
+let asked: string[] = [];
 let profile = '';
 let app: ElectronApplication;
 let page: Page;
 
 test.beforeEach(async () => {
+  asked = [];
   const { certPem, keyPem } = generateCertificate('localhost');
   const serve = (port: number, answer: RequestListener) =>
     new Promise<Server>((resolve) => {
@@ -57,7 +60,13 @@ test.beforeEach(async () => {
       res.end(`<a href="${authorize(`${APP}/complete`)}">Sign in</a>`);
     }),
     // Shown when nobody answers the 401, as a provider's page that falls back to its form.
-    await serve(3396, (_req, res) => {
+    await serve(3396, (req, res) => {
+      asked.push(req.url!);
+      if (req.url!.startsWith('/token')) {
+        res.writeHead(200, { 'access-control-allow-origin': '*' });
+        res.end('token');
+        return;
+      }
       res.writeHead(401, { 'content-type': 'text/html', 'www-authenticate': 'Negotiate' });
       res.end('<h1>Provider</h1>');
     }),
@@ -96,3 +105,37 @@ for (const name of ['Plugin', 'App']) {
     });
   }
 }
+
+test('after the sign-in the page gets a plugin its token, and a frame still doesn\'t reach the provider', async () => {
+  const [window] = await Promise.all([app.waitForEvent('window'), page.getByRole('button', { name: 'Plugin' }).click()]);
+  await expect(window.getByText('Provider')).toBeVisible({ timeout: 5000 });
+  // As the webmail's http.fetch does for a plugin: from an empty frame with a policy of its own.
+  const token = async (url: string) => {
+    const frame = document.createElement('iframe');
+    frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src ${new URL(url).origin}">`;
+    const loaded = new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+    document.body.append(frame);
+    await loaded;
+    return (frame.contentWindow as Window & typeof globalThis).fetch(url, { method: 'POST', credentials: 'omit' }).then((answer) => answer.text(), String);
+  };
+  expect(await page.evaluate(token, `${PROVIDER}/token`)).toBe('token');
+  // Mail: an image in a frame of the page's origin that runs no script.
+  await page.evaluate((provider) => {
+    const mail = document.createElement('iframe');
+    mail.setAttribute('sandbox', 'allow-same-origin');
+    mail.srcdoc = `<img src="${provider}/token-mail">`;
+    document.body.append(mail);
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', 'allow-scripts');
+    const worker = `fetch('${provider}/token-worker',{mode:'no-cors',credentials:'include'}).finally(()=>postMessage(1))`;
+    frame.srcdoc = `<img src="${provider}/token-image"><script>
+      const worker = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(worker)}])));
+      const done = new Promise((resolve) => { worker.onmessage = resolve; });
+      Promise.allSettled([fetch('${provider}/token-frame', { mode: 'no-cors', credentials: 'include' }), done]).then(() => parent.postMessage('done', '*'));
+    </scr` + `ipt>`;
+    const done = new Promise((resolve) => addEventListener('message', resolve, { once: true }));
+    document.body.append(frame);
+    return done;
+  }, PROVIDER);
+  expect(asked.filter((url) => url.startsWith('/token'))).toEqual(['/token']);
+});
