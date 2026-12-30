@@ -24,6 +24,7 @@ import {
   parseArgv,
   parseToastUrl,
   requestFromUrl,
+  secondInstanceLaunchFolder,
   type LaunchRequest,
   launchOpensOwnWindow,
 } from './os-rules';
@@ -38,14 +39,15 @@ let liveSecondLaunch: ((argv: string[], cwd: string) => void) | null = null;
  */
 export function holdEarlyLaunches(): void {
   // A second launch during the boot waits as well, and doesn't get lost.
-  app.on('second-instance', (_event, argv, cwd) => {
+  app.on('second-instance', (_event, argv, cwd, additionalData) => {
     const link = deepLinkFromArgv(argv);
     if (link?.kind === 'sign-in') {
       deliverSignInLink(link.code, link.state);
       return;
     }
-    if (liveSecondLaunch) liveSecondLaunch(argv, cwd);
-    else early.launches.push({ argv, cwd });
+    const folder = secondInstanceLaunchFolder(additionalData, cwd);
+    if (liveSecondLaunch) liveSecondLaunch(argv, folder);
+    else early.launches.push({ argv, cwd: folder });
   });
   app.on('open-file', (event, file) => {
     event.preventDefault();

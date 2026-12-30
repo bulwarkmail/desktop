@@ -25,7 +25,7 @@ import { CorsInjector } from './cors';
 import { setupFeatures, type FeatureContext } from './features';
 import { registerImportScheme } from './features/import';
 import { holdEarlyLaunches } from './features/os-launch';
-import { appUserModelId, electronRegistersScheme, launchSkipPaths, PORT_RETRY_FLAG, relaunchArgs } from './features/os-rules';
+import { appUserModelId, electronRegistersScheme, launchSkipPaths, PORT_RETRY_FLAG, portRetryArgs, relaunchArgs } from './features/os-rules';
 import { takeResumeUrl } from './resume-rules';
 import { setToastActivator } from './features/os-toasts';
 import { handOffQuit, holdUpdateInstall, relaunchThroughUpdate } from './features/updater';
@@ -164,7 +164,7 @@ function reservePort(): Promise<number> {
 
 const keyInitOnly = process.argv.includes(KEY_INIT_SWITCH) || process.argv.includes(KEY_CHECK_SWITCH);
 if (process.argv.includes(KEY_CHECK_SWITCH)) app.setPath('userData', path.join(app.getPath('userData'), KEY_CHECK_FOLDER));
-const gotLock = !keyInitOnly && app.requestSingleInstanceLock();
+const gotLock = !keyInitOnly && app.requestSingleInstanceLock({ launchFolder: launchFolder() });
 // A clean quit is the one thing that makes Chromium write Local State at once.
 if (keyInitOnly) void app.whenReady().then(() => app.quit());
 else if (!gotLock) app.exit(0);
@@ -603,7 +603,7 @@ async function bootStandaloneServer(theme: ThemeController): Promise<void> {
   } catch (error) {
     // Only a port someone took between the probe and now can be fixed by trying again.
     if (error instanceof ServerStartError && error.code === 'EADDRINUSE' && !process.argv.includes(PORT_RETRY_FLAG)) {
-      app.relaunch({ args: [...process.argv.slice(1), PORT_RETRY_FLAG] });
+      app.relaunch({ args: portRetryArgs(process.argv, { cwd: launchFolder() }) });
       app.exit(0);
       return;
     }

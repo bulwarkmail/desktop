@@ -33,7 +33,9 @@ import {
   linuxAutostartExec,
   linuxFileFormats,
   parseArgv,
+  portRetryArgs,
   relaunchArgs,
+  secondInstanceLaunchFolder,
   focusAssistCheck,
   focusAssistFrom,
   parseToastArguments,
@@ -68,6 +70,24 @@ test.describe('a restart from inside the app', () => {
 
   test('a development run keeps its script', () => {
     expect(relaunchArgs(['electron', '.', '--dev', 'letter.eml'], { cwd: '/work', skip: ['/work', '.'] })).toEqual(['.', '--dev']);
+  });
+
+  test('a port retry resolves relative paths against the original folder and puts the flag before --', () => {
+    expect(portRetryArgs(['bulwark', '--bulwark-send-to', '--', 'letter.eml', '-draft.eml'], { cwd: '/docs', platform: 'linux' })).toEqual([
+      '--bulwark-send-to', '--port-retry', '--', '/docs/letter.eml', '/docs/-draft.eml',
+    ]);
+    expect(portRetryArgs(['bulwark', '--', 'mailto:a@example.org', 'extra'], { cwd: '/docs', platform: 'linux' })).toEqual([
+      '--port-retry', '--', 'mailto:a@example.org', 'extra',
+    ]);
+    expect(portRetryArgs(['Bulwark.exe', 'letter.eml'], { cwd: 'C:\\docs', platform: 'win32' })).toEqual([
+      'C:\\docs\\letter.eml', '--port-retry',
+    ]);
+  });
+
+  test('second-instance launch folder prefers the captured folder over Electron workingDirectory', () => {
+    expect(secondInstanceLaunchFolder({ launchFolder: '/docs' }, '/profile')).toBe('/docs');
+    expect(secondInstanceLaunchFolder(null, '/profile')).toBe('/profile');
+    expect(secondInstanceLaunchFolder({ launchFolder: '' }, '/profile')).toBe('/profile');
   });
 });
 

@@ -1,7 +1,7 @@
 // "Open with", "Choose another app" and Send to on the real app.
 // Registry writes go to a key of this run's own under HKCU\Software\BulwarkTest, the Send to
 // shortcut to a folder of its own: nothing here touches the user's Explorer.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -319,6 +319,26 @@ test.describe('files handed to the app', () => {
     writeFileSync(eml, 'Subject: x\r\n\r\nbody');
     await handle(['Bulwark.exe', '--bulwark-send-to', '--', pdf, eml]);
     await expect.poll(taken, { timeout: 10_000 }).toEqual([{ type: 'files', reason: 'attach', ask: undefined, names: ['a.pdf', 'old.eml'], failed: [] }]);
+  });
+
+  test('a second launch resolves a relative file from its own folder, not the profile', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'bw-rel-'));
+    try {
+      writeFileSync(path.join(dir, 'letter.eml'), 'Subject: from caller\r\n\r\nbody');
+      const exe = await started.app.evaluate(() => process.execPath);
+      const profile = await started.app.evaluate(({ app }) => app.getPath('userData'));
+      const main = path.resolve(import.meta.dirname, '..', 'dist', 'main.mjs');
+      const env: Record<string, string> = {};
+      for (const [name, value] of Object.entries(process.env)) if (value !== undefined) env[name] = value;
+      delete env.ELECTRON_RUN_AS_NODE;
+      const args = [main, `--bulwark-user-data=${profile}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), '--', 'letter.eml'];
+      const child = spawn(exe, args, { cwd: dir, env, stdio: 'ignore' });
+      const code = await new Promise<number | null>((resolve) => child.once('exit', resolve));
+      expect(code).toBe(0);
+      await expect.poll(taken, { timeout: 10_000 }).toEqual([{ type: 'files', reason: 'open', ask: undefined, names: ['letter.eml'], failed: [] }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('an 8.3 short name Explorer passes on a long command line comes back as the real name', async () => {

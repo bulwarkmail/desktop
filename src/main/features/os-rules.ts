@@ -470,6 +470,67 @@ export const SEND_TO_FLAG = '--bulwark-send-to';
 export const PORT_RETRY_FLAG = '--port-retry';
 
 /**
+ * Where a second launch actually started. `leaveLaunchFolder` moves the new process into the
+ * profile before Chromium requests the single-instance lock, so Electron's `workingDirectory`
+ * reports the profile instead of the caller's folder.
+ */
+export function secondInstanceLaunchFolder(additionalData: unknown, fallback: string): string {
+  if (additionalData && typeof additionalData === 'object') {
+    const folder = (additionalData as { launchFolder?: unknown }).launchFolder;
+    if (typeof folder === 'string' && folder.length > 0) return folder;
+  }
+  return fallback;
+}
+
+/**
+ * Arguments for a port-conflict retry after `leaveLaunchFolder` has already changed `process.cwd()`.
+ * Resolves relative paths against the original launch folder and places `PORT_RETRY_FLAG` before `--`.
+ */
+export function portRetryArgs(
+  argv: readonly string[],
+  options: { cwd: string; platform?: NodeJS.Platform },
+): string[] {
+  const platform = options.platform ?? process.platform;
+  const resolve = options.platform === 'win32' ? path.win32.resolve : options.platform ? path.posix.resolve : path.resolve;
+  const out: string[] = [];
+  let positional = false;
+  let urlFound = false;
+  let addedFlag = false;
+  for (const arg of argv.slice(1)) {
+    if (!positional && arg === '--') {
+      if (!addedFlag) {
+        out.push(PORT_RETRY_FLAG);
+        addedFlag = true;
+      }
+      out.push(arg);
+      positional = true;
+      continue;
+    }
+    if (!positional && arg.startsWith('-')) {
+      if (arg === PORT_RETRY_FLAG) addedFlag = true;
+      out.push(arg);
+      continue;
+    }
+    if (!arg || urlFound) {
+      out.push(arg);
+      continue;
+    }
+    if (platform === 'linux' && /^file:\/\//i.test(arg)) {
+      out.push(arg);
+      continue;
+    }
+    if (/^[a-z][a-z0-9+.-]+:/i.test(arg) && !/^[a-z]:[\\/]/i.test(arg)) {
+      urlFound = true;
+      out.push(arg);
+      continue;
+    }
+    out.push(resolve(options.cwd, arg));
+  }
+  if (!addedFlag) out.push(PORT_RETRY_FLAG);
+  return out;
+}
+
+/**
  * The arguments for a restart from inside the app: this run's switches, without what it was
  * started for. The link, file or notification has been opened, and a taken port gets a new try.
  * `skip` is a development run's script, which has to stay.
