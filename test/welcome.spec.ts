@@ -9,6 +9,32 @@ const STRINGS = JSON.parse(readFileSync(path.join(ROOT, 'src/pages/welcome-strin
 // The system language as Chromium is told it, and the page's language it should pick.
 const LANGUAGES: Array<[string, string]> = [['en-US', 'en'], ['de-DE', 'de'], ['fr-FR', 'fr'], ['ar', 'ar']];
 
+for (const setup of [true, false]) {
+  test(`a second launch restores the minimized ${setup ? 'connection chooser' : 'startup error'}`, async () => {
+    const profile = tempProfile('focus-on-launch');
+    const app = await launch(profile, ...(setup ? [] : ['--standalone', '--bulwark-test-no-port']));
+    try {
+      await shownPage(app);
+      const state = () => app.evaluate(({ BrowserWindow }) => {
+        const w = BrowserWindow.getAllWindows()[0];
+        return { visible: w.isVisible(), minimized: w.isMinimized() };
+      });
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
+      // Headless Linux without a window manager ignores minimize(); fall back to hide().
+      const canMinimize = await expect.poll(async () => (await state()).minimized, { timeout: 1500 }).toBe(true).then(() => true, () => false);
+      if (!canMinimize) {
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
+        await expect.poll(async () => (await state()).visible).toBe(false);
+      }
+      await app.evaluate(({ app: electronApp }) => electronApp.emit('second-instance', {}, ['bulwark'], ''));
+      await expect.poll(state).toEqual({ visible: true, minimized: false });
+    } finally {
+      await app.close();
+      removeProfile(profile);
+    }
+  });
+}
+
 test.describe('the first run, as people see it', () => {
   for (const [lang, code] of LANGUAGES) {
     test(`in ${lang}: the choice, both ways on, and why an address is wrong, in one window that keeps its size`, async () => {

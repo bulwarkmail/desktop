@@ -66,7 +66,7 @@ import { ZoomController } from './zoom';
 import { printWindow, saveWindowAsPdf } from './print';
 import { printFromMenu } from './features/print';
 import { navigateHistory } from './features/window-input';
-import { appPathOfDeepLink, deepLinkWindowKey, LinkRateLimit, DEEP_LINK_SCHEME, type WindowLink } from './deep-link';
+import { appPathOfDeepLink, deepLinkFromArgv, deepLinkWindowKey, LinkRateLimit, DEEP_LINK_SCHEME, type WindowLink } from './deep-link';
 import { closeDictionaryDownloads } from './spellcheck';
 import { isInstalledBuild, osRegistrationAllowed } from './installed';
 import { registryRoot, sendToFolder } from './features/os-default-app';
@@ -236,6 +236,27 @@ function errorPageUrl(title: string, body: string): string {
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
+// Launch requests still wait for mail in os-launch.ts. Setup may be the only window until then.
+function focusOnLaunch(window: BrowserWindow): void {
+  const show = () => {
+    if (window.isDestroyed()) return;
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+  };
+  const focus = (_event: Electron.Event, argv: string[]) => {
+    if (deepLinkFromArgv(argv)?.kind === 'sign-in') return;
+    if (argv.some((arg) => arg.toLowerCase().startsWith('bulwark://toast/'))) return;
+    show();
+  };
+  app.on('second-instance', focus);
+  app.on('activate', show);
+  window.once('closed', () => {
+    app.off('second-instance', focus);
+    app.off('activate', show);
+  });
+}
+
 /** Says what's wrong, in the window, and changes nothing. */
 async function showErrorPage(title: string, body: string): Promise<void> {
   const window = new BrowserWindow({
@@ -245,6 +266,7 @@ async function showErrorPage(title: string, body: string): Promise<void> {
     title: 'Bulwark',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
+  focusOnLaunch(window);
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   await window.loadURL(errorPageUrl(title, body));
@@ -724,6 +746,7 @@ function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { 
       additionalArguments: [`--bulwark-welcome=${encodeURIComponent(JSON.stringify({ allowStandalone: decision.allowStandalone, mode: decision.mode, instanceUrl: decision.instanceUrl, urlLocked: decision.urlLocked, page: decision.page ?? null, askTelemetry: questions.telemetry, askCrashReports: questions.crashReports }))}`],
     },
   });
+  focusOnLaunch(window);
   window.once('ready-to-show', () => window.show());
   // "Bulwark" on every page: their headings name them.
   window.on('page-title-updated', (event) => event.preventDefault());
