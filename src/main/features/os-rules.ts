@@ -492,9 +492,19 @@ export function safeFileName(name: unknown, fallback = 'file'): string {
   clean = clean.replace(/[. ]+$/, '').replace(/^\.+/, '');
   if (!clean) clean = fallback;
   if (RESERVED_NAME.test(clean)) clean = `_${clean}`;
-  if (clean.length > 150) {
-    const ext = path.extname(clean).slice(0, 16);
-    clean = clean.slice(0, 150 - ext.length) + ext;
+  // Leave room under the 255-byte limit for an added .eml or .txt and " (1000)".
+  const maxBytes = 255 - 4 - 7;
+  if (clean.length > 150 || Buffer.byteLength(clean) > maxBytes) {
+    const suffix = path.extname(clean);
+    const ext = suffix.slice(0, 16).replace(/[\ud800-\udbff]$/, '');
+    let bytes = Buffer.byteLength(ext);
+    let stem = '';
+    for (const ch of clean.slice(0, clean.length - suffix.length)) {
+      bytes += Buffer.byteLength(ch);
+      if (bytes > maxBytes || stem.length + ch.length + ext.length > 150) break;
+      stem += ch;
+    }
+    clean = (stem + ext).replace(/[. ]+$/, '') || fallback;
   }
   return clean;
 }

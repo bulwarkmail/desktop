@@ -456,6 +456,17 @@ test.describe('file names', () => {
     expect(long.endsWith('.eml')).toBe(true);
   });
 
+  test('long Unicode names fit on disk with an added extension and collision number', () => {
+    const name = safeFileName(`${'字'.repeat(90)}.eml`);
+    expect(name).toMatch(/^字+\.eml$/);
+    expect(Buffer.byteLength(`${name} (1000)`)).toBeLessThanOrEqual(255);
+    const drag = safeDragFileName(`${'𠮷'.repeat(90)}.url`);
+    expect(drag).toMatch(/^𠮷+\.url\.txt$/u);
+    expect(Buffer.byteLength(`${drag} (200)`)).toBeLessThanOrEqual(255);
+    expect(safeFileName(`${'a'.repeat(145)}𠮷.eml`)).toBe(`${'a'.repeat(145)}.eml`);
+    expect(safeFileName(`${'a'.repeat(140)}.ext            long`)).not.toMatch(/[. ]$/);
+  });
+
   test('what counts as opening and what as attaching', () => {
     expect(fileReason('a.EML')).toBe('open');
     expect(fileReason('a.ics')).toBe('open');

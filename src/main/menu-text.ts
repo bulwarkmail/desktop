@@ -361,17 +361,39 @@ export function pickSpellLanguages(wanted: string[], available: string[]): strin
   return out;
 }
 
+function trimUtf8(text: string, maxChars: number, maxBytes: number): string {
+  let out = '';
+  let bytes = 0;
+  for (const ch of text) {
+    const width = Buffer.byteLength(ch);
+    if (out.length + ch.length > maxChars || bytes + width > maxBytes) break;
+    out += ch;
+    bytes += width;
+  }
+  return out;
+}
+
 export function safeFileName(name: unknown): string {
   // eslint-disable-next-line no-control-regex
-  const base = String(name ?? '').replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_').replace(/^[ .]+|[ .]+$/g, '').slice(0, 180);
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(base)) return `_${base}`;
+  let base = String(name ?? '').replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_').replace(/^[ .]+|[ .]+$/g, '');
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(base)) base = `_${base}`;
+  // Leave room under the 255-byte limit for an added extension or collision number.
+  const maxBytes = 240;
+  if (base.length > 180 || Buffer.byteLength(base) > maxBytes) {
+    const dot = base.lastIndexOf('.');
+    const suffix = dot > 0 ? base.slice(dot) : '';
+    const ext = trimUtf8(suffix, 16, 48);
+    const stem = trimUtf8(base.slice(0, base.length - suffix.length), 180 - ext.length, maxBytes - Buffer.byteLength(ext));
+    base = (stem + ext).replace(/[. ]+$/, '');
+  }
   return base || 'attachment';
 }
 
 /** What a window title makes as a file name. */
 export function pdfFileName(title: string): string {
   // eslint-disable-next-line no-control-regex
-  const clean = title.replace(/[\u0000-\u001f<>:"/\\|?*]+/g, ' ').replace(/\s+/g, ' ').replace(/^[ .]+|[ .]+$/g, '').slice(0, 120);
+  const cleaned = title.replace(/[\u0000-\u001f<>:"/\\|?*]+/g, ' ').replace(/\s+/g, ' ').replace(/^[ .]+|[ .]+$/g, '');
+  const clean = trimUtf8(cleaned, 120, 240).replace(/[. ]+$/, '');
   return `${clean || 'Bulwark'}.pdf`;
 }
 

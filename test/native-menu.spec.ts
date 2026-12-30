@@ -394,6 +394,12 @@ test.describe('the pure parts', () => {
     expect(pdfFileName('...')).toBe('Bulwark.pdf');
     expect(safeFileName('..\\..\\evil.exe')).toBe('_.._evil.exe');
     expect(safeFileName('')).toBe('attachment');
+    const pdf = pdfFileName('字'.repeat(120));
+    expect(pdf).toMatch(/^字+\.pdf$/);
+    expect(Buffer.byteLength(`${pdf} (1000)`)).toBeLessThanOrEqual(255);
+    const saved = safeFileName(`${'𠮷'.repeat(100)}.png`);
+    expect(saved).toMatch(/^𠮷+\.png$/u);
+    expect(Buffer.byteLength(`${saved} (1000)`)).toBeLessThanOrEqual(255);
   });
 
   test('spellcheck takes the closest dictionary there is', () => {
