@@ -16,7 +16,7 @@ const SERVER = 'https://mail.example.com';
 const NOW = 1_800_000_000_000;
 
 function state(mark?: ResumeMark): ResumeState & { saves: number } {
-  const file = { data: { ...(mark ? { resumeAfterRestart: mark } : {}) } as ResumeState['data'], saves: 0, save() { file.saves += 1; } };
+  const file = { data: { ...(mark ? { resumeAfterRestart: mark } : {}) } as ResumeState['data'], saves: 0, trySave() { file.saves += 1; return true; } };
   return file;
 }
 
@@ -105,6 +105,18 @@ test.describe('open again after a restart: the login entry', () => {
     expect(file.data.resumeAfterRestart).toMatchObject({ path: '/en/mail/inbox', loginItem: false });
     const next = state({ path: '/en/mail/inbox', mode: 'standalone', at: NOW, loginItem: true });
     expect(settleRestartLoginEntry(next, false, refuse)).toBe(true);
+  });
+
+  test('a failed state write keeps a page for retry without registering a login entry or blocking startup', () => {
+    const file = state();
+    const login: boolean[] = [];
+    file.trySave = () => false;
+    const url = LOCAL + '/en/mail/inbox';
+    expect(keepForRestart(file, { url, mode: 'standalone', origin: LOCAL, now: NOW, startAtLogin: false }, (on) => login.push(on))).toBe(false);
+    expect(login).toEqual([]);
+    expect(file.data.resumeAfterRestart?.loginItem).toBe(false);
+    expect(takeResumeUrl(file, 'standalone', LOCAL, NOW)).toBe(url);
+    expect(takeResumeUrl(file, 'standalone', LOCAL, NOW)).toBeNull();
   });
 
   test('the session ends: the page is kept, and with start at login off the app starts once at the next sign-in', () => {

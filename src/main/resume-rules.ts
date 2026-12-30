@@ -77,7 +77,7 @@ export function resumeUrlFrom(mark: unknown, options: { mode: Mode; origin: stri
 /** The part of the state file this needs. */
 export interface ResumeState {
   data: { resumeAfterRestart?: ResumeMark };
-  save(): void;
+  trySave(): boolean;
 }
 
 /**
@@ -89,7 +89,7 @@ export function settleRestartLoginEntry(state: ResumeState, startAtLogin: boolea
   if (!mark || typeof mark !== 'object' || mark.loginItem !== true) return false;
   tryLoginItem(applyLoginItem, startAtLogin);
   state.data.resumeAfterRestart = { ...mark, loginItem: false };
-  state.save();
+  state.trySave();
   return true;
 }
 
@@ -101,10 +101,16 @@ export function keepForRestart(
 ): boolean {
   const mark = resumeMarkFor(page.url, page);
   if (!mark) return false;
-  // Without the entry the page still opens again when the user starts the app.
-  if (mark.loginItem && !tryLoginItem(applyLoginItem, true)) mark.loginItem = false;
   state.data.resumeAfterRestart = mark;
-  state.save();
+  // A one-time entry needs a record on disk so the next start knows to remove it.
+  if (!state.trySave()) {
+    mark.loginItem = false;
+    return false;
+  }
+  if (mark.loginItem && !tryLoginItem(applyLoginItem, true)) {
+    mark.loginItem = false;
+    state.trySave();
+  }
   return true;
 }
 
@@ -113,6 +119,6 @@ export function takeResumeUrl(state: ResumeState, mode: Mode, origin: string, no
   const mark = state.data.resumeAfterRestart;
   if (mark === undefined) return null;
   delete state.data.resumeAfterRestart;
-  state.save();
+  state.trySave();
   return resumeUrlFrom(mark, { mode, origin, now });
 }

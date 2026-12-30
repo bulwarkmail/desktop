@@ -647,7 +647,11 @@ export class WindowManager extends EventEmitter<{
     if (this.savingForSessionEnd) return;
     this.savingForSessionEnd = true;
     this.quitting = true;
-    this.emit('sessionEnding');
+    try {
+      this.emit('sessionEnding');
+    } catch (error) {
+      console.error(error);
+    }
     this.options.state.trySave();
     void this.flushAll();
   }
