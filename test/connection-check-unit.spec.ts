@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { checkInstance, configUrls, findBasePath, looksLikeBulwarkConfig, sentTo, type CheckFetch } from '../src/main/instance-check';
-import { changeConnectionUrl, LOAD_ERROR_TEXT, loadErrorPage, loadErrorTextFor, noteLoadErrorPage, retryTarget, showsLoadError, showsLoadErrorPage } from '../src/main/load-error';
+import { changeConnectionUrl, isGatewayFailure, LOAD_ERROR_TEXT, loadErrorPage, loadErrorTextFor, noteLoadErrorPage, retryTarget, showsLoadError, showsLoadErrorPage } from '../src/main/load-error';
 
 const LANGUAGES = ['ar', 'ca', 'cs', 'da', 'de', 'en', 'es', 'et', 'fa', 'fr', 'he', 'hu', 'it', 'ja', 'ko', 'lv', 'mn', 'nb', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'th', 'tr', 'uk', 'vi', 'zh', 'zh-TW'];
 const BULWARK_CONFIG = { appName: 'Webmail', jmapServerUrl: 'https://mail.example.org', oauthEnabled: false };
@@ -135,6 +135,16 @@ test.describe('checking an organisation address before the first run takes it', 
 });
 
 test.describe('the page for a server that does not load', () => {
+  test('only transient gateway errors from the instance replace a completed page', () => {
+    const origin = 'https://mail.example';
+    for (const status of [502, 503, 504]) {
+      expect(isGatewayFailure(origin + '/mail/', status, origin)).toBe(true);
+      expect(isGatewayFailure('https://login.example/', status, origin)).toBe(false);
+      expect(isGatewayFailure('not-a-url', status, origin)).toBe(false);
+    }
+    for (const status of [200, 401, 403, 407, 404, 500]) expect(isGatewayFailure(origin, status, origin)).toBe(false);
+  });
+
   test('shows for any failed load of the window, but not a replaced one or a frame', () => {
     expect(showsLoadError(-105, true)).toBe(true);
     expect(showsLoadError(-102, true)).toBe(true);

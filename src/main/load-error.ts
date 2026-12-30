@@ -216,6 +216,16 @@ export function loadErrorTextFor(language: string): LoadErrorText {
   return LOAD_ERROR_TEXT[languageFor(language)];
 }
 
+/** A proxy's HTML error page can finish loading just like the webmail. */
+export function isGatewayFailure(url: string, status: number, origin: string): boolean {
+  if (status !== 502 && status !== 503 && status !== 504) return false;
+  try {
+    return new URL(url).origin === origin;
+  } catch {
+    return false;
+  }
+}
+
 /** -3 is a load replaced by another one, the app's own included. A frame's failure is the page's to show. */
 export function showsLoadError(code: number, isMainFrame: boolean): boolean {
   return isMainFrame && code !== -3;

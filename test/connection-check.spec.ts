@@ -1,6 +1,10 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+import type { RequestListener } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
+import { generateCertificate } from '../src/main/cert';
 import { LOAD_ERROR_TEXT } from '../src/main/load-error';
 import { chooseConnection, launch, removeProfile, SCREENSHOTS, shownPage, tempProfile } from './helpers';
 
@@ -66,6 +70,36 @@ test('the first run checks an organisation address before it takes it', async ()
     await expect(page.locator('#url-error')).toBeEmpty();
   } finally {
     await app.close();
+    removeProfile(profile);
+  }
+});
+
+async function proxy(handler: RequestListener) {
+  const certificate = generateCertificate('localhost');
+  const server = createServer({ key: certificate.keyPem, cert: certificate.certPem }, handler);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, url: 'https://localhost:' + (server.address() as AddressInfo).port + '/mail/' };
+}
+
+test('a completed proxy error shows recovery controls and retries the mail page on wake', async () => {
+  let offline = true;
+  const { server, url } = await proxy((_req, res) => {
+    res.writeHead(offline ? 503 : 200, { 'content-type': 'text/html' });
+    res.end(offline ? '<h1>Service unavailable</h1>' : '<h1>Mail</h1>');
+  });
+  const profile = tempProfile('proxy-error');
+  const app = await launch(profile, '--instance=' + url, '--ignore-certificate-errors');
+  try {
+    const page = await shownPage(app);
+    await expect(page.locator('#retry')).toHaveAttribute('href', url);
+    offline = false;
+    await app.evaluate(({ powerMonitor }) => powerMonitor.emit('resume'));
+    await expect(page.locator('h1')).toHaveText('Mail');
+    expect(page.url()).toBe(url);
+  } finally {
+    await app.close();
+    server.close();
+    server.closeAllConnections();
     removeProfile(profile);
   }
 });

@@ -57,7 +57,7 @@ import { strings, uiLanguageNow, unsentDetail } from './strings';
 import { checkInstance, findBasePath, sentTo, type CheckFetch } from './instance-check';
 import { noteFirstRun } from './features/first-run';
 import { useWelcomeMenu } from './welcome-menu';
-import { changeConnectionUrl, loadErrorPage, noteLoadErrorPage, retryTarget, showsLoadError } from './load-error';
+import { changeConnectionUrl, isGatewayFailure, loadErrorPage, noteLoadErrorPage, retryTarget, showsLoadError } from './load-error';
 import { launchFolder, leaveLaunchFolder } from './launch-folder';
 import { ThemeController } from './theme';
 import { WindowManager } from './windows';
@@ -270,15 +270,19 @@ function watchForFailedLoads(window: BrowserWindow, origin: string, startUrl: st
   const contents = window.webContents;
   let page: string | null = null;
   let changeUrl: string | null = null;
-  contents.on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
-    if (!showsLoadError(code, isMainFrame) || window.isDestroyed()) return;
+  const showFailure = (url: string) => {
+    if (window.isDestroyed()) return;
     if (page && url === page) return;
     changeUrl = bootedDecision?.canSwitch ? changeConnectionUrl(origin, randomBytes(16).toString('base64url')) : null;
     page = loadErrorPage(uiLanguageNow(), new URL(origin).host, retryTarget(url, origin, startUrl), changeUrl);
     noteLoadErrorPage(contents, page);
     void window.loadURL(page).catch(() => {});
+  };
+  contents.on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
+    if (showsLoadError(code, isMainFrame)) showFailure(url);
   });
-  contents.on('did-navigate', (_event, url) => {
+  contents.on('did-navigate', (_event, url, status) => {
+    if (isGatewayFailure(url, status, origin)) return showFailure(url);
     if (!page || url === page) return;
     page = null;
     changeUrl = null;
