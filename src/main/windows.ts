@@ -200,6 +200,8 @@ export class WindowManager extends EventEmitter<{
   private lastFocused: number | null = null;
   private nextFlushId = 1;
   private readonly flushWaits = new Map<number, (answers: FlushAnswer[]) => void>();
+  /** A repeated Quit or close must wait for the pending save and its warning. */
+  quitSave: 'idle' | 'pending' | 'done' = 'idle';
   private quitting = false;
   private closeToBackground: () => boolean = () => false;
   private spare: Spare | null = null;
@@ -447,6 +449,10 @@ export class WindowManager extends EventEmitter<{
       });
     }
     window.on('close', (event) => {
+      if (this.quitSave === 'pending' || (this.quitting && this.askingToLeave())) {
+        event.preventDefault();
+        return;
+      }
       this.rememberBounds(managed);
       if (this.shouldHide(managed)) {
         event.preventDefault();
@@ -700,6 +706,7 @@ export class WindowManager extends EventEmitter<{
   }
 
   cancelQuit(): void {
+    this.quitSave = 'idle';
     this.quitting = false;
     for (const managed of this.windows.values()) managed.flushed = false;
   }

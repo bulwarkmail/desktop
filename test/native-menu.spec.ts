@@ -1636,6 +1636,21 @@ test.describe('closing', () => {
     await gone;
   });
 
+  test('a second Quit and a window close wait for the first save and its warning', async () => {
+    await fakeOsIntegration(app, 1);
+    await onFlush(page, { unsent: 1 });
+    await openPopout('pending-quit');
+    await app.evaluate(({ app, BrowserWindow }, id) => {
+      app.quit();
+      BrowserWindow.fromId(id)!.close();
+      app.quit();
+    }, await newestId());
+    await expect.poll(async () => (await prompts(app)).length).toBe(1);
+    expect((await prompts(app))[0].message).toBe('Some mail has not been sent yet');
+    expect(await windowCount()).toBe(2);
+    await fakeOsIntegration(app, 0);
+  });
+
   test('quit with mail waiting asks natively, and Stay calls it off with everything still there', async () => {
     await fakeOsIntegration(app, 1);
     await onFlush(page, { unsent: 2 });

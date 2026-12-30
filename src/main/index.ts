@@ -319,7 +319,6 @@ function createWindowManager(mode: Mode, origin: string, session: Electron.Sessi
   appStartUrl = startUrl;
   windowManager.on('stayed', () => {
     switching = false;
-    quitFlushed = false;
     windowManager?.cancelQuit();
   });
   return windowManager;
@@ -989,8 +988,6 @@ function finishSwitch(): void {
   relaunch();
 }
 
-let quitFlushed = false;
-
 /**
  * Pages have saved. True: an update staged on macOS takes the quit over and relaunches the app
  * on the new version. Change Connection goes that way too, since the start ShipIt opens reads
@@ -1092,6 +1089,10 @@ if (gotLock) {
   // Pages save first, within limits, and then the quit goes on. A preventDefault in a
   // window's own close would call the quit off, so it's done here.
   app.on('before-quit', (event) => {
+    if (windowManager?.quitSave === 'pending') {
+      event.preventDefault();
+      return;
+    }
     stateFile.trySave();
     windowManager?.beginQuit();
     // A page is asking whether to leave its unsaved changes: closing would take the question
@@ -1100,16 +1101,17 @@ if (gotLock) {
       event.preventDefault();
       return;
     }
-    if (quitFlushed) return;
+    if (windowManager?.quitSave === 'done') return;
     if (!windowManager) {
       // Nothing to save: an update's relaunch can take the quit over now.
       if (handOffAfterSave()) event.preventDefault();
       return;
     }
     event.preventDefault();
-    quitFlushed = true;
     const windows = windowManager;
+    windows.quitSave = 'pending';
     void windows.flushAll().then(async (summary) => {
+      if (windows.quitSave !== 'pending') return;
       if (summary.failed > 0 || summary.unsent > 0) {
         const text = strings();
         const parent = windows.focusedManaged()?.window ?? windows.mainWindow();
@@ -1124,14 +1126,19 @@ if (gotLock) {
           noLink: true,
         };
         const { response: choice } = await showMessageBox(parent ?? null, options);
+        if (windows.quitSave !== 'pending') return;
         if (choice !== 0) {
           // As a page's own Stay: the quit, a switch and a restart for an update are called off.
           windows.emit('stayed');
           return;
         }
       }
+      windows.quitSave = 'done';
       windows.beginQuit();
       if (!handOffAfterSave()) app.quit();
+    }).catch((error) => {
+      console.error(error);
+      if (windows.quitSave === 'pending') windows.emit('stayed');
     });
   });
 
