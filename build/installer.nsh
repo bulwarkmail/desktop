@@ -286,6 +286,7 @@ bulwarkPoliciesDone:
     !insertmacro bulwarkThemeUninstallerPage
   !endif
   ${ifNot} ${isUpdated}
+    ; Only the helper checks which install owns the login entry and Send to shortcut.
     ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --uninstall-cleanup'
     DeleteRegValue HKCU "Software\RegisteredApplications" "Bulwark"
     DeleteRegKey HKCU "Software\Bulwark"
@@ -326,8 +327,6 @@ bulwarkPoliciesDone:
     DeleteRegValue HKCU "Software\Classes\.svg\OpenWithProgids" "Bulwark.File.attach"
     DeleteRegValue HKCU "Software\Classes\.zip\OpenWithProgids" "Bulwark.File.attach"
     DeleteRegKey HKCU "Software\Classes\CLSID\{7B1E4F2A-93C6-4D0E-A5B8-2F6C1D9E3A47}"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Bulwark"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Bulwark"
     RMDir /r "$LOCALAPPDATA\Bulwark\os-files"
     ; Only when empty: a copy of an attachment someone still edits, and what the folder sync
     ; knows, stay with the profile. src/main/uninstall-cleanup.ts does the same for the MSI.

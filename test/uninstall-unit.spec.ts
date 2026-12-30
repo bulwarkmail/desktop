@@ -178,6 +178,10 @@ test.describe('the MSI project', () => {
 test.describe('the NSIS uninstaller', () => {
   const nsis = readFileSync(path.join(ROOT, 'build', 'installer.nsh'), 'utf8');
 
+  test('leaves startup entries to the helper that checks which copy owns them', () => {
+    expect(nsis).not.toMatch(/DeleteRegValue HKCU "[^"]+\\Run" "Bulwark"/i);
+  });
+
   test('takes the app\'s empty folders under LOCALAPPDATA, and never their contents', () => {
     const removed = [...nsis.matchAll(/^\s*RMDir (\/r )?"\$LOCALAPPDATA\\Bulwark([^"]*)"/gm)].map((match) => `${match[1] ? 'all ' : ''}${match[2] || '\\'}`);
     expect(removed).toEqual(['all \\os-files', '\\edit-files', '\\files-sync\\state', '\\files-sync', '\\']);
