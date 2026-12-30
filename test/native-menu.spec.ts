@@ -1955,6 +1955,32 @@ test.describe('coming back after a crash', () => {
     }
   });
 
+  test('a restored normal window keeps its size when the first main window is maximized', async () => {
+    const profile = tempProfile('normal-size');
+    seedSession(profile, {
+      windowBounds: { main: { x: 10, y: 10, width: 900, height: 650, maximized: true } },
+      session: [{ type: 'main', url: `${APP_ORIGIN}/`, key: 'main:second', maximized: false }],
+    });
+    const { app, page } = await launchStandalone(profile);
+    try {
+      await waitForLogin(page);
+      await app.evaluate(({ BrowserWindow }) => {
+        const state = (globalThis as unknown as { __bulwarkOs: { hub: { ctx: { state: { data: { windowBounds: { main?: Record<string, unknown> } } } } } } }).__bulwarkOs.hub.ctx.state;
+        // On headless Xvfb without a WM the initial window's resize clears maximized; keep it set as on a real maximized main window.
+        state.data.windowBounds.main = { x: 10, y: 10, width: 900, height: 650, maximized: true };
+        const calls = globalThis as unknown as { maximized: boolean };
+        calls.maximized = false;
+        BrowserWindow.prototype.maximize = () => { calls.maximized = true; };
+      });
+      await sessionReady(page);
+      await expect.poll(() => windowCount(app)).toBe(2);
+      expect(await app.evaluate(() => (globalThis as unknown as { maximized: boolean }).maximized)).toBe(false);
+    } finally {
+      await app.close();
+      removeProfile(profile);
+    }
+  });
+
   test('a quit before anyone signed in keeps what was to come back', async () => {
     const profile = tempProfile('early');
     seedSession(profile);

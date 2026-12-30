@@ -415,7 +415,7 @@ export class WindowManager extends EventEmitter<{
     const managed = this.adopt(window, options.type, key, options.url, false, options.inactive);
     managed.boundsKey = options.boundsKey;
     managed.initialBounds = window.getNormalBounds();
-    if (options.maximized || (options.type === 'main' && this.options.state.data.windowBounds.main?.maximized)) window.maximize();
+    if (options.maximized ?? (options.type === 'main' && this.options.state.data.windowBounds.main?.maximized)) window.maximize();
     void window.loadURL(options.url).catch(() => {
       // A failed load shows Chromium's error page; the guards and ready-to-show still apply.
     });
