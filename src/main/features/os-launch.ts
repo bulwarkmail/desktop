@@ -188,11 +188,11 @@ export function setupLaunch(hub: OsHub): LaunchHandle {
   first.files.push(...early.files);
   early.urls.length = 0;
   early.files.length = 0;
-  if ((first.fromLogin || wasAtLogin) && hub.settings().startMinimized && !hub.startedForRestart && first.commands.length === 0 && first.links.length === 0 && first.files.length === 0) {
+  if (hub.canHide && (first.fromLogin || wasAtLogin) && hub.settings().startMinimized && !hub.startedForRestart && first.commands.length === 0 && first.links.length === 0 && first.files.length === 0) {
     hub.ctx.windows.startMainHidden();
   }
   // With close to tray off the user has no reason to look there, so the window shows.
-  if (staysHidden(first) && hub.settings().closeToTray) hub.ctx.windows.startMainHidden();
+  if (hub.canHide && staysHidden(first) && hub.settings().closeToTray) hub.ctx.windows.startMainHidden();
   void run(first);
 
   return { handle, openFiles };

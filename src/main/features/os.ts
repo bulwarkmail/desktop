@@ -101,7 +101,8 @@ function setup(ctx: FeatureContext): void {
   const taskIcons = taskIconsDir(app.isPackaged, process.resourcesPath, ICONS);
   const taskbar = setupTaskbar(hub, ICONS, taskIcons);
   const toasts = setupToasts(hub, taskbar.attention);
-  const tray = setupTray(hub, ICONS, taskIcons);
+  const tray = __BULWARK_TEST_BUILD__ && process.argv.includes('--bulwark-test-no-tray') ? null : setupTray(hub, ICONS, taskIcons);
+  hub.canHide = !!tray || process.platform === 'darwin';
   setupResilience(hub, toasts.showNotice);
   setDriveNotice(toasts.showNotice);
   // With no tray to come back from, closing to it would be hiding into nothing. The Dock stays.

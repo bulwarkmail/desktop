@@ -915,6 +915,15 @@ test.describe('OS integration', () => {
     expect(await app.evaluate(() => (globalThis as unknown as { __bulwarkOs: { readLoginItem: () => { openAtLogin: boolean } } }).__bulwarkOs.readLoginItem().openAtLogin)).toBe(false);
   });
 
+  test('a login start still shows the window when the tray is unavailable', async () => {
+    test.skip(process.platform === 'darwin', 'the Dock can bring the app back');
+    writeFileSync(path.join(profile, 'shell-state.json'), JSON.stringify({ mode: 'standalone', os: { startMinimized: true } }));
+    const app = await launch(profile, '--standalone', '--bulwark-from-login', '--bulwark-test-no-tray');
+    running = { app, page: null as unknown as Page };
+    await waitForLogin(await shownPage(app));
+    expect(await mainVisible(app)).toBe(true);
+  });
+
   test('started at login with minimise on: no window, and the app is running; without the setting a window', async () => {
     writeFileSync(path.join(profile, 'shell-state.json'), JSON.stringify({ mode: 'standalone', os: { startMinimized: true } }));
     const app = await launch(profile, '--standalone', '--bulwark-from-login');

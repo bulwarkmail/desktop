@@ -58,6 +58,8 @@ export class OsHub extends EventEmitter<{
    * user hasn't asked to start at login, so their "Start in the tray" doesn't apply.
    */
   startedForRestart = false;
+  /** False when there is neither a tray nor the macOS Dock to bring a hidden window back. */
+  canHide = true;
   /** Opens the quick composer: os-quick-compose.ts. */
   quickCompose: (() => void) | null = null;
   quickComposeStatus: QuickComposeStatus | undefined;
@@ -330,7 +332,7 @@ export class OsHub extends EventEmitter<{
       this.ctx.showMain();
     } else if (!windows.mainWindow()) {
       // Not a wish to see it: while the app starts, that would win over a start in the tray.
-      this.ctx.showMain({ hidden: true });
+      this.ctx.showMain({ hidden: this.canHide });
     }
   }
 }
