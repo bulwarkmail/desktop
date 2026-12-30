@@ -10,9 +10,10 @@
  * asks for through the bridge, runs in a window of its own on the same session for the
  * same reason (openSignInWindow). So does a sign-in pop-up of an app framed in the page, such
  * as an inline sidebar app (isFramedAppSignIn): its cookie has to land where the frame reads it.
+ * And so does the sign-in the webmail offers for an app that opens no pop-up (openAppSignInWindow).
  */
 
-import { BrowserWindow, screen, shell, type BrowserWindowConstructorOptions, type WebContents, type WebPreferences, type WebFrameMain } from 'electron';
+import { BrowserWindow, screen, shell, webFrameMain, type BrowserWindowConstructorOptions, type WebContents, type WebPreferences, type WebFrameMain } from 'electron';
 import type { Mode } from '../shared/bridge';
 import { FORCED_SSO_LIMIT_MS, SsoChain, UNCLICKED_OPEN_MS, externalOpenAllowed, isFramedAppSignIn, isJmapProxyPath, isSsoStart, looksLikeProviderLogout, opensWithoutOpener, parse, sameOrigin, shownHost } from './navigation-rules';
 import { adoptDialogSurface, dialogSurfaceOptions, isDialogFrameName } from './dialog-surfaces';
@@ -106,6 +107,39 @@ function framedOrigins(contents: WebContents, origin: string): string[] {
     // The page went away meanwhile.
   }
   return [...out];
+}
+
+/** Per page, the https origin each of its own frames last showed, by the frame's tree node. */
+const frameOrigins = new WeakMap<WebContents, Map<number, string>>();
+
+/**
+ * Remembers what a page's own frames show. An app that goes to its provider by itself is
+ * stopped by the page's frame-src and leaves an error page, which has no origin: this still
+ * knows whose frame it is.
+ */
+function watchFrameOrigins(contents: WebContents): void {
+  const seen = new Map<number, string>();
+  frameOrigins.set(contents, seen);
+  contents.on('did-frame-navigate', (_event, url, _code, _status, isMainFrame, processId, routingId) => {
+    if (isMainFrame) {
+      seen.clear();
+      return;
+    }
+    const target = parse(url);
+    const frame = webFrameMain.fromId(processId, routingId);
+    if (frame && frame.parent === contents.mainFrame && target?.protocol === 'https:') seen.set(frame.frameTreeNodeId, target.origin);
+  });
+}
+
+/** The origins of the apps a page frames itself, also of one stuck on its provider's address. */
+export function framedAppOrigins(contents: WebContents): string[] {
+  const seen = frameOrigins.get(contents);
+  try {
+    return contents.mainFrame.frames.map((frame) => seen?.get(frame.frameTreeNodeId)).filter((origin) => origin !== undefined);
+  } catch {
+    // The page went away meanwhile.
+    return [];
+  }
 }
 
 function handleWindowOpen(contents: WebContents, options: GuardOptions) {
@@ -231,13 +265,14 @@ function nameAfterFrame(child: BrowserWindow, opener: WebFrameMain | null | unde
 }
 
 /**
- * Instance mode: inside the redirect chain any https page may show. A sign-in window starts
- * inside it, and always with the time limit.
+ * Instance mode: inside the redirect chain any https page may show. A sign-in window always has
+ * the time limit. One that opens on the provider's page starts inside the chain (`true`); a
+ * sidebar app's (`app`) opens on the app, `origin` here, and enters it from there.
  */
-function guardNavigation(contents: WebContents, options: GuardOptions, signIn = false): void {
+function guardNavigation(contents: WebContents, options: GuardOptions, signIn: boolean | 'app' = false): void {
   const { origin, mode } = options;
   const chain = new SsoChain(() => (signIn || options.forced?.() ? FORCED_SSO_LIMIT_MS : null));
-  if (signIn) chain.start();
+  if (signIn === true) chain.start();
 
   const allowed = (target: URL): boolean => {
     if (target.protocol === 'about:' && target.href === 'about:blank') return true;
@@ -260,7 +295,7 @@ function guardNavigation(contents: WebContents, options: GuardOptions, signIn = 
     openExternally(url, contents, origin);
     // The webmail set a flag before leaving for the provider's logout page, so
     // its own login redirect would do nothing and the window would stay stuck.
-    if (looksLikeProviderLogout(target)) void contents.loadURL(options.windows().appUrl('/')).catch(() => {});
+    if (signIn !== 'app' && looksLikeProviderLogout(target)) void contents.loadURL(options.windows().appUrl('/')).catch(() => {});
   };
 
   contents.on('will-navigate', (event) => guard(event, event.url, event.isMainFrame));
@@ -303,22 +338,79 @@ function closeOnceHandedOver(window: BrowserWindow, origin: string): void {
   });
 }
 
+/** A window without the bridge on the app's session, the size of a provider's sign-in page. */
+function signInWindow(parent: BrowserWindow | null, options: GuardOptions): BrowserWindow {
+  const preferences = options.windows().webPreferences();
+  const bare = bareWindowOptions(preferences);
+  const window = new BrowserWindow({ ...bare, width: 520, height: 720, ...(parent ? { parent } : {}), webPreferences: { ...bare.webPreferences, session: preferences.session } });
+  window.setBounds(fitInto(window.getBounds(), screen.getDisplayMatching(parent?.getBounds() ?? window.getBounds()).workArea));
+  return window;
+}
+
 /**
  * A plugin's sign-in (isPluginSignIn, checked by the caller): a window on the app's session
  * without the bridge, so the callback page reaches the storage of the page that started it.
  * It closes once the page has handed over.
  */
 export function openSignInWindow(url: string, parent: BrowserWindow | null, options: GuardOptions): BrowserWindow {
-  const preferences = options.windows().webPreferences();
-  const bare = bareWindowOptions(preferences);
-  const window = new BrowserWindow({ ...bare, width: 520, height: 720, ...(parent ? { parent } : {}), webPreferences: { ...bare.webPreferences, session: preferences.session } });
-  window.setBounds(fitInto(window.getBounds(), screen.getDisplayMatching(parent?.getBounds() ?? window.getBounds()).workArea));
+  const window = signInWindow(parent, options);
   guardContents(window.webContents, options, true);
   closeOnceHandedOver(window, options.origin);
   void window.loadURL(url).catch(() => {});
   return window;
 }
 
+/** The open sign-in window of each app, by its page and the app's origin: asked again, it comes forward. */
+const appSignIns = new WeakMap<WebContents, Map<string, BrowserWindow>>();
+
+/**
+ * An inline sidebar app's sign-in (isAppSignIn, checked by the caller): the app's own address in
+ * a window on the app's session, so its cookie reaches the app's frame. The window is at home on
+ * the app's origin, and its provider's chain runs from there as the instance's does in a window
+ * of its own. Back from the provider it closes, and the page's frames of that app load again. A
+ * sign-in that never leaves the app (a password) leaves the closing to the user.
+ */
+export function openAppSignInWindow(url: URL, parent: BrowserWindow, options: GuardOptions): BrowserWindow {
+  const home = url.origin;
+  const page = parent.webContents;
+  const open = appSignIns.get(page) ?? new Map<string, BrowserWindow>();
+  appSignIns.set(page, open);
+  const before = open.get(home);
+  if (before && !before.isDestroyed()) {
+    before.focus();
+    return before;
+  }
+  const window = signInWindow(parent, options);
+  open.set(home, window);
+  const contents = window.webContents;
+  watchUserGestures(contents);
+  // Nothing here is the webmail's: a pop-up is a link, for the browser.
+  contents.setWindowOpenHandler(({ url: target }) => {
+    openExternally(target, contents, options.origin);
+    return { action: 'deny' };
+  });
+  guardNavigation(contents, { ...options, origin: home }, 'app');
+  let away = false;
+  contents.on('did-redirect-navigation', (details) => {
+    if (details.isMainFrame && !sameOrigin(parse(details.url), home)) away = true;
+  });
+  contents.on('did-navigate', (_event, to, status) => {
+    if (!sameOrigin(parse(to), home)) away = true;
+    // An error the app answers with stays, to be read.
+    else if (away && status < 400) window.close();
+  });
+  window.once('closed', () => {
+    open.delete(home);
+    if (parent.isDestroyed()) return;
+    // The webmail loads a signed-out app anew when its window gets the focus back, but not
+    // twice within a few seconds, and a sign-in can be faster than that.
+    for (const frame of page.mainFrame.frames) if (frame.origin === home) frame.reload();
+  });
+  void window.loadURL(url.toString()).catch(() => {});
+  return window;
+}
+
 export function attachWindowGuards(window: BrowserWindow, options: GuardOptions): void {
+  watchFrameOrigins(window.webContents);
   guardContents(window.webContents, options);
 }
