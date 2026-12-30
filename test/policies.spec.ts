@@ -414,6 +414,43 @@ test.describe('a live change', () => {
     expect(readFileSync(marker, 'utf8')).toBe('yes');
   });
 
+  test('choosing Stay during a policy restart cancels the relaunch for a later quit', async () => {
+    const root = freshRoot();
+    setString(key(root, 'Machine'), 'InstanceUrl', instanceA);
+    const started = await start(root);
+    const { app, page: window } = started;
+    const marker = path.join(started.profile, 'relaunched');
+    await app.evaluate(({ app: electronApp }, file) => {
+      electronApp.relaunch = (() => {
+        process.getBuiltinModule('node:fs').writeFileSync(file, 'yes');
+      }) as typeof electronApp.relaunch;
+    }, marker);
+    await window.evaluate(() => {
+      const { lifecycle } = (window as unknown as { bulwarkDesktop: { lifecycle: { onFlushRequest(h: () => Promise<unknown>): void } } }).bulwarkDesktop;
+      lifecycle.onFlushRequest(async () => ({ unsent: 1 }));
+    });
+    // Answer Restart now on the policy dialog, then Stay on the unsent mail warning.
+    await fakeOsIntegration(app, 0);
+    await app.evaluate(({ dialog }) => {
+      const g = globalThis as unknown as { __prompts: unknown[] };
+      let calls = 0;
+      dialog.showMessageBox = (async (...args: unknown[]) => {
+        g.__prompts.push(args[args.length - 1]);
+        return { response: calls++ === 0 ? 0 : 1, checkboxChecked: false };
+      }) as typeof dialog.showMessageBox;
+    });
+    setString(key(root, 'Machine'), 'InstanceUrl', instanceB);
+    await expect.poll(() => prompts(app).then((p) => p.length)).toBe(2);
+    expect(existsSync(marker)).toBe(false);
+
+    // Later the user closes the app normally: the cancelled policy restart must not relaunch it.
+    await fakeOsIntegration(app, 0);
+    const closed = new Promise((resolve) => app.process().once('exit', resolve));
+    await app.evaluate(({ app: electronApp }) => electronApp.quit());
+    await closed;
+    expect(existsSync(marker)).toBe(false);
+  });
+
   test('a value turning bad also asks, and the next start is the error page', async () => {
     const root = freshRoot();
     setString(key(root, 'Machine'), 'InstanceUrl', instanceA);

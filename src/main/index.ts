@@ -322,6 +322,7 @@ function createWindowManager(mode: Mode, origin: string, session: Electron.Sessi
   appStartUrl = startUrl;
   windowManager.on('stayed', () => {
     switching = false;
+    restartPending = false;
     windowManager?.cancelQuit();
   });
   return windowManager;
@@ -864,13 +865,10 @@ function relaunch(): void {
   app.relaunch({ args: relaunchArgs(process.argv, { cwd: launchFolder(), skip: launchSkipPaths(!!process.defaultApp, app.getAppPath(), process.argv[1]) }) });
 }
 
+let restartPending = false;
+
 function restartNow(): void {
-  // With an update staged on macOS, its own relaunch reopens the app, on the new version.
-  if (!relaunchThroughUpdate('a restart')) {
-    // Installing now would kill the app relaunched here. It's on disk for the next quit.
-    holdUpdateInstall();
-    relaunch();
-  }
+  restartPending = true;
   // Quitting asks each page to save first (before-quit).
   app.quit();
 }
@@ -1031,6 +1029,8 @@ function handOffAfterSave(): boolean {
   if (switching && relaunchThroughUpdate('Change Connection')) {
     switching = false;
     saveSwitch();
+  } else if (restartPending && relaunchThroughUpdate('a restart')) {
+    restartPending = false;
   }
   return handOffQuit();
 }
@@ -1177,6 +1177,12 @@ if (gotLock) {
 
   app.on('will-quit', () => {
     if (switching) finishSwitch();
+    else if (restartPending) {
+      restartPending = false;
+      // Installing now would kill the app relaunched here. It's on disk for the next quit.
+      holdUpdateInstall();
+      relaunch();
+    }
   });
 
   app.whenReady().then(async () => {
