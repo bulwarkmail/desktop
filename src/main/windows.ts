@@ -453,7 +453,7 @@ export class WindowManager extends EventEmitter<{
       });
     }
     window.on('close', (event) => {
-      if (this.quitSave === 'pending' || (this.quitting && this.askingToLeave())) {
+      if (this.quitSave === 'pending' || (this.quitting && (this.askingToLeave() || this.savingToClose()))) {
         event.preventDefault();
         return;
       }
@@ -480,9 +480,12 @@ export class WindowManager extends EventEmitter<{
         if (!(await this.confirmLeaving(window, failed, this.isLastOnScreen(managed) ? unsent : 0, documents))) return;
         if (window.isDestroyed()) return;
         managed.flushed = true;
-        window.close();
+        managed.savingToClose = false;
+        if (this.quitting) app.quit();
+        else window.close();
       }).finally(() => {
         managed.savingToClose = false;
+        if (window.isDestroyed() && this.quitting && !this.savingToClose()) app.quit();
       });
     });
     // The page's own window.close() goes straight through, with no 'close' on the window.
@@ -712,6 +715,12 @@ export class WindowManager extends EventEmitter<{
   /** A page's unsaved-changes question is on screen. */
   askingToLeave(): boolean {
     for (const managed of this.windows.values()) if (managed.askingToLeave) return true;
+    return false;
+  }
+
+  /** A window's close is still saving or showing its warning. */
+  savingToClose(): boolean {
+    for (const managed of this.windows.values()) if (managed.savingToClose) return true;
     return false;
   }
 

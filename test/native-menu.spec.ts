@@ -1665,6 +1665,42 @@ test.describe('closing', () => {
     await fakeOsIntegration(app, 0);
   });
 
+  test('Quit while a window close is already warning waits for that answer instead of asking twice', async () => {
+    await onFlush(page, { failed: 1 });
+    await app.evaluate(({ dialog }) => {
+      const g = globalThis as unknown as { __bulwarkNativePrompts: boolean; __prompts: unknown[]; __answerPrompts: ((choice: number) => void)[] };
+      g.__bulwarkNativePrompts = true;
+      g.__prompts = [];
+      g.__answerPrompts = [];
+      dialog.showMessageBox = ((...args: unknown[]) => {
+        g.__prompts.push(args[args.length - 1]);
+        return new Promise((resolve) => {
+          g.__answerPrompts.push((choice: number) => resolve({ response: choice, checkboxChecked: false }));
+        });
+      }) as typeof dialog.showMessageBox;
+    });
+    try {
+      await closeFirst();
+      await expect.poll(async () => (await prompts(app)).length, { timeout: 10_000 }).toBe(1);
+      await app.evaluate(({ app: electronApp }) => electronApp.quit());
+      await page.waitForTimeout(400);
+      expect((await prompts(app)).length).toBe(1);
+      // Answering Close anyway continues the quit cleanly.
+      const gone = new Promise<void>((resolve) => app.process().once('exit', () => resolve()));
+      await app.evaluate(() => {
+        const g = globalThis as unknown as { __answerPrompts: ((choice: number) => void)[] };
+        g.__answerPrompts.shift()?.(0);
+      });
+      await gone;
+    } finally {
+      await app.evaluate(({ dialog }) => {
+        const g = globalThis as unknown as { __answerPrompts?: ((choice: number) => void)[] };
+        for (const answer of g.__answerPrompts ?? []) answer(0);
+        dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox;
+      }).catch(() => {});
+    }
+  });
+
   test('quit with mail waiting asks natively, and Stay calls it off with everything still there', async () => {
     await fakeOsIntegration(app, 1);
     await onFlush(page, { unsent: 2 });

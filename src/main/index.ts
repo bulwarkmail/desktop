@@ -1157,9 +1157,10 @@ if (gotLock) {
     }
     stateFile.trySave();
     windowManager?.beginQuit();
-    // A page is asking whether to leave its unsaved changes: closing would take the question
-    // away as a Stay. It stays, and its Leave quits.
-    if (windowManager?.askingToLeave()) {
+    // A page is asking whether to leave its unsaved changes, or a window close is still saving
+    // or showing its warning: closing would drop the question or ask twice. It stays, and its
+    // Leave/Close anyway continues the quit.
+    if (windowManager?.askingToLeave() || windowManager?.savingToClose()) {
       event.preventDefault();
       return;
     }
