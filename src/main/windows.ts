@@ -27,7 +27,7 @@ import { showMessageBox } from './message-box';
 import { strings, unsentDetail } from './strings';
 import type { ChromeColours, ThemeController } from './theme';
 import { fitInto, isOnSomeDisplay, placeWindow, type Rect } from './window-placement';
-import { chromeOptionsFor, MAC_TITLE_BAR_CSS, MainStart, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath, TITLE_BAR_HEIGHT } from './window-logic';
+import { chromeOptionsFor, MAC_TITLE_BAR_CSS, MainStart, messageIdentity, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath, TITLE_BAR_HEIGHT } from './window-logic';
 
 export { MAC_TITLE_BAR_HEIGHT, TITLE_BAR_HEIGHT } from './window-logic';
 
@@ -393,8 +393,8 @@ export class WindowManager extends EventEmitter<{
 
   open(options: OpenOptions): BrowserWindow {
     const key = options.key ?? (options.type === 'main' ? 'main' : null);
-    if (key !== null) {
-      const existing = this.findByKey(key);
+    if (key !== null || options.type === 'message') {
+      const existing = this.findByKey(key, options.type === 'message' ? options.url : undefined);
       if (existing) {
         this.focusWindow(existing.window);
         return existing.window;
@@ -978,6 +978,16 @@ export class WindowManager extends EventEmitter<{
     this.storeSession();
   }
 
+  private messageUrl(managed: ManagedWindow): string {
+    try {
+      const current = new URL(managed.window.webContents.getURL());
+      if (current.origin === this.options.origin && windowTypeOf(this.appPath(current.pathname)) === 'message') return current.href;
+    } catch {
+      // Still loading: use what the window was opened with.
+    }
+    return managed.url;
+  }
+
   private sessionWindows(): SessionWindow[] {
     const entries: SessionWindow[] = [];
     for (const managed of this.windows.values()) {
@@ -988,14 +998,7 @@ export class WindowManager extends EventEmitter<{
       // (setRestoreUrls), or not at all. Settings is a page of the main window, not a window to
       // bring back.
       if (type === 'message') {
-        let url = managed.url;
-        try {
-          const current = window.webContents.getURL();
-          if (new URL(current).origin === this.options.origin && windowTypeOf(this.appPath(new URL(current).pathname)) === type) url = current;
-        } catch {
-          // Still loading: what it was opened with.
-        }
-        entries.push({ type, url, key: key ?? undefined, bounds, maximized: window.isMaximized() });
+        entries.push({ type, url: this.messageUrl(managed), key: key ?? undefined, bounds, maximized: window.isMaximized() });
       } else if (type === 'main' && key !== 'main') {
         entries.push({ type, url: managed.url, key: key ?? undefined, bounds, maximized: window.isMaximized() });
       }
@@ -1123,8 +1126,11 @@ export class WindowManager extends EventEmitter<{
 
   // ─── Finding and focusing ───────────────────────────────────
 
-  findByKey(key: string): ManagedWindow | undefined {
-    return [...this.windows.values()].find((w) => w.key === key && !w.closing && !w.window.isDestroyed());
+  findByKey(key: string | null, messageUrl?: string): ManagedWindow | undefined {
+    const target = messageUrl ? messageIdentity(messageUrl) : null;
+    return this.all().find((w) => !w.closing && (target !== null
+      ? w.type === 'message' && messageIdentity(this.messageUrl(w)) === target
+      : key !== null && w.key === key));
   }
 
   managedFor(window: BrowserWindow): ManagedWindow | undefined {
