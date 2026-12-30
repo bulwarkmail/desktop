@@ -81,6 +81,31 @@ async function proxy(handler: RequestListener) {
   return { server, url: 'https://localhost:' + (server.address() as AddressInfo).port + '/mail/' };
 }
 
+test('a failed local port probe still lets the user open an organisation server', async () => {
+  const { server, url } = await proxy((_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<h1>Mail</h1>'));
+  const profile = tempProfile('remote-no-port');
+  const app = await launch(profile, '--instance=' + url, '--ignore-certificate-errors', '--bulwark-test-no-port');
+  try {
+    await expect((await shownPage(app)).locator('h1')).toHaveText('Mail');
+  } finally {
+    await app.close();
+    server.close();
+    server.closeAllConnections();
+    removeProfile(profile);
+  }
+});
+
+test('a failed local port probe explains how to retry a standalone start', async () => {
+  const profile = tempProfile('local-no-port');
+  const app = await launch(profile, '--standalone', '--bulwark-test-no-port');
+  try {
+    await expect((await shownPage(app)).locator('p')).toContainText('Restart Bulwark');
+  } finally {
+    await app.close();
+    removeProfile(profile);
+  }
+});
+
 test('a queued message waits for the signed-in path under a proxy', async () => {
   let signedIn = false;
   const { server, url } = await proxy((req, res) => {

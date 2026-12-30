@@ -150,6 +150,7 @@ if (process.platform === 'win32') {
 
 /** A free port on 127.0.0.1, asked of the OS: Windows' excluded ranges made random picks hang. */
 function reservePort(): Promise<number> {
+  if (__BULWARK_TEST_BUILD__ && DEV && process.argv.includes('--bulwark-test-no-port')) return Promise.reject(new Error('No local port'));
   return new Promise((resolve, reject) => {
     const probe = createServer();
     probe.once('error', reject);
@@ -202,8 +203,12 @@ if (gotLock && process.platform === 'win32') {
 
 // After those runs, so another program has as little time as possible to take the port.
 registerImportScheme();
-const SERVER_PORT = await reservePort();
-app.commandLine.appendSwitch('host-resolver-rules', `MAP ${APP_HOST}:443 127.0.0.1:${SERVER_PORT}`);
+// Only standalone needs a local listener. The welcome page can still choose a server.
+const SERVER_PORT = await reservePort().catch((error) => {
+  console.error(error);
+  return 0;
+});
+if (SERVER_PORT) app.commandLine.appendSwitch('host-resolver-rules', `MAP ${APP_HOST}:443 127.0.0.1:${SERVER_PORT}`);
 
 let windowManager: WindowManager | null = null;
 let appStartUrl = '';
@@ -446,6 +451,7 @@ async function folderReady(partition: string, host: string | null): Promise<bool
 }
 
 async function bootStandalone(theme: ThemeController): Promise<void> {
+  if (!SERVER_PORT) return showErrorPage(strings().errorServerTitle, strings().errorServerBody);
   if (!(await folderReady(APP_PARTITION, null))) return;
   try {
     await bootStandaloneServer(theme);
