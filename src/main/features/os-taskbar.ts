@@ -6,12 +6,12 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { app, Menu, nativeImage, nativeTheme, screen, type BrowserWindow, type JumpListCategory, type MenuItemConstructorOptions, type ProgressBarOptions } from 'electron';
-import type { OsCommand, OsSummary, OsTrayMessage } from '../../shared/bridge';
+import type { OsCommand } from '../../shared/bridge';
 import { onUiLanguage, strings } from '../strings';
 import { menuIcon, thumbIcon } from './menu-icons';
 import { overlayPng } from './os-icons';
 import type { OsHub } from './os-hub';
-import { jumpListCategories, taskIconPath, taskIconVariant, type TaskIcon, type TaskIconVariant } from './os-tasks';
+import { jumpListCategories, recentJumpEntries, taskIconPath, taskIconVariant, type TaskIcon, type TaskIconVariant } from './os-tasks';
 
 const JUMP_LIST_DELAY_MS = 2000;
 
@@ -30,18 +30,6 @@ export interface TaskbarHandle {
 /** A jump list entry starts us again; in development the script goes in front. */
 function launchArgs(url: string): string {
   return `${process.defaultApp ? `"${app.getAppPath()}" ` : ''}-- ${url}`;
-}
-
-/** The same link a web page could make: see src/main/deep-link.ts. */
-function messageLink(message: OsTrayMessage): string {
-  const query = new URLSearchParams({ owner: message.accountId });
-  try {
-    const { login } = JSON.parse(message.context ?? '{}') as { login?: unknown };
-    if (typeof login === 'string') query.set('account', login);
-  } catch {
-    // No context, or not this shape: it opens in the account that's active.
-  }
-  return `bulwark://message/${encodeURIComponent(message.emailId)}?${query}`;
 }
 
 /**
@@ -121,14 +109,10 @@ export function setupTaskbar(hub: OsHub, iconsDir: string, taskIconsDir: string)
     ]);
   };
 
-  const jumpList = (summary: OsSummary): JumpListCategory[] => {
-    const text = strings();
+  const jumpList = (recent: ReturnType<typeof recentJumpEntries>): JumpListCategory[] => {
     return jumpListCategories({
-      text,
-      recent: summary.recent.slice(0, 5).map((message) => ({
-        title: message.subject.replace(/\s+/g, ' ').trim().slice(0, 120) || text.jumpNoSubject,
-        url: messageLink(message),
-      })),
+      text: strings(),
+      recent,
       program: process.execPath,
       args: launchArgs,
       iconsDir: taskIconsDir,
@@ -137,19 +121,17 @@ export function setupTaskbar(hub: OsHub, iconsDir: string, taskIconsDir: string)
     });
   };
 
-  const jumpKey = (summary: OsSummary) => JSON.stringify(summary.recent.map((message) => [message.emailId, message.subject]));
-
   const applyJumpList = (): string | null => {
     if (!win32) return null;
-    const summary = hub.summary;
-    lastJumpKey = jumpKey(summary);
+    const recent = recentJumpEntries(hub.summary.recent, strings().jumpNoSubject);
+    lastJumpKey = JSON.stringify(recent);
     lastVariant = variant();
-    jumpResult = app.setJumpList(jumpList(summary));
+    jumpResult = app.setJumpList(jumpList(recent));
     return jumpResult;
   };
 
   const scheduleJumpList = () => {
-    if (!win32 || jumpTimer || jumpKey(hub.summary) === lastJumpKey) return;
+    if (!win32 || jumpTimer || JSON.stringify(recentJumpEntries(hub.summary.recent, strings().jumpNoSubject)) === lastJumpKey) return;
     jumpTimer = setTimeout(() => {
       jumpTimer = null;
       applyJumpList();

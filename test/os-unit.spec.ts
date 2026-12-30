@@ -7,6 +7,7 @@ import type { FeatureContext } from '../src/main/features';
 import { OsHub } from '../src/main/features/os-hub';
 import { followStartAtLogin } from '../src/main/login-entry';
 import { encodePng, overlayPng, overlayText, withUnreadDot } from '../src/main/features/os-icons';
+import { recentJumpEntries } from '../src/main/features/os-tasks';
 import {
   buildToastXml,
   cleanSettingsPatch,
@@ -962,4 +963,22 @@ test('files copied on Linux are the lists its file managers paste', () => {
     'text/uri-list': 'file:///tmp/a%20b/Gr%C3%B6%C3%9Fe%20%231.pdf\r\nfile:///tmp/c.txt\r\n',
     'x-special/gnome-copied-files': 'copy\nfile:///tmp/a%20b/Gr%C3%B6%C3%9Fe%20%231.pdf\nfile:///tmp/c.txt',
   });
+});
+
+test('recent jump list entries include owner and login so changes refresh the links', () => {
+  const row = (accountId: string, login: string) => ({
+    emailId: 'e1',
+    accountId,
+    sender: 'Alice',
+    subject: 'Lunch',
+    context: JSON.stringify({ login }),
+  });
+  const first = recentJumpEntries([row('a1', 'first')], '(no subject)');
+  const otherOwner = recentJumpEntries([row('a2', 'first')], '(no subject)');
+  const otherLogin = recentJumpEntries([row('a2', 'second')], '(no subject)');
+  expect(first[0].url).toBe('bulwark://message/e1?owner=a1&account=first');
+  expect(otherOwner[0].url).toBe('bulwark://message/e1?owner=a2&account=first');
+  expect(otherLogin[0].url).toBe('bulwark://message/e1?owner=a2&account=second');
+  expect(JSON.stringify(first)).not.toBe(JSON.stringify(otherOwner));
+  expect(JSON.stringify(otherOwner)).not.toBe(JSON.stringify(otherLogin));
 });

@@ -796,6 +796,20 @@ test.describe('OS integration', () => {
     await app.evaluate(({ app: a }) => a.setJumpList(null));
   });
 
+  test('a recent message with the same ID and subject follows the current owner and login', async () => {
+    test.skip(!win);
+    running = await launchStandalone(profile);
+    const { app, page } = running;
+    await dropEmptySummaries(app);
+    await os(page, 'setLocked(false)');
+    for (const [accountId, login] of [['a1', 'first'], ['a2', 'first'], ['a2', 'second']]) {
+      const row = { emailId: 'e1', accountId, subject: 'Lunch', context: JSON.stringify({ login }) };
+      await os(page, `setSummary({ unread: [], recent: [${JSON.stringify(row)}], nextEvent: null })`);
+      await expect.poll(() => jumpListText(TEST_APP_USER_MODEL_ID)).toContain(`bulwark://message/e1?owner=${accountId}&account=${login}`);
+    }
+    await app.evaluate(({ app: a }) => a.setJumpList(null));
+  });
+
   test("the jump list: each task its own icon, as a file Windows can read, in the taskbar's light or dark and the app's language", async () => {
     test.skip(!win);
     running = await launchStandalone(profile);
