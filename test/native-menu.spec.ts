@@ -1681,6 +1681,27 @@ test.describe('closing', () => {
   });
 });
 
+test('a message link after logout waits for the next sign-in', async () => {
+  const profile = tempProfile('link-after-logout');
+  const { app, page } = await launchStandalone(profile);
+  try {
+    await waitForLogin(page);
+    await page.evaluate(() => {
+      const { windows } = (window as unknown as { bulwarkDesktop: { windows: { sessionReady(): void; sessionEnded(): void } } }).bulwarkDesktop;
+      windows.sessionReady();
+      windows.sessionEnded();
+    });
+    await app.evaluate(({ app: electronApp }) => electronApp.emit('second-instance', {}, ['bulwark.exe', 'bulwark://message/after-logout'], ''));
+    await page.waitForTimeout(300);
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+    await page.evaluate(() => (window as unknown as { bulwarkDesktop: { windows: { sessionReady(): void } } }).bulwarkDesktop.windows.sessionReady());
+    await pageWith(app, '/popout/message/after-logout');
+  } finally {
+    await app.close();
+    removeProfile(profile);
+  }
+});
+
 test('a deep link waits for a session, opens through the window manager, and is rate limited', async () => {
   const profile = tempProfile('deep');
   const login = 'ent-alice@example.org@stalwart-1.internal.bulwarkmail.org';

@@ -212,6 +212,7 @@ export class WindowManager extends EventEmitter<{
   private restoring = false;
   private restoreDeferred = false;
   private readonly startedAt = Date.now();
+  hasSession = false;
   private readonly mainStart = new MainStart();
   /** The path the webmail is under, once the server said so (instance-check.ts `findBasePath`). */
   private basePath = '';
@@ -220,6 +221,8 @@ export class WindowManager extends EventEmitter<{
     super();
     options.theme.onChange((colours) => this.applyChrome(colours));
     options.theme.onSystemChange((system) => this.broadcast(CHANNEL.themeSystem, system));
+    this.on('sessionReady', () => { this.hasSession = true; });
+    this.on('sessionEnded', () => { this.hasSession = false; });
     this.on('changed', (windows) => {
       this.broadcast(CHANNEL.windowsChanged, windows);
       this.storeSession();
@@ -562,6 +565,7 @@ export class WindowManager extends EventEmitter<{
     window.once('closed', () => {
       this.windows.delete(window.id);
       if (this.lastFocused === window.id) this.lastFocused = null;
+      if (managed.type === 'main' && !this.mainWindow()) this.emit('sessionEnded');
       this.emit('closed', managed);
       this.emitChanged();
       this.afterClosed();

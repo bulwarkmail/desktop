@@ -214,7 +214,6 @@ const zoom = new ZoomController(stateFile);
 let pendingDeepLink: WindowLink | null = null;
 /** The page this run is on and its partition: what "Change connection…" offers to remove. */
 let runningOn: { mode: Mode; origin: string; session: Electron.Session } | null = null;
-let sessionReady = false;
 const linkLimit = new LinkRateLimit();
 
 function serverDirectory(): string {
@@ -1018,9 +1017,9 @@ function handOffAfterSave(): boolean {
 
 function openDeepLink(link: WindowLink): void {
   const windows = windowManager;
-  if (!windows || !sessionReady) {
+  if (!windows?.hasSession) {
     pendingDeepLink = link;
-    if (windows?.mainWindow() && linkLimit.allow(Date.now())) windows.focus();
+    if (windows && linkLimit.allow(Date.now())) showMain();
     return;
   }
   if (!linkLimit.allow(Date.now())) return;
@@ -1041,7 +1040,6 @@ function openDeepLink(link: WindowLink): void {
 
 /** A window can lend its session now. Links and windows from last time were waiting for that. */
 function onSessionReady(): void {
-  sessionReady = true;
   windowManager?.restoreSession();
   flushDeepLink();
 }
