@@ -18,7 +18,7 @@
  * runs one line, and the menu decides whether it fits the line the page names.
  */
 
-import type { Input, WebContents } from 'electron';
+import type { Input, InputEvent, WebContents } from 'electron';
 
 /** About what Chromium gives a click, and past the longest a click handler should need. */
 const GESTURE_LIFE_MS = 5_000;
@@ -66,6 +66,13 @@ function plainLetter(input: SeenInput, key: string): string | null {
   const held = input.modifiers ?? [];
   if (input.control || input.alt || input.meta || held.includes('control') || held.includes('alt') || held.includes('meta')) return null;
   return key.toLowerCase();
+}
+
+/** Any mouse button, a tap or any key going down in a window, as `input-event` hands it over. */
+export function isPress(raw: InputEvent): boolean {
+  const input = raw as unknown as SeenInput;
+  const key = (input.type === 'rawKeyDown' || input.type === 'keyDown') && input.isAutoRepeat !== true && !input.modifiers?.includes('isautorepeat');
+  return key || input.type === 'mouseDown' || input.type === 'gestureTap';
 }
 
 export function noteUserGesture(contents: WebContents): void {
