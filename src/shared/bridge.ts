@@ -68,6 +68,12 @@ export interface BrowserSignInControls {
    * (the page opens it as a link then).
    */
   pluginSignIn: (url: string) => Promise<boolean>;
+  /**
+   * Instance mode: the address of an inline sidebar app this page frames, in a window on the
+   * app's session. It closes once the app's provider sent the user back, and the app's frame
+   * loads again. Only from a click. False when it isn't one.
+   */
+  appSignIn: (url: string) => Promise<boolean>;
 }
 
 export type PluginInstallResult =
@@ -1063,6 +1069,7 @@ export const CHANNEL = {
   authPasswordAnswer: 'bulwark:auth.password.answer',
   authPasswordOutcome: 'bulwark:auth.password.outcome',
   authPluginSignIn: 'bulwark:auth.pluginSignIn',
+  authAppSignIn: 'bulwark:auth.appSignIn',
   pluginsInstall: 'bulwark:plugins.install',
   osSubscribe: 'bulwark:os.subscribe',
   osCommand: 'bulwark:os.command',

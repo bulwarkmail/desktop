@@ -23,6 +23,7 @@ import {
   hostPortOf,
   narrowedList,
   NO_INTEGRATED_SIGN_IN,
+  isOwnFetch,
   pickerPages,
   RequestLedger,
   signInListUrls,
@@ -31,6 +32,7 @@ import {
   type PickQuestion,
   type RememberedChoices,
 } from '../client-auth';
+import { isSignInWindow } from '../navigation';
 import { requestGate, responseGate } from '../request-gate';
 import type { StateFile } from '../state';
 import { fill, strings } from '../strings';
@@ -228,7 +230,8 @@ class ClientAuth {
     // Hosts that had this user's Windows sign-in this run: such a connection stays signed in.
     const signedIn = new Set<string>();
     const inBareWindow = (contents: WebContents | undefined) => {
-      if (!contents) return false;
+      // A sign-in window is outside the manager too, but its provider may want either credential.
+      if (!contents || isSignInWindow(contents)) return false;
       const window = BrowserWindow.fromWebContents(contents);
       return !window || !ctx.windows.managedFor(window);
     };
@@ -240,7 +243,7 @@ class ClientAuth {
       const standing = classifyRequest(details, origin, isListedServer, () => inBareWindow(details.webContents));
       const trusted = standing === 'first-party' || standing === 'listed-server';
       if (!trusted && chooser.holds(hostPort)) return true;
-      if (standing !== 'first-party' && signedIn.has(hostPort)) return true;
+      if (standing !== 'first-party' && signedIn.has(hostPort) && (inBareWindow(details.webContents) || !isOwnFetch(details, origin))) return true;
       ledger.note(details.id, hostPort, standing);
       return false;
     });

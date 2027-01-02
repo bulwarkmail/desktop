@@ -11,8 +11,8 @@ import { app, BrowserWindow, shell, type IpcMainInvokeEvent, type WebContents } 
 import { CHANNEL, type BrowserSignInBegin, type PasswordSignInAnswer } from '../../shared/bridge';
 import { effectivePolicyValue } from '../../shared/policy-schema';
 import { LoopbackSignIn } from '../browser-sign-in';
-import { openSignInWindow } from '../navigation';
-import { isPluginSignIn, parse } from '../navigation-rules';
+import { framedAppOrigins, openAppSignInWindow, openSignInWindow } from '../navigation';
+import { isAppSignIn, isPluginSignIn, parse } from '../navigation-rules';
 import { serverOrigin } from '../server-address';
 import { uiLanguageNow } from '../strings';
 import { APP_ORIGIN } from '../../server/protocol';
@@ -106,6 +106,15 @@ export function setupBrowserSignIn(ctx: FeatureContext): LoopbackSignIn {
     const parsed = parse(url);
     if (!parsed || !isPluginSignIn(parsed, ctx.origin)) return false;
     openSignInWindow(parsed.toString(), window, { mode: ctx.mode, origin: ctx.origin, windows: () => ctx.windows });
+    return true;
+  });
+  // A sidebar app's sign-in: in the system browser its cookie would land out of its frame's
+  // reach. Only for an app the asking page frames.
+  ctx.handle(CHANNEL.authAppSignIn, (event, window, url) => {
+    if (ctx.mode !== 'instance' || !window || typeof url !== 'string') return false;
+    const parsed = parse(url);
+    if (!parsed || !isAppSignIn(parsed, ctx.origin, framedAppOrigins(event.sender))) return false;
+    openAppSignInWindow(parsed, window, { mode: ctx.mode, origin: ctx.origin, windows: () => ctx.windows });
     return true;
   });
   ctx.handle(CHANNEL.authComplete, (event, _window, flowId, url) => signIn.complete(flowId, url, event.sender.id));

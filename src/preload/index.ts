@@ -199,6 +199,10 @@ if (allowedOrigin && /^https?:$/.test(window.location.protocol) && window.locati
       if (!clicked() || mode !== 'instance') return Promise.resolve(false);
       return ipcRenderer.invoke(CHANNEL.authPluginSignIn, url);
     },
+    appSignIn: (url: string) => {
+      if (!clicked() || mode !== 'instance') return Promise.resolve(false);
+      return ipcRenderer.invoke(CHANNEL.authAppSignIn, url);
+    },
   };
   const common = {
     version: BRIDGE_VERSION,

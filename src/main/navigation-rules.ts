@@ -79,6 +79,16 @@ export function isFramedAppSignIn(url: URL, opener: string | null | undefined, o
   return redirects.length === 1 && parse(redirects[0])?.origin === opener;
 }
 
+/**
+ * An inline sidebar app the page asks to sign in to: an https address elsewhere, without
+ * credentials, on the origin of an app the page frames (`framed`). The webmail asks for its own
+ * apps; the check keeps out every other address, such as a link in a message.
+ */
+export function isAppSignIn(url: URL, origin: string, framed: readonly string[]): boolean {
+  if (url.protocol !== 'https:' || url.origin === origin || url.username || url.password) return false;
+  return framed.includes(url.origin);
+}
+
 /** window.open without an opener can't hand a sign-in back: that's a link, for the browser. */
 export function opensWithoutOpener(features: string): boolean {
   return features
