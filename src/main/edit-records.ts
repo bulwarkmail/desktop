@@ -119,20 +119,32 @@ function mayBeWanted(file: string, now: number): boolean {
   }
 }
 
+/** A case-insensitive folder may return a different spelling. Two entries are always distinct. */
+export function trackedNames(tracked: readonly string[], entries: readonly string[]): Set<string> {
+  const known = new Set(tracked);
+  const present = new Set(entries);
+  for (const name of tracked) {
+    if (present.has(name)) continue;
+    const matches = entries.filter((entry) => entry.toLowerCase() === name.toLowerCase());
+    if (matches.length === 1) known.add(matches[0]);
+  }
+  return known;
+}
+
 /**
  * The files in a session's folder that no session has and that can get one: what the user saved
  * there under a new name. Not a program's own working files.
  */
 export function untrackedFiles(folder: string, tracked: readonly string[], now: number): string[] {
   const dir = path.join(folder, FILE_FOLDER);
-  const known = new Set(tracked.map((name) => name.toLowerCase()));
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch {
     return [];
   }
-  return names.filter((name) => !known.has(name.toLowerCase()) && !isEditTempName(name) && isEditSavedName(name) && mayBeWanted(path.join(dir, name), now));
+  const known = trackedNames(tracked, names);
+  return names.filter((name) => !known.has(name) && !isEditTempName(name) && isEditSavedName(name) && mayBeWanted(path.join(dir, name), now));
 }
 
 /**
@@ -141,7 +153,6 @@ export function untrackedFiles(folder: string, tracked: readonly string[], now: 
  */
 export function refusedFiles(folder: string, tracked: readonly string[], now: number): string[] {
   const root = path.join(folder, FILE_FOLDER);
-  const known = new Set(tracked.map((name) => name.toLowerCase()));
   const found: string[] = [];
   const look = (inner: string) => {
     let entries;
@@ -150,12 +161,13 @@ export function refusedFiles(folder: string, tracked: readonly string[], now: nu
     } catch {
       return;
     }
+    const known = inner ? null : trackedNames(tracked, entries.map((entry) => entry.name));
     for (const entry of entries) {
       const { name } = entry;
       if (isEditTempName(name) || isJunkName(name)) continue;
       const relative = inner ? `${inner}/${name}` : name;
       if (entry.isDirectory()) look(relative);
-      else if (entry.isFile() && (inner || !(known.has(name.toLowerCase()) || isEditSavedName(name))) && mayBeWanted(path.join(root, relative), now)) found.push(relative);
+      else if (entry.isFile() && (inner || !(known!.has(name) || isEditSavedName(name))) && mayBeWanted(path.join(root, relative), now)) found.push(relative);
     }
   };
   look('');

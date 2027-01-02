@@ -7,6 +7,7 @@ import type { FeatureContext } from '../src/main/features';
 import { OsHub } from '../src/main/features/os-hub';
 import { followStartAtLogin } from '../src/main/login-entry';
 import { encodePng, overlayPng, overlayText, withUnreadDot } from '../src/main/features/os-icons';
+import { recentJumpEntries } from '../src/main/features/os-tasks';
 import {
   buildToastXml,
   cleanSettingsPatch,
@@ -32,7 +33,9 @@ import {
   linuxAutostartExec,
   linuxFileFormats,
   parseArgv,
+  portRetryArgs,
   relaunchArgs,
+  secondInstanceLaunchFolder,
   focusAssistCheck,
   focusAssistFrom,
   parseToastArguments,
@@ -67,6 +70,24 @@ test.describe('a restart from inside the app', () => {
 
   test('a development run keeps its script', () => {
     expect(relaunchArgs(['electron', '.', '--dev', 'letter.eml'], { cwd: '/work', skip: ['/work', '.'] })).toEqual(['.', '--dev']);
+  });
+
+  test('a port retry resolves relative paths against the original folder and puts the flag before --', () => {
+    expect(portRetryArgs(['bulwark', '--bulwark-send-to', '--', 'letter.eml', '-draft.eml'], { cwd: '/docs', platform: 'linux' })).toEqual([
+      '--bulwark-send-to', '--port-retry', '--', '/docs/letter.eml', '/docs/-draft.eml',
+    ]);
+    expect(portRetryArgs(['bulwark', '--', 'mailto:a@example.org', 'extra'], { cwd: '/docs', platform: 'linux' })).toEqual([
+      '--port-retry', '--', 'mailto:a@example.org', 'extra',
+    ]);
+    expect(portRetryArgs(['Bulwark.exe', 'letter.eml'], { cwd: 'C:\\docs', platform: 'win32' })).toEqual([
+      'C:\\docs\\letter.eml', '--port-retry',
+    ]);
+  });
+
+  test('second-instance launch folder prefers the captured folder over Electron workingDirectory', () => {
+    expect(secondInstanceLaunchFolder({ launchFolder: '/docs' }, '/profile')).toBe('/docs');
+    expect(secondInstanceLaunchFolder(null, '/profile')).toBe('/profile');
+    expect(secondInstanceLaunchFolder({ launchFolder: '' }, '/profile')).toBe('/profile');
   });
 });
 
@@ -454,6 +475,17 @@ test.describe('file names', () => {
     const long = safeFileName(`${'x'.repeat(400)}.eml`);
     expect(long.length).toBeLessThanOrEqual(150);
     expect(long.endsWith('.eml')).toBe(true);
+  });
+
+  test('long Unicode names fit on disk with an added extension and collision number', () => {
+    const name = safeFileName(`${'字'.repeat(90)}.eml`);
+    expect(name).toMatch(/^字+\.eml$/);
+    expect(Buffer.byteLength(`${name} (1000)`)).toBeLessThanOrEqual(255);
+    const drag = safeDragFileName(`${'𠮷'.repeat(90)}.url`);
+    expect(drag).toMatch(/^𠮷+\.url\.txt$/u);
+    expect(Buffer.byteLength(`${drag} (200)`)).toBeLessThanOrEqual(255);
+    expect(safeFileName(`${'a'.repeat(145)}𠮷.eml`)).toBe(`${'a'.repeat(145)}.eml`);
+    expect(safeFileName(`${'a'.repeat(140)}.ext            long`)).not.toMatch(/[. ]$/);
   });
 
   test('what counts as opening and what as attaching', () => {
@@ -951,4 +983,22 @@ test('files copied on Linux are the lists its file managers paste', () => {
     'text/uri-list': 'file:///tmp/a%20b/Gr%C3%B6%C3%9Fe%20%231.pdf\r\nfile:///tmp/c.txt\r\n',
     'x-special/gnome-copied-files': 'copy\nfile:///tmp/a%20b/Gr%C3%B6%C3%9Fe%20%231.pdf\nfile:///tmp/c.txt',
   });
+});
+
+test('recent jump list entries include owner and login so changes refresh the links', () => {
+  const row = (accountId: string, login: string) => ({
+    emailId: 'e1',
+    accountId,
+    sender: 'Alice',
+    subject: 'Lunch',
+    context: JSON.stringify({ login }),
+  });
+  const first = recentJumpEntries([row('a1', 'first')], '(no subject)');
+  const otherOwner = recentJumpEntries([row('a2', 'first')], '(no subject)');
+  const otherLogin = recentJumpEntries([row('a2', 'second')], '(no subject)');
+  expect(first[0].url).toBe('bulwark://message/e1?owner=a1&account=first');
+  expect(otherOwner[0].url).toBe('bulwark://message/e1?owner=a2&account=first');
+  expect(otherLogin[0].url).toBe('bulwark://message/e1?owner=a2&account=second');
+  expect(JSON.stringify(first)).not.toBe(JSON.stringify(otherOwner));
+  expect(JSON.stringify(otherOwner)).not.toBe(JSON.stringify(otherLogin));
 });

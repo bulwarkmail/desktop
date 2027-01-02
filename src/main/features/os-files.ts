@@ -64,6 +64,10 @@ function cleanFiles(raw: unknown): Incoming[] | null {
  */
 export async function writeMarkedFile(target: string, data: Uint8Array, options: { exclusive?: boolean } = {}): Promise<void> {
   await writeFile(target, data, { mode: 0o600, flag: options.exclusive ? 'wx' : 'w' });
+  await markFromInternet(target);
+}
+
+export async function markFromInternet(target: string): Promise<void> {
   if (process.platform === 'win32') {
     await writeFile(`${target}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').catch(() => {});
   }

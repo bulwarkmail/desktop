@@ -37,7 +37,6 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, screen, session as electronSession, type IpcMainEvent, type IpcMainInvokeEvent, type Session, type WebContents } from 'electron';
@@ -48,6 +47,7 @@ import { holdParent, parentHeldByHand } from './parent-hold';
 import { PDF_VIEWER } from './pdf-viewer-print';
 import { pdfFileName } from './menu-text';
 import { showMessageBox } from './message-box';
+import { replaceExport } from './replace-export';
 import { native } from './native';
 import type { WindowsPrintResult } from './native-loader';
 import { tellPdfNotSaved } from './print';
@@ -161,12 +161,13 @@ interface Preview {
   running: boolean;
   /** macOS: lets go of the parent kept behind the preview (parent-hold.ts). */
   release: (() => void) | null;
+  detach: () => void;
 }
 
 interface Popup {
   window: BrowserWindow;
   owner: number;
-  timer: NodeJS.Timeout;
+  detach: () => void;
 }
 
 let pageUrl: string | null = null;
@@ -334,17 +335,24 @@ export class PrintPreviews {
     child.on('show', () => child.hide());
     const timer = setTimeout(() => this.dropPopup(name, child), POPUP_WAIT_MS);
     timer.unref?.();
-    this.popups.set(name, { window: child, owner: opener.id, timer });
+    const onOpenerGone = () => this.dropPopup(name, child);
+    const detach = () => {
+      clearTimeout(timer);
+      if (!opener.isDestroyed()) opener.off('destroyed', onOpenerGone);
+    };
+    this.popups.set(name, { window: child, owner: opener.id, detach });
     child.once('closed', () => {
-      if (this.popups.get(name)?.window === child) this.popups.delete(name);
+      if (this.popups.get(name)?.window !== child) return;
+      this.popups.delete(name);
+      detach();
     });
-    opener.once('destroyed', () => this.dropPopup(name, child));
+    opener.once('destroyed', onOpenerGone);
   }
 
   private dropPopup(name: string, window: BrowserWindow): void {
     const popup = this.popups.get(name);
     if (popup?.window !== window) return;
-    clearTimeout(popup.timer);
+    popup.detach();
     this.popups.delete(name);
     if (!window.isDestroyed()) window.destroy();
   }
@@ -354,7 +362,7 @@ export class PrintPreviews {
     if (typeof name !== 'string') return null;
     const popup = this.popups.get(name);
     if (!popup || popup.owner !== owner.id || popup.window.isDestroyed()) return null;
-    clearTimeout(popup.timer);
+    popup.detach();
     this.popups.delete(name);
     return popup.window;
   }
@@ -528,6 +536,7 @@ export class PrintPreviews {
         },
       });
       window.setMenu(null);
+      const gone = () => this.close(preview, 'cancelled');
       const preview: Preview = {
         window,
         parent,
@@ -546,6 +555,10 @@ export class PrintPreviews {
         settled: false,
         running: false,
         release: null,
+        detach: () => {
+          if (!source.contents.isDestroyed()) source.contents.off('destroyed', gone);
+          if (!parent.isDestroyed()) parent.off('closed', gone);
+        },
       };
       const contentsId = window.webContents.id;
       this.previews.set(contentsId, preview);
@@ -558,7 +571,6 @@ export class PrintPreviews {
         if (!preview.running) this.settle(preview, 'cancelled');
       });
       // The page the source belongs to went: nothing left to print.
-      const gone = () => this.close(preview, 'cancelled');
       source.contents.once('destroyed', gone);
       parent.once('closed', gone);
       if (byHand) preview.release = holdParent(parent, window);
@@ -626,6 +638,7 @@ export class PrintPreviews {
     const key = JSON.stringify({ ...options, headerTemplate: options.headerTemplate ? preview.title : undefined });
     if (preview.cache?.key !== key) {
       const data = await this.printToPdf(preview, options);
+      if (preview.settled) throw new Error('gone');
       preview.cache = { key, data, total: countPdfPages(data) };
     }
     return { ...preview.cache, options };
@@ -704,7 +717,7 @@ export class PrintPreviews {
       this.remember(choices);
       this.hide(preview);
       try {
-        await writeFile(answer.filePath, result.data);
+        await replaceExport(answer.filePath, result.data);
       } catch (error) {
         console.error('A PDF could not be saved:', error);
         this.close(preview, 'failed');
@@ -780,6 +793,9 @@ export class PrintPreviews {
   private settle(preview: Preview, outcome: PrintPreviewOutcome): void {
     if (preview.settled) return;
     preview.settled = true;
+    preview.detach();
+    preview.cache = null;
+    preview.queue = Promise.resolve();
     for (const [id, entry] of this.previews) if (entry === preview) this.previews.delete(id);
     preview.source.close?.();
     preview.resolve(outcome);

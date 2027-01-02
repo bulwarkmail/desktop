@@ -422,6 +422,17 @@ test.describe('the window manager', () => {
     await expect.poll(allWindows).toBe(before + 2);
   });
 
+  test('matching frame names cannot merge different messages, accounts or saved files', async () => {
+    const before = await allWindows();
+    await bridgeOpen('/popout/message/A-B?account=a.b@example.org', 'bulwark-message-A_B');
+    await bridgeOpen('/popout/message/A_B?account=a.b@example.org', 'bulwark-message-A_B');
+    await bridgeOpen('/popout/message/A_B?account=a_b@example.org', 'bulwark-message-A_B');
+    await bridgeOpen('/de/popout/message/A-B?account=a.b@example.org&via=link', 'message:A-B');
+    await bridgeOpen('/popout/message/_?blob=b1&name=first.eml&account=a.b@example.org', 'bulwark-message-file-b1');
+    await bridgeOpen('/popout/message/_?blob=b2&name=second.eml&account=a.b@example.org', 'bulwark-message-file-b2');
+    await expect.poll(allWindows).toBe(before + 5);
+  });
+
   test('openMessage keys on the message', async () => {
     const before = await allWindows();
     const open = (id: string) =>

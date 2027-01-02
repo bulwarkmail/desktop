@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test';
+import WELCOME from '../src/pages/welcome-strings.json' with { type: 'json' };
 import { checkInstance, configUrls, findBasePath, looksLikeBulwarkConfig, sentTo, type CheckFetch } from '../src/main/instance-check';
-import { changeConnectionUrl, LOAD_ERROR_TEXT, loadErrorPage, loadErrorTextFor, noteLoadErrorPage, retryTarget, showsLoadError, showsLoadErrorPage } from '../src/main/load-error';
+import { changeConnectionUrl, firstSupportedLanguage, isGatewayFailure, LOAD_ERROR_TEXT, loadErrorPage, loadErrorTextFor, noteLoadErrorPage, preferredSystemLanguages, retryTarget, showsLoadError, showsLoadErrorPage } from '../src/main/load-error';
 
-const LANGUAGES = ['ar', 'ca', 'cs', 'da', 'de', 'en', 'es', 'et', 'fa', 'fr', 'he', 'hu', 'it', 'ja', 'ko', 'lv', 'mn', 'nb', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'th', 'tr', 'uk', 'vi', 'zh', 'zh-TW'];
+const LANGUAGES = Object.keys(WELCOME);
 const BULWARK_CONFIG = { appName: 'Webmail', jmapServerUrl: 'https://mail.example.org', oauthEnabled: false };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -51,6 +52,12 @@ test.describe('checking an organisation address before the first run takes it', 
     expect(await checkInstance('https://example.com/', server({ 'https://example.com/api/config': () => new Response('nope', { status: 404 }) }))).toEqual({ ok: false, error: 'not_bulwark' });
     expect(await checkInstance('https://example.com/', server({ 'https://example.com/api/config': () => json({ status: 'ok' }) }))).toEqual({ ok: false, error: 'not_bulwark' });
     expect(await checkInstance('https://example.com/', server({ 'https://example.com/api/config': () => json(BULWARK_CONFIG, 500) }))).toEqual({ ok: false, error: 'not_bulwark' });
+  });
+
+  test('a stalled configuration body cannot keep signed-in windows waiting indefinitely', async () => {
+    const stalled: CheckFetch = async () => new Response(new ReadableStream());
+    const limit = new Promise<string>((resolve) => setTimeout(() => resolve('still waiting'), 1000));
+    expect(await Promise.race([findBasePath('https://example.org/mail/', stalled, 50), limit])).toBeNull();
   });
 
   test('the path a webmail is under is told from a page of one at the root', async () => {
@@ -135,6 +142,16 @@ test.describe('checking an organisation address before the first run takes it', 
 });
 
 test.describe('the page for a server that does not load', () => {
+  test('only transient gateway errors from the instance replace a completed page', () => {
+    const origin = 'https://mail.example';
+    for (const status of [502, 503, 504]) {
+      expect(isGatewayFailure(origin + '/mail/', status, origin)).toBe(true);
+      expect(isGatewayFailure('https://login.example/', status, origin)).toBe(false);
+      expect(isGatewayFailure('not-a-url', status, origin)).toBe(false);
+    }
+    for (const status of [200, 401, 403, 407, 404, 500]) expect(isGatewayFailure(origin, status, origin)).toBe(false);
+  });
+
   test('shows for any failed load of the window, but not a replaced one or a frame', () => {
     expect(showsLoadError(-105, true)).toBe(true);
     expect(showsLoadError(-102, true)).toBe(true);
@@ -180,7 +197,7 @@ test.describe('the page for a server that does not load', () => {
     expect(showsLoadErrorPage(contents, page)).toBe(false);
   });
 
-  test('is in all 30 languages, none left in English', () => {
+  test('is in all welcome page languages, none left in English', () => {
     expect(Object.keys(LOAD_ERROR_TEXT).sort()).toEqual([...LANGUAGES].sort());
     for (const language of LANGUAGES) {
       const text = LOAD_ERROR_TEXT[language];
@@ -193,7 +210,23 @@ test.describe('the page for a server that does not load', () => {
     }
     expect(loadErrorTextFor('de-AT')).toBe(LOAD_ERROR_TEXT.de);
     expect(loadErrorTextFor('zh-Hant-HK')).toBe(LOAD_ERROR_TEXT['zh-TW']);
-    expect(loadErrorTextFor('nn')).toBe(LOAD_ERROR_TEXT.nb);
+    expect(loadErrorTextFor('nn-NO')).toBe(LOAD_ERROR_TEXT.nn);
+    expect(LOAD_ERROR_TEXT.nn.change).toBe('Endre tilkopling…');
+    expect(loadErrorTextFor('no-NO')).toBe(LOAD_ERROR_TEXT.nb);
     expect(loadErrorTextFor('xx')).toBe(LOAD_ERROR_TEXT.en);
+  });
+
+  test('keeps preferred OS and CLI languages ahead of Chromium locale fallbacks like nn-NO -> nb', () => {
+    const osNynorsk = preferredSystemLanguages({ systemLanguages: ['nn_NO.UTF-8', 'nn', 'nb'], appLocale: 'nb' });
+    expect(osNynorsk).toEqual(['nn-NO', 'nn', 'nb']);
+    expect(firstSupportedLanguage(osNynorsk)).toBe('nn-NO');
+    expect(loadErrorTextFor(firstSupportedLanguage(osNynorsk)!)).toBe(LOAD_ERROR_TEXT.nn);
+
+    const cliNynorsk = preferredSystemLanguages({ cliLang: 'nn-NO', systemLanguages: ['en-US'], appLocale: 'nb' });
+    expect(cliNynorsk).toEqual(['nn-NO', 'nb']);
+    expect(firstSupportedLanguage(cliNynorsk)).toBe('nn-NO');
+
+    const unsupportedFirst = preferredSystemLanguages({ systemLanguages: ['c', 'xx-YY', 'de-AT'], appLocale: 'de' });
+    expect(firstSupportedLanguage(unsupportedFirst)).toBe('de-AT');
   });
 });

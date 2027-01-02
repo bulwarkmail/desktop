@@ -14,7 +14,7 @@ import { fakeOsIntegration, launch, launchStandalone, removeProfile, shownPage, 
  * test/edit-attachments-mail.spec.ts.
  */
 
-interface SessionView { id: string; name: string; account: string; source: string; changed: boolean; version: number; claimed: boolean; held: boolean; savedAs: boolean; lastChance: boolean }
+interface SessionView { id: string; name: string; account: string; source: string; changed: boolean; version: number; hash: string; claimed: boolean; held: boolean; savedAs: boolean; lastChance: boolean }
 interface ReadResult { ok: boolean; reason?: string; name?: string; data?: number[]; hash?: string }
 interface Answer { ok: boolean; id?: string; reason?: string; reopened?: boolean; ticket?: string; open?: string }
 
@@ -484,6 +484,38 @@ test.describe('in the app', () => {
     expect(sessions[0]).toMatchObject({ id, changed: true, version: 1 });
   });
 
+  test('settling waits for a new save while Word still holds the file', async () => {
+    test.skip(process.platform !== 'win32', 'Only Windows locks a file like this.');
+    const { app, page } = started;
+    const { id } = await startEdit(app);
+    const holder = holdFile(fileIn(profile, id!), 'Read');
+    try {
+      await holder.ready;
+      await holder.write('saved just before sending');
+      expect((await call(page, 'settle'))[0]).toMatchObject({ id, changed: true, version: 1 });
+    } finally {
+      holder.release();
+      await holder.gone;
+    }
+  });
+
+  test('settling marks only an incomplete save out of date without blocking unrelated attachments', async () => {
+    const { app, page } = started;
+    const clean = await startEdit(app, { key: 'k-clean', name: 'notes.txt', text: 'ready' });
+    const broken = await startEdit(app, { key: 'k-broken', name: 'report.docx', bytes: [...wholeZip()] });
+    const before = await list(page);
+    const cleanBefore = before.find((s) => s.id === clean.id)!;
+    const brokenBefore = before.find((s) => s.id === broken.id)!;
+    writeFileSync(fileIn(profile, broken.id!), 'unfinished');
+
+    const settled = await call(page, 'settle');
+    expect(settled.find((s) => s.id === clean.id)).toMatchObject({ changed: false, version: 0, hash: cleanBefore.hash });
+    expect(settled.find((s) => s.id === broken.id)).toMatchObject({ changed: true, version: 0, hash: '' });
+    expect(brokenBefore.hash).not.toBe('');
+    expect((await list(page)).find((s) => s.id === broken.id)).toMatchObject({ changed: false, version: 0, hash: brokenBefore.hash });
+    expect(await readBack(page, broken.id!)).toMatchObject({ ok: false, reason: 'busy' });
+  });
+
   test('Edit on the same attachment again opens the same file and keeps its edits', async () => {
     const { app, page } = started;
     const { id } = await startEdit(app);
@@ -932,6 +964,27 @@ test.describe('across a restart', () => {
       await changedSoon(started.page, quiet.id!);
       // The program wasn't started again by any of this.
       expect(await openedFiles(started.app)).toEqual([]);
+    } finally {
+      await started.app.close();
+    }
+  });
+
+  test('a save after quitting cancels a release that could not remove the file', async () => {
+    let started = await start();
+    const { id } = await startEdit(started.app);
+    const file = fileIn(profile, id!);
+    await started.app.close();
+
+    // The record left when a program held the copy against deletion at send time.
+    const record = path.join(profile, 'edit-files', id!, 'session.json');
+    writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, 'utf8')), closing: 'release' }));
+    writeFileSync(file, 'a later save');
+
+    started = await start();
+    try {
+      await changedSoon(started.page, id!);
+      expect((await list(started.page))[0]).toMatchObject({ id, held: false, version: 1 });
+      expect(textOf(await readBack(started.page, id!))).toBe('a later save');
     } finally {
       await started.app.close();
     }

@@ -32,6 +32,8 @@ export const app = {
   getName: () => 'Bulwark',
   getPath: () => h().userData,
   getLocale: () => 'en-US',
+  getPreferredSystemLanguages: () => ['en-US'],
+  commandLine: { getSwitchValue: () => '' },
   on: (event: string, listener: () => void) => {
     (h().appEvents[event] ??= []).push(listener);
   },

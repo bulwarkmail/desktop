@@ -796,6 +796,20 @@ test.describe('OS integration', () => {
     await app.evaluate(({ app: a }) => a.setJumpList(null));
   });
 
+  test('a recent message with the same ID and subject follows the current owner and login', async () => {
+    test.skip(!win);
+    running = await launchStandalone(profile);
+    const { app, page } = running;
+    await dropEmptySummaries(app);
+    await os(page, 'setLocked(false)');
+    for (const [accountId, login] of [['a1', 'first'], ['a2', 'first'], ['a2', 'second']]) {
+      const row = { emailId: 'e1', accountId, subject: 'Lunch', context: JSON.stringify({ login }) };
+      await os(page, `setSummary({ unread: [], recent: [${JSON.stringify(row)}], nextEvent: null })`);
+      await expect.poll(() => jumpListText(TEST_APP_USER_MODEL_ID)).toContain(`bulwark://message/e1?owner=${accountId}&account=${login}`);
+    }
+    await app.evaluate(({ app: a }) => a.setJumpList(null));
+  });
+
   test("the jump list: each task its own icon, as a file Windows can read, in the taskbar's light or dark and the app's language", async () => {
     test.skip(!win);
     running = await launchStandalone(profile);
@@ -913,6 +927,15 @@ test.describe('OS integration', () => {
     await os(page, 'setSettings({ startAtLogin: false })');
     expect(reg('query', RUN, '/v', 'Bulwark Dev').ok).toBe(false);
     expect(await app.evaluate(() => (globalThis as unknown as { __bulwarkOs: { readLoginItem: () => { openAtLogin: boolean } } }).__bulwarkOs.readLoginItem().openAtLogin)).toBe(false);
+  });
+
+  test('a login start still shows the window when the tray is unavailable', async () => {
+    test.skip(process.platform === 'darwin', 'the Dock can bring the app back');
+    writeFileSync(path.join(profile, 'shell-state.json'), JSON.stringify({ mode: 'standalone', os: { startMinimized: true } }));
+    const app = await launch(profile, '--standalone', '--bulwark-from-login', '--bulwark-test-no-tray');
+    running = { app, page: null as unknown as Page };
+    await waitForLogin(await shownPage(app));
+    expect(await mainVisible(app)).toBe(true);
   });
 
   test('started at login with minimise on: no window, and the app is running; without the setting a window', async () => {

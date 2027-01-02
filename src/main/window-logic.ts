@@ -156,6 +156,30 @@ export function withoutBasePath(pathname: string, basePath: string): string {
   return pathname.slice(basePath.length) || '/';
 }
 
+/** Page frame names can lose punctuation. Locale and the way a message opened don't change its identity. */
+export function messageIdentity(raw: string): string {
+  try {
+    const url = new URL(raw);
+    const segment = url.pathname.match(/\/popout\/message\/([^/]+)\/?$/)?.[1];
+    if (!segment) return raw;
+    let id = segment;
+    try {
+      id = decodeURIComponent(segment);
+    } catch {
+      // Malformed percent-encoding: keep as written.
+    }
+    return JSON.stringify([
+      url.origin,
+      id,
+      url.searchParams.get('account') || null,
+      url.searchParams.get('owner') || null,
+      url.searchParams.get('blob') || null,
+    ]);
+  } catch {
+    return raw;
+  }
+}
+
 /** The window type a same-origin URL belongs in, by its path without the base path. Locale prefix optional. */
 export function windowTypeOf(pathname: string): WindowType {
   const path = pathname.replace(/^\/[a-zA-Z]{2}(?:-[a-zA-Z]{2,4})?(?=\/)/, '');
@@ -164,4 +188,16 @@ export function windowTypeOf(pathname: string): WindowType {
   if (/^\/popout\/document(\/|$)/.test(path)) return 'document';
   if (/^\/settings(\/|$)/.test(path)) return 'settings';
   return 'main';
+}
+
+/** Whether a saved session entry may reopen under `origin`: https or an explicitly allowed http origin. */
+export function isRestorableSessionUrl(raw: string, origin: string, type: WindowType, addressPath = ''): boolean {
+  // Saved by an older version, which opened Settings as a window.
+  if (type === 'settings') return false;
+  try {
+    const url = new URL(raw);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === origin && windowTypeOf(withoutBasePath(url.pathname, addressPath)) === type;
+  } catch {
+    return false;
+  }
 }

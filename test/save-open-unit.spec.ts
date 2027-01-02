@@ -1,7 +1,10 @@
 // File > Save as… and Open…: the rules, with no Electron.
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { cleanSaveRequest, MAX_SAVE_FILES, messageFileName, numberedName, OPEN_EXTENSIONS, rememberedFolder, SaveProgress, saveTarget, withMessageExtension } from '../src/main/save-open-rules';
+import { replaceExport } from '../src/main/replace-export';
 import { fileReason } from '../src/main/features/os-rules';
 
 test('a saved message is always an .eml, whatever its subject says', () => {
@@ -26,6 +29,25 @@ test('only the name the dialog asked about may replace a file', () => {
   const folder = path.join('home', 'a');
   expect(saveTarget(path.join(folder, 'Report.eml'))).toEqual({ file: path.join(folder, 'Report.eml') });
   expect(saveTarget(path.join(folder, 'Report'))).toEqual({ folder, name: 'Report.eml' });
+});
+
+test('a failed replacement keeps the last good export and leaves no partial file', async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'bulwark-save-'));
+  const target = path.join(folder, 'report.eml');
+  async function* interrupted() {
+    yield Buffer.from('partial');
+    throw new Error('write failed');
+  }
+  try {
+    writeFileSync(target, 'previous');
+    await expect(replaceExport(target, interrupted())).rejects.toThrow('write failed');
+    expect(readFileSync(target, 'utf8')).toBe('previous');
+    expect(readdirSync(folder)).toEqual(['report.eml']);
+    await replaceExport(target, Buffer.from('complete'));
+    expect(readFileSync(target, 'utf8')).toBe('complete');
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test('a save goes on for as long as files come, and what never came counts as failed', async () => {

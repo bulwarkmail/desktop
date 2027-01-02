@@ -180,7 +180,7 @@ function handleWindowOpen(contents: WebContents, options: GuardOptions) {
       if (path.startsWith('/api/') || isJmapProxyPath(parsed.pathname)) return { action: 'deny' };
       const type = windowTypeOf(path);
       const key = frameName && frameName !== '_blank' ? frameName : url;
-      if (windows.findByKey(key)) {
+      if (windows.findByKey(key, type === 'message' ? url : undefined)) {
         windows.open({ type, key, url });
         return { action: 'deny' };
       }

@@ -44,7 +44,7 @@ import path from 'node:path';
 import { app, shell, type WebContents } from 'electron';
 import { CHANNEL, type EditBeginResult, type EditClearResult, type EditFile, type EditOpenResult, type EditReadResult, type EditSession } from '../../shared/bridge';
 import { allowEditExtensionForTest, EDIT_CHANGED_KEEP_MS, EDIT_CHANGED_MAX_MS, EDIT_LAST_CALL_MS, EDIT_TAIL_BYTES, EDIT_UNCHANGED_KEEP_MS, editFileLooksWhole, editFileName, editNeedsMark, isEditSavedName, isEditTempName } from '../../shared/edit-rules';
-import { FILE_FOLDER, keptWithoutRecord, moveRefused, PRIMARY_RECORD, readRecords, RECORD_NAME, refusedFiles, untrackedFiles, writeRecord, type SessionRecord } from '../edit-records';
+import { FILE_FOLDER, keptWithoutRecord, moveRefused, PRIMARY_RECORD, readRecords, RECORD_NAME, refusedFiles, trackedNames, untrackedFiles, writeRecord, type SessionRecord } from '../edit-records';
 import { driveNotice } from '../files/drive-hooks';
 import { versionAt } from '../files/drive-rescue';
 import { strings } from '../strings';
@@ -395,16 +395,29 @@ export function setupEdit(hub: OsHub): EditHandle {
     return true;
   };
 
-  const retryClosing = async () => {
-    let removed = false;
-    for (const session of [...sessions.values()]) {
-      const { record } = session;
-      if (record.closing === 'release' && await moveOut(session)) await settle(session);
-      // Saved or opened again, or gone, while files were moving.
-      if (record.closing && sessions.has(record.id) && removeSession(session, record.closing)) removed = true;
-    }
-    retryHeldFolders();
-    if (removed) announce();
+  let closingRun: Promise<void> | null = null;
+  const retryClosing = (): Promise<void> => {
+    if (closingRun) return closingRun;
+    const run = (async () => {
+      let removed = false;
+      for (const session of [...sessions.values()]) {
+        const { record } = session;
+        if (record.closing === 'release') {
+          await moveOut(session);
+          // A program may have saved after the last failed removal, even while we were closed.
+          // Only a completed read of the released version permits another removal.
+          if (await check(session) !== record.baseHash) continue;
+        }
+        // Saved or opened again, or gone, while files were moving or being checked.
+        if (record.closing && sessions.has(record.id) && removeSession(session, record.closing)) removed = true;
+      }
+      retryHeldFolders();
+      if (removed) announce();
+    })().finally(() => {
+      if (closingRun === run) closingRun = null;
+    });
+    closingRun = run;
+    return run;
   };
   const retryClosingSoon = () => void retryClosing().catch((error: unknown) => console.error('Could not remove an edited file:', error));
 
@@ -450,9 +463,10 @@ export function setupEdit(hub: OsHub): EditHandle {
     scanning.add(folderId);
     try {
       const dir = filesOf(record);
-      const tracked = new Set([...sessions.values()].filter((other) => folderIdOf(other.record) === folderId).map((other) => other.record.name.toLowerCase()));
-      for (const name of await readdir(dir)) {
-        if (tracked.has(name.toLowerCase()) || isEditTempName(name) || !isEditSavedName(name)) continue;
+      const names = await readdir(dir);
+      const tracked = trackedNames(namesInFolder(session), names);
+      for (const name of names) {
+        if (tracked.has(name) || isEditTempName(name) || !isEditSavedName(name)) continue;
         const file = path.join(dir, name);
         const now = await stat(file).catch(() => null);
         if (!now || !now.isFile() || now.size === 0) continue;
@@ -500,7 +514,7 @@ export function setupEdit(hub: OsHub): EditHandle {
     }
   };
 
-  const check = async (session: LiveSession): Promise<void> => {
+  const check = async (session: LiveSession): Promise<string | undefined> => {
     if (session.checking) {
       session.checkAgain = true;
       return;
@@ -510,7 +524,10 @@ export function setupEdit(hub: OsHub): EditHandle {
     const file = fileOf(record);
     try {
       await scanForSavedAs(session);
-      const first = await stat(file).catch(() => null);
+      const first = await stat(file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
       if (!first) {
         session.missingSince ??= Date.now();
         if (Date.now() - session.missingSince > MISSING_LIMIT_MS && sessions.has(record.id)) {
@@ -521,7 +538,10 @@ export function setupEdit(hub: OsHub): EditHandle {
         return;
       }
       session.missingSince = null;
-      if (first.size === session.seenSize && first.mtimeMs === session.seenMtime) return;
+      if (record.closing !== 'release' && first.size === session.seenSize && first.mtimeMs === session.seenMtime) {
+        session.heldStat = null;
+        return;
+      }
       await new Promise((resolve) => setTimeout(resolve, STABLE_MS));
       const second = await stat(file).catch(() => null);
       if (!second || second.size !== first.size || second.mtimeMs !== first.mtimeMs) {
@@ -545,10 +565,18 @@ export function setupEdit(hub: OsHub): EditHandle {
       session.heldStat = null;
       // A program may hold it against reading while it writes. The seen values stay, so the next look reads again.
       const hash = await hashFile(file);
-      if (hash === record.currentHash || !sessions.has(record.id)) {
+      if (!sessions.has(record.id)) return;
+      if (record.closing === 'release') {
+        const after = await stat(file);
+        if (after.size !== second.size || after.mtimeMs !== second.mtimeMs) {
+          session.checkAgain = true;
+          return;
+        }
+      }
+      if (hash === record.currentHash) {
         session.seenSize = second.size;
         session.seenMtime = second.mtimeMs;
-        return;
+        return hash;
       }
       // Empty or cut off: not offered, and the next look reads it again.
       if (!(await looksWhole(file, record.name, second.size))) return;
@@ -591,7 +619,7 @@ export function setupEdit(hub: OsHub): EditHandle {
   // up for this. Whatever adds a session or a held folder starts it again.
   const startPoll = () => {
     pollTimer ??= setInterval(() => {
-      for (const session of sessions.values()) void check(session);
+      for (const session of sessions.values()) if (!session.record.closing) void check(session);
       retryClosingSoon();
       if (Date.now() - lastExpiryCheck > EXPIRY_CHECK_MS) expire();
       if (unread.size > 0) {
@@ -651,7 +679,7 @@ export function setupEdit(hub: OsHub): EditHandle {
     for (const name of readdirSync(root)) loadFolder(name);
     startPoll();
     retryClosingSoon();
-    await Promise.all([...sessions.values()].map(check));
+    await Promise.all([...sessions.values()].filter(({ record }) => !record.closing).map(check));
     expire();
     announce();
   };
@@ -806,7 +834,9 @@ export function setupEdit(hub: OsHub): EditHandle {
     await quiet();
     // A Save As a moment ago has to hold still before it gets a session. One that never does isn't waited for each time.
     const taking = () => those.some((session) => session.record.closing !== 'forced' && savedAsWaiting(session).some((file) => Date.now() - (candidates.get(file)?.at ?? Date.now()) < SAVED_AS_WAIT_MS));
-    for (const until = Date.now() + 2 * SAVED_AS_WAIT_MS; taking() && Date.now() < until; ) {
+    // A held file can be between stability checks with no read running.
+    const pending = () => those.some((s) => sessions.has(s.record.id) && (only || (s.record.origin === origin && !s.record.closing)) && (s.checking || s.heldStat !== null));
+    for (const until = Date.now() + 2 * SAVED_AS_WAIT_MS; (taking() || pending()) && Date.now() < until; ) {
       await new Promise((resolve) => setTimeout(resolve, 500));
       await Promise.all(those.filter(({ record }) => sessions.has(record.id)).map(check));
       await quiet();
@@ -1026,8 +1056,31 @@ export function setupEdit(hub: OsHub): EditHandle {
   ctx.handle(CHANNEL.editReopen, (event, _window, ticket, id) => reopen(event.sender, ticket, id));
   ctx.handle(CHANNEL.editList, () => list());
   ctx.handle(CHANNEL.editSettle, async () => {
+    if (hub.locked) return [];
     await settle();
-    return list();
+    if (hub.locked) return [];
+    // A failed read or an incomplete save leaves the previous version on the session, so
+    // mark only that session out of date instead of blocking unrelated drafts.
+    const snapshots = await Promise.all([...sessions.values()]
+      .filter(({ record }) => record.origin === origin)
+      .map(async (session): Promise<EditSession | null> => {
+        const { record } = session;
+        if (record.closing) return view(session);
+        let info;
+        try {
+          info = await stat(fileOf(record));
+        } catch (error) {
+          if (!sessions.has(record.id)) return null;
+          const current = view(session);
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !session.checking && !session.heldStat) return current;
+          return { ...current, changed: true, hash: '' };
+        }
+        if (!sessions.has(record.id)) return null;
+        const current = view(session);
+        const verified = !session.checking && !session.heldStat && info.size === session.seenSize && info.mtimeMs === session.seenMtime;
+        return verified ? current : { ...current, changed: true, hash: '' };
+      }));
+    return hub.locked ? [] : snapshots.filter((item): item is EditSession => item !== null);
   });
   ctx.handle(CHANNEL.editRead, (_event, _window, id) => read(id));
   ctx.handle(CHANNEL.editTaken, (_event, _window, id, hash) => taken(id, hash));

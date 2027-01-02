@@ -140,6 +140,20 @@ test('the preview opens over the window with the fake printers, the default firs
   expect(await jobs()).toEqual([]);
 });
 
+test('closing a preview releases both listeners on the page it printed', async () => {
+  const listeners = () => app.evaluate(({ BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith('https://app.bulwark.localhost'))!;
+    return [main.listenerCount('closed'), main.webContents.listenerCount('destroyed')];
+  });
+  const before = await listeners();
+  await askPreview();
+  const preview = await previewPage();
+  await shownPdf(preview);
+  await pressClosing(preview, 'Escape');
+  expect(await outcome()).toBe('cancelled');
+  expect(await listeners()).toEqual(before);
+});
+
 test('landscape makes the pages again, and Print sends the chosen options to the chosen printer only', async () => {
   await askPreview();
   const preview = await previewPage();

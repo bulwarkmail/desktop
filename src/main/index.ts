@@ -25,7 +25,7 @@ import { CorsInjector } from './cors';
 import { setupFeatures, type FeatureContext } from './features';
 import { registerImportScheme } from './features/import';
 import { holdEarlyLaunches } from './features/os-launch';
-import { appUserModelId, electronRegistersScheme, launchSkipPaths, PORT_RETRY_FLAG, relaunchArgs } from './features/os-rules';
+import { appUserModelId, electronRegistersScheme, launchSkipPaths, PORT_RETRY_FLAG, portRetryArgs, relaunchArgs } from './features/os-rules';
 import { takeResumeUrl } from './resume-rules';
 import { setToastActivator } from './features/os-toasts';
 import { handOffQuit, holdUpdateInstall, relaunchThroughUpdate } from './features/updater';
@@ -53,11 +53,11 @@ import { startServerProcess, ServerStartError, type ServerProcess } from './serv
 import { RestartLimit } from './server-start-watch';
 import { ServerRegistry } from './servers';
 import { StateFile } from './state';
-import { strings, uiLanguageNow, unsentDetail } from './strings';
+import { strings, systemLanguagesNow, uiLanguageNow, unsentDetail } from './strings';
 import { checkInstance, findBasePath, sentTo, type CheckFetch } from './instance-check';
 import { noteFirstRun } from './features/first-run';
 import { useWelcomeMenu } from './welcome-menu';
-import { changeConnectionUrl, loadErrorPage, noteLoadErrorPage, retryTarget, showsLoadError } from './load-error';
+import { changeConnectionUrl, isGatewayFailure, loadErrorPage, noteLoadErrorPage, retryTarget, showsLoadError } from './load-error';
 import { launchFolder, leaveLaunchFolder } from './launch-folder';
 import { ThemeController } from './theme';
 import { WindowManager } from './windows';
@@ -66,7 +66,7 @@ import { ZoomController } from './zoom';
 import { printWindow, saveWindowAsPdf } from './print';
 import { printFromMenu } from './features/print';
 import { navigateHistory } from './features/window-input';
-import { appPathOfDeepLink, deepLinkWindowKey, LinkRateLimit, DEEP_LINK_SCHEME, type WindowLink } from './deep-link';
+import { appPathOfDeepLink, deepLinkFromArgv, deepLinkWindowKey, LinkRateLimit, DEEP_LINK_SCHEME, type WindowLink } from './deep-link';
 import { closeDictionaryDownloads } from './spellcheck';
 import { isInstalledBuild, osRegistrationAllowed } from './installed';
 import { registryRoot, sendToFolder } from './features/os-default-app';
@@ -106,7 +106,7 @@ if (asksForUninstallCleanup(process.argv)) {
     // never a package with a test profile compiled in.
     const profile = __BULWARK_TEST_BUILD__ ? argValue('bulwark-user-data') ?? null : __BULWARK_TEST_PROFILE__ ? null : app.getPath('userData');
     const drive = profile ? { helper: native().files, places: uninstallDrivePlaces(profile) } : null;
-    await uninstallCleanup({ root, exe: process.execPath, sendTo: sendToFolder(), local }, native().system.registry, drive).catch(() => undefined);
+    await uninstallCleanup({ root, exe: process.execPath, sendTo: sendToFolder(), local, readLink: (file) => shell.readShortcutLink(file) }, native().system.registry, drive).catch(() => undefined);
   }
   app.exit(allowed || process.platform !== 'win32' ? 0 : 1);
   await new Promise(() => {});
@@ -150,6 +150,7 @@ if (process.platform === 'win32') {
 
 /** A free port on 127.0.0.1, asked of the OS: Windows' excluded ranges made random picks hang. */
 function reservePort(): Promise<number> {
+  if (__BULWARK_TEST_BUILD__ && DEV && process.argv.includes('--bulwark-test-no-port')) return Promise.reject(new Error('No local port'));
   return new Promise((resolve, reject) => {
     const probe = createServer();
     probe.once('error', reject);
@@ -163,7 +164,7 @@ function reservePort(): Promise<number> {
 
 const keyInitOnly = process.argv.includes(KEY_INIT_SWITCH) || process.argv.includes(KEY_CHECK_SWITCH);
 if (process.argv.includes(KEY_CHECK_SWITCH)) app.setPath('userData', path.join(app.getPath('userData'), KEY_CHECK_FOLDER));
-const gotLock = !keyInitOnly && app.requestSingleInstanceLock();
+const gotLock = !keyInitOnly && app.requestSingleInstanceLock({ launchFolder: launchFolder() });
 // A clean quit is the one thing that makes Chromium write Local State at once.
 if (keyInitOnly) void app.whenReady().then(() => app.quit());
 else if (!gotLock) app.exit(0);
@@ -202,8 +203,12 @@ if (gotLock && process.platform === 'win32') {
 
 // After those runs, so another program has as little time as possible to take the port.
 registerImportScheme();
-const SERVER_PORT = await reservePort();
-app.commandLine.appendSwitch('host-resolver-rules', `MAP ${APP_HOST}:443 127.0.0.1:${SERVER_PORT}`);
+// Only standalone needs a local listener. The welcome page can still choose a server.
+const SERVER_PORT = await reservePort().catch((error) => {
+  console.error(error);
+  return 0;
+});
+if (SERVER_PORT) app.commandLine.appendSwitch('host-resolver-rules', `MAP ${APP_HOST}:443 127.0.0.1:${SERVER_PORT}`);
 
 let windowManager: WindowManager | null = null;
 let appStartUrl = '';
@@ -214,7 +219,6 @@ const zoom = new ZoomController(stateFile);
 let pendingDeepLink: WindowLink | null = null;
 /** The page this run is on and its partition: what "Change connection…" offers to remove. */
 let runningOn: { mode: Mode; origin: string; session: Electron.Session } | null = null;
-let sessionReady = false;
 const linkLimit = new LinkRateLimit();
 
 function serverDirectory(): string {
@@ -232,6 +236,27 @@ function errorPageUrl(title: string, body: string): string {
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
+// Launch requests still wait for mail in os-launch.ts. Setup may be the only window until then.
+function focusOnLaunch(window: BrowserWindow): void {
+  const show = () => {
+    if (window.isDestroyed()) return;
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+  };
+  const focus = (_event: Electron.Event, argv: string[]) => {
+    if (deepLinkFromArgv(argv)?.kind === 'sign-in') return;
+    if (argv.some((arg) => arg.toLowerCase().startsWith('bulwark://toast/'))) return;
+    show();
+  };
+  app.on('second-instance', focus);
+  app.on('activate', show);
+  window.once('closed', () => {
+    app.off('second-instance', focus);
+    app.off('activate', show);
+  });
+}
+
 /** Says what's wrong, in the window, and changes nothing. */
 async function showErrorPage(title: string, body: string): Promise<void> {
   const window = new BrowserWindow({
@@ -241,6 +266,7 @@ async function showErrorPage(title: string, body: string): Promise<void> {
     title: 'Bulwark',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
+  focusOnLaunch(window);
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   await window.loadURL(errorPageUrl(title, body));
@@ -270,15 +296,19 @@ function watchForFailedLoads(window: BrowserWindow, origin: string, startUrl: st
   const contents = window.webContents;
   let page: string | null = null;
   let changeUrl: string | null = null;
-  contents.on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
-    if (!showsLoadError(code, isMainFrame) || window.isDestroyed()) return;
+  const showFailure = (url: string) => {
+    if (window.isDestroyed()) return;
     if (page && url === page) return;
     changeUrl = bootedDecision?.canSwitch ? changeConnectionUrl(origin, randomBytes(16).toString('base64url')) : null;
     page = loadErrorPage(uiLanguageNow(), new URL(origin).host, retryTarget(url, origin, startUrl), changeUrl);
     noteLoadErrorPage(contents, page);
     void window.loadURL(page).catch(() => {});
+  };
+  contents.on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
+    if (showsLoadError(code, isMainFrame)) showFailure(url);
   });
-  contents.on('did-navigate', (_event, url) => {
+  contents.on('did-navigate', (_event, url, status) => {
+    if (isGatewayFailure(url, status, origin)) return showFailure(url);
     if (!page || url === page) return;
     page = null;
     changeUrl = null;
@@ -319,7 +349,7 @@ function createWindowManager(mode: Mode, origin: string, session: Electron.Sessi
   appStartUrl = startUrl;
   windowManager.on('stayed', () => {
     switching = false;
-    quitFlushed = false;
+    restartPending = false;
     windowManager?.cancelQuit();
   });
   return windowManager;
@@ -443,6 +473,7 @@ async function folderReady(partition: string, host: string | null): Promise<bool
 }
 
 async function bootStandalone(theme: ThemeController): Promise<void> {
+  if (!SERVER_PORT) return showErrorPage(strings().errorServerTitle, strings().errorServerBody);
   if (!(await folderReady(APP_PARTITION, null))) return;
   try {
     await bootStandaloneServer(theme);
@@ -572,7 +603,7 @@ async function bootStandaloneServer(theme: ThemeController): Promise<void> {
   } catch (error) {
     // Only a port someone took between the probe and now can be fixed by trying again.
     if (error instanceof ServerStartError && error.code === 'EADDRINUSE' && !process.argv.includes(PORT_RETRY_FLAG)) {
-      app.relaunch({ args: [...process.argv.slice(1), PORT_RETRY_FLAG] });
+      app.relaunch({ args: portRetryArgs(process.argv, { cwd: launchFolder() }) });
       app.exit(0);
       return;
     }
@@ -621,7 +652,18 @@ async function bootStandaloneServer(theme: ThemeController): Promise<void> {
       }
       server = spawnServer(true);
       watch();
-      server.ready.catch((error) => console.error(error));
+      const replacement = server;
+      void replacement.ready.catch((error) => {
+        console.error(error);
+        // The host can still be listening. Its exit counts as the one failed attempt.
+        if (server === replacement && !replacement.stopped() && replacement.process.pid != null) {
+          try {
+            replacement.process.kill();
+          } catch {
+            // Already gone.
+          }
+        }
+      });
     });
   };
   watch();
@@ -639,24 +681,29 @@ async function bootInstance(instanceUrl: string, theme: ThemeController): Promis
   applyPermissionPolicy(session, origin);
   const windows = createWindowManager('instance', origin, session, theme, instanceUrl);
   const ctx: FeatureContext = { mode: 'instance', origin, session, state: stateFile, theme, windows, menu: menu!, zoom, showMain, openLink: openDeepLink, ...createChannels(origin) };
-  registerBridge(ctx, { origin });
+  // Once a page is there. It can still be the sign-in of a proxy in front, which answers for the
+  // webmail too: only when someone is signed in is "not under this path" the last word.
+  let pathFound = false;
+  let generation = 0;
+  windows.on('sessionEnded', () => { generation++; });
+  const findPath = async (signedIn: boolean) => {
+    if (pathFound) return true;
+    const current = generation;
+    const path = await findBasePath(instanceUrl, (url, init) => session.fetch(url, { ...init, cache: 'no-store' }));
+    // A logout or the last main window closing cancels the pending sign-in.
+    if (current !== generation) return false;
+    if (path !== null && !pathFound) {
+      pathFound = signedIn || path !== '';
+      windows.setBasePath(path);
+    }
+    return true;
+  };
+  registerBridge(ctx, { origin, beforeSessionReady: () => findPath(true) });
   setupFeatures(ctx);
   windows.on('created', ({ window }) => watchForFailedLoads(window, origin, instanceUrl));
   mainWindowAllowed = true;
   const main = windows.open({ type: 'main', url: takeResumeUrl(stateFile, 'instance', origin, Date.now()) ?? instanceUrl });
-  // Once a page is there. It can still be the sign-in of a proxy in front, which answers for the
-  // webmail too: only when someone is signed in is "not under this path" the last word.
-  let pathFound = false;
-  const findPath = (signedIn: boolean) => {
-    if (pathFound) return;
-    void findBasePath(instanceUrl, (url, init) => session.fetch(url, { ...init, cache: 'no-store' })).then((path) => {
-      if (path === null || pathFound) return;
-      pathFound = signedIn || path !== '';
-      windows.setBasePath(path);
-    });
-  };
-  main.webContents.once('did-finish-load', () => findPath(false));
-  windows.on('sessionReady', () => findPath(true));
+  main.webContents.once('did-finish-load', () => void findPath(false));
 }
 
 /** The first-run window, the same on every page. A small screen gets less, and the page scrolls. */
@@ -696,9 +743,10 @@ function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { 
       nodeIntegration: false,
       devTools,
       // Encoded: quotes don't survive Chromium's command line on Windows.
-      additionalArguments: [`--bulwark-welcome=${encodeURIComponent(JSON.stringify({ allowStandalone: decision.allowStandalone, mode: decision.mode, instanceUrl: decision.instanceUrl, urlLocked: decision.urlLocked, page: decision.page ?? null, askTelemetry: questions.telemetry, askCrashReports: questions.crashReports }))}`],
+      additionalArguments: [`--bulwark-welcome=${encodeURIComponent(JSON.stringify({ allowStandalone: decision.allowStandalone, mode: decision.mode, instanceUrl: decision.instanceUrl, urlLocked: decision.urlLocked, page: decision.page ?? null, askTelemetry: questions.telemetry, askCrashReports: questions.crashReports, languages: systemLanguagesNow() }))}`],
     },
   });
+  focusOnLaunch(window);
   window.once('ready-to-show', () => window.show());
   // "Bulwark" on every page: their headings name them.
   window.on('page-title-updated', (event) => event.preventDefault());
@@ -750,27 +798,42 @@ function showWelcome(theme: ThemeController, decision: Extract<StartDecision, { 
     }
     // Kept until the last answer: closing the window here leaves the first run still to do.
     const mode = choice.mode as Mode;
-    const finish = async () => {
-      stateFile.data.mode = mode;
-      if (instanceUrl) stateFile.data.instanceUrl = instanceUrl;
-      stateFile.data.askConnection = undefined;
-      stateFile.data.askConnectionPage = undefined;
-      stateFile.data.previousConnection = undefined;
-      stateFile.save();
-      ipcMain.removeHandler(CHANNEL.welcomeChoose);
-      ipcMain.removeHandler(CHANNEL.welcomePrivacy);
-      await boot(theme);
-      window.destroy();
-      return { ok: true };
-    };
-    if (!questions.telemetry && !questions.crashReports) return finish();
+    // Even without a privacy step, only the page knows if the user still wants this choice.
+    const askPrivacy = questions.telemetry || questions.crashReports;
     ipcMain.removeHandler(CHANNEL.welcomePrivacy);
     ipcMain.handle(CHANNEL.welcomePrivacy, async (answerEvent, answers: { telemetry?: unknown; crashReports?: unknown }) => {
       if (answerEvent.sender !== window.webContents || !answerEvent.senderFrame?.url.startsWith('data:')) throw new Error('Not allowed');
-      privacy.answerFirstRun(answers ?? {});
-      return finish();
+      if (thisChoice !== latestChoice) return { ok: false, error: 'superseded' };
+      const { data } = stateFile;
+      const previous = {
+        mode: data.mode,
+        instanceUrl: data.instanceUrl,
+        askConnection: data.askConnection,
+        askConnectionPage: data.askConnectionPage,
+        previousConnection: data.previousConnection,
+        privacy: data.privacy ? { ...data.privacy } : undefined,
+      };
+      data.mode = mode;
+      if (instanceUrl) data.instanceUrl = instanceUrl;
+      data.askConnection = undefined;
+      data.askConnectionPage = undefined;
+      data.previousConnection = undefined;
+      try {
+        // Saving the answers writes the whole state, including the connection.
+        if (askPrivacy) privacy.answerFirstRun(answers ?? {});
+        else stateFile.save();
+      } catch (error) {
+        // The state file retries later, even if the user has since gone back.
+        Object.assign(data, previous);
+        throw error;
+      }
+      ipcMain.removeHandler(CHANNEL.welcomeChoose);
+      ipcMain.removeHandler(CHANNEL.welcomePrivacy);
+      await boot(theme).catch(startupFailed);
+      if (!window.isDestroyed()) window.destroy();
+      return { ok: true };
     });
-    return { ok: true, next: 'privacy' };
+    return { ok: true, next: askPrivacy ? 'privacy' : 'finish' };
   });
   // A data: page: with the grantFileProtocolExtraPrivileges fuse off, a file: one doesn't run.
   void window.loadURL(`data:text/html;charset=utf-8;base64,${readFileSync(WELCOME_PAGE).toString('base64')}`);
@@ -831,13 +894,10 @@ function relaunch(): void {
   app.relaunch({ args: relaunchArgs(process.argv, { cwd: launchFolder(), skip: launchSkipPaths(!!process.defaultApp, app.getAppPath(), process.argv[1]) }) });
 }
 
+let restartPending = false;
+
 function restartNow(): void {
-  // With an update staged on macOS, its own relaunch reopens the app, on the new version.
-  if (!relaunchThroughUpdate('a restart')) {
-    // Installing now would kill the app relaunched here. It's on disk for the next quit.
-    holdUpdateInstall();
-    relaunch();
-  }
+  restartPending = true;
   // Quitting asks each page to save first (before-quit).
   app.quit();
 }
@@ -989,8 +1049,6 @@ function finishSwitch(): void {
   relaunch();
 }
 
-let quitFlushed = false;
-
 /**
  * Pages have saved. True: an update staged on macOS takes the quit over and relaunches the app
  * on the new version. Change Connection goes that way too, since the start ShipIt opens reads
@@ -1000,15 +1058,17 @@ function handOffAfterSave(): boolean {
   if (switching && relaunchThroughUpdate('Change Connection')) {
     switching = false;
     saveSwitch();
+  } else if (restartPending && relaunchThroughUpdate('a restart')) {
+    restartPending = false;
   }
   return handOffQuit();
 }
 
 function openDeepLink(link: WindowLink): void {
   const windows = windowManager;
-  if (!windows || !sessionReady) {
+  if (!windows?.hasSession) {
     pendingDeepLink = link;
-    if (windows?.mainWindow() && linkLimit.allow(Date.now())) windows.focus();
+    if (windows && linkLimit.allow(Date.now())) showMain();
     return;
   }
   if (!linkLimit.allow(Date.now())) return;
@@ -1029,7 +1089,6 @@ function openDeepLink(link: WindowLink): void {
 
 /** A window can lend its session now. Links and windows from last time were waiting for that. */
 function onSessionReady(): void {
-  sessionReady = true;
   windowManager?.restoreSession();
   flushDeepLink();
 }
@@ -1092,24 +1151,30 @@ if (gotLock) {
   // Pages save first, within limits, and then the quit goes on. A preventDefault in a
   // window's own close would call the quit off, so it's done here.
   app.on('before-quit', (event) => {
-    stateFile.trySave();
-    windowManager?.beginQuit();
-    // A page is asking whether to leave its unsaved changes: closing would take the question
-    // away as a Stay. It stays, and its Leave quits.
-    if (windowManager?.askingToLeave()) {
+    if (windowManager?.quitSave === 'pending') {
       event.preventDefault();
       return;
     }
-    if (quitFlushed) return;
+    stateFile.trySave();
+    windowManager?.beginQuit();
+    // A page is asking whether to leave its unsaved changes, or a window close is still saving
+    // or showing its warning: closing would drop the question or ask twice. It stays, and its
+    // Leave/Close anyway continues the quit.
+    if (windowManager?.askingToLeave() || windowManager?.savingToClose()) {
+      event.preventDefault();
+      return;
+    }
+    if (windowManager?.quitSave === 'done') return;
     if (!windowManager) {
       // Nothing to save: an update's relaunch can take the quit over now.
       if (handOffAfterSave()) event.preventDefault();
       return;
     }
     event.preventDefault();
-    quitFlushed = true;
     const windows = windowManager;
+    windows.quitSave = 'pending';
     void windows.flushAll().then(async (summary) => {
+      if (windows.quitSave !== 'pending') return;
       if (summary.failed > 0 || summary.unsent > 0) {
         const text = strings();
         const parent = windows.focusedManaged()?.window ?? windows.mainWindow();
@@ -1124,19 +1189,30 @@ if (gotLock) {
           noLink: true,
         };
         const { response: choice } = await showMessageBox(parent ?? null, options);
+        if (windows.quitSave !== 'pending') return;
         if (choice !== 0) {
           // As a page's own Stay: the quit, a switch and a restart for an update are called off.
           windows.emit('stayed');
           return;
         }
       }
+      windows.quitSave = 'done';
       windows.beginQuit();
       if (!handOffAfterSave()) app.quit();
+    }).catch((error) => {
+      console.error(error);
+      if (windows.quitSave === 'pending') windows.emit('stayed');
     });
   });
 
   app.on('will-quit', () => {
     if (switching) finishSwitch();
+    else if (restartPending) {
+      restartPending = false;
+      // Installing now would kill the app relaunched here. It's on disk for the next quit.
+      holdUpdateInstall();
+      relaunch();
+    }
   });
 
   app.whenReady().then(async () => {
@@ -1157,11 +1233,13 @@ if (gotLock) {
     await boot(theme);
     policies.watch();
     watchPolicyForRestart();
-  }).catch((error) => {
-    console.error(error);
-    // Native on purpose: the start failed, and nothing of the app's can be shown.
-    dialog.showErrorBox('Bulwark', String(error instanceof Error ? error.message : error));
-    app.exit(1);
-  });
+  }).catch(startupFailed);
+}
+
+function startupFailed(error: unknown): void {
+  console.error(error);
+  // Native on purpose: the start failed, and nothing of the app's can be shown.
+  dialog.showErrorBox('Bulwark', String(error instanceof Error ? error.message : error));
+  app.exit(1);
 }
 

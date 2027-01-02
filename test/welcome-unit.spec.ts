@@ -100,6 +100,19 @@ test.describe('the first-run strings', () => {
     expect(STRINGS.en.learnMore).toBe('Learn more');
     expect(STRINGS.en.privacyIntro).toContain('Settings > Privacy');
     for (const language of LANGUAGES) expect(STRINGS[language].telemetryText, language).not.toMatch(/Node/);
+    // Every language's crash disclosure says crash files can contain mail from memory.
+    for (const language of LANGUAGES.filter((code) => !['ja', 'th', 'zh', 'zh-TW'].includes(code))) {
+      const sentences = STRINGS[language].crashText.split(/[.!?](?:\s|$)/).filter(Boolean);
+      expect(sentences.length, `${language}.crashText`).toBeGreaterThanOrEqual(3);
+    }
+    expect(STRINGS.el.crashText).toContain('αποστέλλονται');
+    expect(STRINGS.el.crashText).toContain('μνήμης');
+    expect(STRINGS.el.telemetryText).not.toContain('Ποτέ μηνυμάτων');
+    expect(STRINGS.nn.telemetryText).not.toContain('appen sin versjonsnummer');
+    expect(STRINGS.nn.crashText).toContain('minnet');
+    expect(STRINGS.nn.crashText).not.toContain('sender det');
+    expect(STRINGS.sl.crashText).toContain('pomnilnika');
+    expect(STRINGS.sv.crashText).toContain('minne');
   });
 
   test('the page picks the system language, then its base language, then English', () => {

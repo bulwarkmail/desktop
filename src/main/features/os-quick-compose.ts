@@ -52,10 +52,9 @@ export function setupQuickCompose(hub: OsHub): QuickComposeHandle {
   const { windows } = ctx;
   const builtIn = builtInShortcut();
   let held: string | null = null;
-  let signedIn = false;
   let waitingSince: number | null = null;
 
-  const ready = () => signedIn && !hub.locked && !!windows.mainWindow();
+  const ready = () => windows.hasSession && !hub.locked && !!windows.mainWindow();
 
   const openWindow = () => {
     windows.open({ type: 'composer', url: windows.appUrl('/popout/compose'), key: WINDOW_KEY, boundsKey: 'quickComposer' });
@@ -124,17 +123,7 @@ export function setupQuickCompose(hub: OsHub): QuickComposeHandle {
     if (wanted() && !held) applyAndTell();
   });
 
-  windows.on('sessionReady', () => {
-    signedIn = true;
-    openIfWaiting();
-  });
-  windows.on('sessionEnded', () => {
-    signedIn = false;
-  });
-  windows.on('closed', (managed) => {
-    // A new main window says again when it has a session.
-    if (managed.type === 'main' && !windows.mainWindow()) signedIn = false;
-  });
+  windows.on('sessionReady', openIfWaiting);
   hub.on('locked', openIfWaiting);
 
   ctx.menu.extend('new', (): MenuItemConstructorOptions[] => {

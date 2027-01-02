@@ -18,7 +18,11 @@ function pickLanguage(languages) {
   return 'en';
 }
 
-const language = pickLanguage([navigator.language, ...(navigator.languages || [])]);
+const language = pickLanguage([
+  ...(Array.isArray(window.bulwarkWelcome?.options?.languages) ? window.bulwarkWelcome.options.languages : []),
+  navigator.language,
+  ...(navigator.languages || []),
+]);
 const text = STRINGS[language];
 document.documentElement.lang = language;
 document.documentElement.dir = RTL.includes(language) ? 'rtl' : 'ltr';
@@ -64,7 +68,12 @@ function countSteps() {
   const step = byId(shown).querySelector('.step');
   step.textContent = all.length > 1 && all.includes(shown) ? text.step.replace('{n}', all.indexOf(shown) + 1).replace('{total}', all.length) : '';
 }
+const saveError = document.createElement('div');
+saveError.className = 'error';
+saveError.setAttribute('role', 'alert');
+
 function show(name) {
+  saveError.remove();
   // A line under a field is about what was typed then, not the next time the page shows.
   if (name !== shown) {
     for (const field of Object.values(FIELDS)) setError(field, null);
@@ -133,16 +142,54 @@ function setQuestion(host) {
   byId('url-question').textContent = askedAnyway ? text.signInElsewhere.replace('{host}', () => host) : '';
   byId('server-continue').textContent = askedAnyway ? text.continueAnyway : text.continueLabel;
 }
-byId('url').addEventListener('input', () => setQuestion(null));
 
 /** The latest choice sent to main: an earlier answer arriving late is ignored. */
 let request = 0;
+function cancelChoice() {
+  saveError.remove();
+  request++;
+  byId('status').textContent = '';
+  byId(shown).querySelector('.primary').disabled = false;
+}
+for (const field of Object.values(FIELDS)) byId(field).addEventListener('input', () => {
+  cancelChoice();
+  setQuestion(null);
+});
+
+function showSaveError(form) {
+  form.querySelector('.page').append(saveError);
+  saveError.textContent = text.saveError;
+  saveError.scrollIntoView({ block: 'nearest' });
+}
+
+// The connection and any privacy answers are saved together. Only a failed save needs another click.
+async function finish(answers) {
+  const form = byId(shown);
+  if (form.inert) return;
+  saveError.remove();
+  form.inert = true;
+  try {
+    const result = await window.bulwarkWelcome.answerPrivacy(answers);
+    if (result.ok) return;
+    if (result.error === 'superseded') {
+      form.inert = false;
+      form.querySelector('.primary').disabled = false;
+      return;
+    }
+  } catch {
+    // The failed write leaves the same choice available for another attempt.
+  }
+  form.inert = false;
+  form.querySelector('.primary').disabled = false;
+  showSaveError(form);
+}
 
 /** Sends the choice to main, which checks it. The page after it, or why not. */
 async function choose(choice, form) {
   const button = byId(form).querySelector('.primary');
-  if (button.disabled) return;
+  if (button.disabled || byId(form).inert) return;
   const field = choice.mode === 'instance' ? 'url' : 'email';
+  saveError.remove();
   setError(field, null);
   const mine = ++request;
   // Main asks a server first, for up to five seconds.
@@ -151,15 +198,19 @@ async function choose(choice, form) {
   let result = { ok: false };
   try {
     result = await window.bulwarkWelcome.choose(choice);
+  } catch {
+    if (mine === request) showSaveError(byId(form));
+    return;
   } finally {
     if (mine === request) byId('status').textContent = '';
     // Without another page the app opens now, and this window goes.
-    if (!result.ok || result.next) button.disabled = false;
+    if (mine === request && (!result.ok || result.next === 'privacy')) button.disabled = false;
   }
   // The user went back meanwhile, or chose the other way.
   if (mine !== request || result.error === 'superseded') return;
   if (result.ok) {
     if (result.next === 'privacy') show('privacy');
+    else if (result.next === 'finish') await finish();
     return;
   }
   if (form === 'choice') show('server');
@@ -190,7 +241,7 @@ byId('account').addEventListener('submit', (event) => {
 byId('privacy').addEventListener('submit', (event) => {
   event.preventDefault();
   byId('privacy-continue').disabled = true;
-  void window.bulwarkWelcome.answerPrivacy({
+  void finish({
     telemetry: byId('telemetry')?.checked === true,
     crashReports: byId('crash')?.checked === true,
   });
@@ -199,8 +250,7 @@ byId('privacy').addEventListener('submit', (event) => {
 for (const id of ['server-back', 'account-back']) {
   byId(id)?.addEventListener('click', () => {
     // An answer on its way is for a page that's gone.
-    request += 1;
-    byId('status').textContent = '';
+    cancelChoice();
     show('choice');
   });
 }

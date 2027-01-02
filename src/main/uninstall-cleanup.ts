@@ -13,7 +13,7 @@ import path from 'node:path';
 import { DriveController, type StoredDrive } from './files/drive-controller';
 import { DRIVE_NAME } from './files/drive-places';
 import { DRIVES_KEY, registryLetterLabels } from './files/drive-letter-label';
-import { SEND_TO_NAME, windowsRegistrationKeys } from './features/os-rules';
+import { isOurSendToShortcut, SEND_TO_NAME, windowsRegistrationKeys } from './features/os-rules';
 import type { NativeFilesModule, Registry } from './native-loader';
 import { readKey, stringOf, valueOf } from './registry-values';
 import { removeOwn } from './remove-tree';
@@ -33,6 +33,7 @@ export interface CleanupPlaces {
   exe: string;
   /** The user's SendTo folder, or a test's own. */
   sendTo: string | null;
+  readLink?: (file: string) => { target?: string; args?: string };
   /** `%LOCALAPPDATA%`, or a test's own. */
   local: string | null;
 }
@@ -147,7 +148,15 @@ export async function removeFilesDrive(helper: NativeFilesModule | null, places:
  */
 export async function uninstallCleanup(places: CleanupPlaces, registry: Registry | null, drive: { helper: NativeFilesModule | null; places: DrivePlaces } | null = null): Promise<void> {
   if (registry) await cleanRegistry(registry, places.root, places.exe);
-  if (places.sendTo) rmSync(path.join(places.sendTo, `${SEND_TO_NAME}.lnk`), { force: true });
+  if (places.sendTo && places.readLink) {
+    const file = path.join(places.sendTo, `${SEND_TO_NAME}.lnk`);
+    try {
+      const link = places.readLink(file);
+      if (isOurSendToShortcut(link) && sameFile(link.target ?? '', places.exe)) rmSync(file, { force: true });
+    } catch {
+      // A missing or unreadable shortcut doesn't stop the rest of the cleanup.
+    }
+  }
   if (drive) await removeFilesDrive(drive.helper, drive.places).catch((error) => console.warn('Removing the Files drive failed:', error));
   if (places.local) removeLocalFolders(places.local);
 }

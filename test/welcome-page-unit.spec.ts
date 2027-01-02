@@ -37,7 +37,7 @@ async function open(page: Page, options: Options = {}): Promise<void> {
         return opts.answer ?? { ok: true, next: 'privacy' };
       },
       answerPrivacy: async (answers: unknown) => {
-        calls.push(['answerPrivacy', answers]);
+        calls.push(['answerPrivacy', answers ?? null]);
         return { ok: true };
       },
       openLink: (name: string) => calls.push(['openLink', name]),
@@ -89,6 +89,57 @@ test.describe('the first-run pages', () => {
     await expect(page.locator('#privacy')).toBeVisible();
     expect(await calls(page)).toEqual([['choose', { mode: 'standalone', email: 'sam@example.org' }]]);
   });
+
+  test('Back and edits cancel a check before a repeat setup commits the address', async ({ page }) => {
+    await open(page, { options: { askTelemetry: false, askCrashReports: false } });
+    await page.click('#choice-continue');
+    await page.evaluate(() => {
+      const w = window as unknown as { finishCheck(): void; bulwarkWelcome: { choose(): Promise<unknown> } };
+      w.bulwarkWelcome.choose = () => new Promise((resolve) => {
+        w.finishCheck = () => resolve({ ok: true, next: 'finish' });
+      });
+    });
+    const answer = () => page.evaluate(() => (window as unknown as { finishCheck(): void }).finishCheck());
+    await page.fill('#url', 'mail.example.org');
+    await page.click('#server-continue');
+    await page.click('#server-back');
+    await answer();
+    expect(await calls(page)).toEqual([]);
+    await page.click('#choice-continue');
+    await page.click('#server-continue');
+    await page.fill('#url', 'other.example.org');
+    await answer();
+    expect(await calls(page)).toEqual([]);
+    await page.click('#server-continue');
+    await answer();
+    expect(await calls(page)).toEqual([['answerPrivacy', null]]);
+  });
+
+  for (const privacy of [true, false]) {
+    test('a failed save lets the user retry ' + (privacy ? 'the privacy answers' : 'the connection'), async ({ page }) => {
+      await open(page, { options: { askTelemetry: privacy, askCrashReports: privacy }, answer: { ok: true, next: privacy ? 'privacy' : 'finish' } });
+      await page.click('#choice-continue');
+      await page.fill('#url', 'mail.example.org');
+      if (privacy) {
+        await page.click('#server-continue');
+        await page.check('#telemetry');
+      }
+      await page.evaluate(() => {
+        const { bulwarkWelcome: bridge } = window as unknown as { bulwarkWelcome: { answerPrivacy: (answers: unknown) => Promise<unknown> } };
+        const retry = bridge.answerPrivacy;
+        bridge.answerPrivacy = async () => {
+          bridge.answerPrivacy = retry;
+          throw new Error('disk full');
+        };
+      });
+      const button = page.locator(privacy ? '#privacy-continue' : '#server-continue');
+      await button.click();
+      await expect(button).toBeEnabled({ timeout: 2000 });
+      await expect(page.getByRole('alert').filter({ hasText: text.saveError })).toBeVisible({ timeout: 2000 });
+      await button.click();
+      expect((await calls(page)).at(-1)).toEqual(['answerPrivacy', privacy ? { telemetry: true, crashReports: false } : null]);
+    });
+  }
 
   test('Back works on every page and keeps what was typed and ticked', async ({ page }) => {
     await open(page);
@@ -172,13 +223,13 @@ test.describe('the first-run pages', () => {
   });
 
   test('a server the organisation set needs no address, and one page alone counts no steps', async ({ page }) => {
-    await open(page, { answer: { ok: true }, options: { urlLocked: true, instanceUrl: 'https://mail.example.org/', askTelemetry: false, askCrashReports: false } });
+    await open(page, { answer: { ok: true, next: 'finish' }, options: { urlLocked: true, instanceUrl: 'https://mail.example.org/', askTelemetry: false, askCrashReports: false } });
     expect(await step(page)).toBe('');
     await page.check('#choose-alone');
     expect(await step(page)).toBe('Step 1 of 2');
     await page.check('#choose-server');
     await page.click('#choice-continue');
-    expect(await calls(page)).toEqual([['choose', { mode: 'instance', url: 'https://mail.example.org/' }]]);
+    expect(await calls(page)).toEqual([['choose', { mode: 'instance', url: 'https://mail.example.org/' }], ['answerPrivacy', null]]);
   });
 
   test("open on what is set now, and on the web address for \"Use my organisation's Bulwark instead\"", async ({ page }) => {

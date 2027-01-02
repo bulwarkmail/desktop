@@ -100,7 +100,7 @@ function expectOursGone(r: Rig, exe: string): void {
   expect(has(r.root, RUN, 'Bulwark'), 'start at login').toBe(false);
   expect(has(r.root, APPROVED, 'Bulwark')).toBe(false);
   expect(has(r.root, `${DRIVES}\\Q`), 'drive letter name').toBe(false);
-  expect(readdirSync(r.sendTo)).toEqual(['Mail recipient.MAPIMail']);
+  expect(readdirSync(r.sendTo).sort()).toEqual([`${SEND_TO_NAME}.lnk`, 'Mail recipient.MAPIMail']);
   expect(existsSync(path.join(r.local, 'Bulwark')), 'the app\'s local folders').toBe(false);
   expect(existsSync(path.join(r.local, 'bulwark-desktop-updater'))).toBe(false);
 }

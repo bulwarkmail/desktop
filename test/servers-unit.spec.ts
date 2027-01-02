@@ -106,6 +106,29 @@ test('signing out takes the other hosts that server named, but for one another s
   expect(JSON.stringify(data)).not.toContain('203.0.113');
 });
 
+test('overlapping sign-ins share the download question and both keep the answer', async () => {
+  const { data, cors, asked, servers, signIn } = world();
+  await Promise.all([signIn(MAIL), signIn(OTHER_MAIL)]);
+  const urls = { downloadUrl: `${FILES}/{blobId}` };
+  await Promise.all([servers.noteSession(MAIL, urls, null), servers.noteSession(OTHER_MAIL, urls, null)]);
+  expect(asked).toHaveLength(1);
+  servers.forget(MAIL, 'signed-out');
+  expect(data.originUsers?.[FILES]).toEqual([OTHER_MAIL]);
+  expect(cors.has(FILES)).toBe(true);
+  servers.forget(OTHER_MAIL, 'signed-out');
+  expect(cors.has(FILES)).toBe(false);
+});
+
+test('signing out during the shared question leaves just the other download user', async () => {
+  const { data, servers, signIn } = world();
+  await Promise.all([signIn(MAIL), signIn(OTHER_MAIL)]);
+  const urls = { downloadUrl: `${FILES}/{blobId}` };
+  const reports = [servers.noteSession(MAIL, urls, null), servers.noteSession(OTHER_MAIL, urls, null)];
+  servers.forget(MAIL, 'signed-out');
+  await Promise.all(reports);
+  expect(data.originUsers?.[FILES]).toEqual([OTHER_MAIL]);
+});
+
 test('a host an account signed in to stays when another server that names it is signed out', async () => {
   const { data, servers, signIn } = world();
   await signIn(MAIL, { uploadUrl: `${FILES}/upload` });

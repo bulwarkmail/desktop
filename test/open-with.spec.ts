@@ -1,13 +1,13 @@
 // "Open with", "Choose another app" and Send to on the real app.
 // Registry writes go to a key of this run's own under HKCU\Software\BulwarkTest, the Send to
 // shortcut to a folder of its own: nothing here touches the user's Explorer.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { SEND_TO_NAME, WINDOWS_ATTACH_PROGID } from '../src/main/features/os-rules';
+import { MAX_LAUNCH_FILES, SEND_TO_NAME, WINDOWS_ATTACH_PROGID } from '../src/main/features/os-rules';
 import { launch, removeProfile, shownPage, tempProfile, waitForLogin } from './helpers';
 
 const win = process.platform === 'win32';
@@ -301,6 +301,17 @@ test.describe('files handed to the app', () => {
     await expect.poll(taken, { timeout: 10_000 }).toEqual([{ type: 'files', reason: 'attach', ask: undefined, names: ['report.pdf', 'chart.png'], failed: [] }]);
   });
 
+  test('two launches share the attachment limit and name every file left out', async () => {
+    const names = Array.from({ length: MAX_LAUNCH_FILES + 2 }, (_, index) => `part-${index}.txt`);
+    const files = names.map((name) => path.join(folder, name));
+    for (const file of files) writeFileSync(file, 'part');
+    await handle(['Bulwark.exe', '--', ...files.slice(0, -3)]);
+    await handle(['Bulwark.exe', '--', ...files.slice(-3)]);
+    await expect.poll(taken, { timeout: 10_000 }).toEqual([{
+      type: 'files', reason: 'attach', ask: undefined, names: names.slice(0, MAX_LAUNCH_FILES), failed: names.slice(MAX_LAUNCH_FILES),
+    }]);
+  });
+
   test('Send to puts everything on one message without asking, an .eml too', async () => {
     const pdf = path.join(folder, 'a.pdf');
     const eml = path.join(folder, 'old.eml');
@@ -308,6 +319,26 @@ test.describe('files handed to the app', () => {
     writeFileSync(eml, 'Subject: x\r\n\r\nbody');
     await handle(['Bulwark.exe', '--bulwark-send-to', '--', pdf, eml]);
     await expect.poll(taken, { timeout: 10_000 }).toEqual([{ type: 'files', reason: 'attach', ask: undefined, names: ['a.pdf', 'old.eml'], failed: [] }]);
+  });
+
+  test('a second launch resolves a relative file from its own folder, not the profile', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'bw-rel-'));
+    try {
+      writeFileSync(path.join(dir, 'letter.eml'), 'Subject: from caller\r\n\r\nbody');
+      const exe = await started.app.evaluate(() => process.execPath);
+      const profile = await started.app.evaluate(({ app }) => app.getPath('userData'));
+      const main = path.resolve(import.meta.dirname, '..', 'dist', 'main.mjs');
+      const env: Record<string, string> = {};
+      for (const [name, value] of Object.entries(process.env)) if (value !== undefined) env[name] = value;
+      delete env.ELECTRON_RUN_AS_NODE;
+      const args = [main, `--bulwark-user-data=${profile}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), '--', 'letter.eml'];
+      const child = spawn(exe, args, { cwd: dir, env, stdio: 'ignore' });
+      const code = await new Promise<number | null>((resolve) => child.once('exit', resolve));
+      expect(code).toBe(0);
+      await expect.poll(taken, { timeout: 10_000 }).toEqual([{ type: 'files', reason: 'open', ask: undefined, names: ['letter.eml'], failed: [] }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('an 8.3 short name Explorer passes on a long command line comes back as the real name', async () => {
