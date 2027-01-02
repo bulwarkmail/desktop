@@ -22,6 +22,7 @@ import path from 'node:path';
 import { app, dialog, type BrowserWindow, type WebContents } from 'electron';
 import { CHANNEL, type SaveAsBegin, type SaveAsResult } from '../../shared/bridge';
 import { appLockGate } from '../app-lock-gate';
+import { addBusyCheck } from '../busy';
 import { questionUp } from '../native-popups';
 import { replaceExport } from '../replace-export';
 import {
@@ -74,6 +75,7 @@ export interface SaveOpenHandle {
 export function setupSaveOpen(hub: OsHub, launch: LaunchHandle): SaveOpenHandle {
   const { ctx } = hub;
   const sessions = new Map<string, SaveSession>();
+  addBusyCheck('messages being saved', () => [...sessions.values()].some(({ progress }) => !progress.expired));
   app.on('web-contents-created', (_event, contents) => watchUserGestures(contents));
   ctx.windows.on('created', ({ window }) => watchUserGestures(window.webContents));
 

@@ -4,10 +4,13 @@
  *
  * Quiet by design: it checks in the background and downloads by itself. When an update
  * is ready there's a menu item, one notification and the row in settings, and nothing
- * ever blocks work. It installs at the next quit, or when the user picks "Restart to
- * update".
+ * ever blocks work. It installs at the next quit, when the user picks "Restart to update",
+ * or by itself once nothing of the app's has been on screen for a few minutes: an app that
+ * starts with the computer and stays in the tray is never quit, since Windows going down
+ * isn't a quit. That install shows nothing, and the app comes back to the tray
+ * (`installByItself`; when it may: update-rules.ts).
  *
- * Both go through the normal quit, so pages save their drafts first (`before-quit` in
+ * All go through the normal quit, so pages save their drafts first (`before-quit` in
  * index.ts) and a page that asks to stay calls the restart off.
  *
  * Windows and Linux: only then, at `will-quit`, does the installer start. The other way
@@ -35,13 +38,17 @@
  * What happens goes to <userData>/logs/updater.log, on every platform.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { app, autoUpdater as nativeUpdater, BrowserWindow, Notification, powerMonitor, type WebContents } from 'electron';
 import type { AppUpdater, CancellationToken, UpdateInfo } from 'electron-updater';
 import { CHANNEL, type UpdateChannel, type UpdateState } from '../../shared/bridge';
+import { appLockGate } from '../app-lock-gate';
+import { addBusyCheck, busyWith } from '../busy';
+import { launchFolder } from '../launch-folder';
 import { native } from '../native';
+import { resumeMarkFor } from '../resume-rules';
 import { openExternally } from '../navigation';
 import { notifyUpdatePolicyChanged, onUpdatePolicyChange, readUpdatePolicy, setUpdatePolicySource } from '../update-policy';
 import {
@@ -49,6 +56,7 @@ import {
   differentialDownloads,
   effectiveChannel,
   installKind,
+  installsByItself,
   installerSignatureCheck,
   installerUnchecked,
   isPrerelease,
@@ -58,9 +66,12 @@ import {
   newestReleaseInFeed,
   nextReadiness,
   NOT_READY,
+  QUIET_AGAIN_MS,
+  quietInstallWaitsFor,
   quitPath,
   readyVersion,
   relaunchPath,
+  returnsFromQuietInstall,
   updateAbility,
   updaterLogLine,
   updaterLogNeedsRotation,
@@ -74,6 +85,7 @@ import {
 } from '../update-rules';
 import { fill, strings } from '../strings';
 import type { Feature, FeatureContext } from './index';
+import { launchSkipPaths, relaunchArgs } from './os-rules';
 import { policies } from './policies';
 import { isInstalledBuild } from '../installed';
 import { moveAutostart } from '../autostart-file';
@@ -86,6 +98,19 @@ declare const __BULWARK_UPDATER_TEST__: boolean;
 const FIRST_CHECK_MS = 30_000;
 const CHECK_EVERY_MS = 4 * 3600_000;
 const ABANDON_WAIT_MS = 10_000;
+/** How often to look whether the app is out of use, with an update ready. */
+const QUIET_LOOK_MS = 60_000;
+/** A page that says nothing in this long may be in the middle of something. */
+const PAGE_ANSWER_MS = 3000;
+/**
+ * Whether somebody on the main window's page is signed in only until the app ends ("Remember me"
+ * left out, or an admin's view of a mailbox): a restart would sign them out. The webmail's own
+ * account list (stores/account-store.ts). Only ever a reason to wait.
+ */
+const SIGN_IN_ENDS = `(() => {
+  const list = JSON.parse(localStorage.getItem('account-registry') || 'null');
+  return (list?.state?.accounts ?? []).some((account) => account.impersonated || (!account.rememberMe && !account.awaitingSignIn));
+})()`;
 const OWNER = 'bulwarkmail';
 const REPO = 'desktop';
 const RELEASES_URL = `https://github.com/${OWNER}/${REPO}/releases`;
@@ -119,6 +144,26 @@ function detectKind(): InstallKind {
     packageType: readText(path.join(resources, 'package-type')),
     macSigned,
   });
+}
+
+/** Without it the installer would have to ask for an administrator. */
+function installFolderWritable(): boolean {
+  try {
+    if (process.platform !== 'win32') {
+      accessSync(path.dirname(process.env.APPIMAGE ?? process.execPath), constants.W_OK);
+      return true;
+    }
+    // Windows' own check only reads the read-only attribute.
+    rmdirSync(mkdtempSync(path.join(path.dirname(process.execPath), 'update-')));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Something of the app's is on screen, a minimised window on the taskbar included. */
+function onScreen(): boolean {
+  return BrowserWindow.getAllWindows().some((window) => !window.isDestroyed() && (window.isVisible() || window.isMinimized()));
 }
 
 let logFile: string | null = null;
@@ -175,7 +220,25 @@ export function handOffQuit(): boolean {
   return active?.handOffQuit() ?? false;
 }
 
+/** This start follows an update the app installed by itself: it stays in the tray. */
+export function returnedByItself(): boolean {
+  return active?.returned ?? false;
+}
+
 class Updater {
+  returned = false;
+  private quietTimer: NodeJS.Timeout | null = null;
+  /** The update that is ready may install by itself. */
+  private byItself = false;
+  /** Since when nothing has been on screen, with an update ready. */
+  private quietSince: number | null = null;
+  /** Not by itself before this: the last try was called off. */
+  private quietNotBefore = 0;
+  /** What it last waited for, so the log says each once. */
+  private quietWaits: string | null = null;
+  /** The quit under way is the app's own, for an update, with nobody there. */
+  private quiet = false;
+  private quittingQuietly = false;
   private updater: AppUpdater | null = null;
   private timer: NodeJS.Timeout | null = null;
   private restarting = false;
@@ -446,6 +509,12 @@ class Updater {
 
   /** Offline, a release still uploading. Quiet: the next check tries again. What's on disk stays ready. */
   private onError(error: unknown): void {
+    // The installer didn't start, and nobody is there to start the app again.
+    if (this.installing && this.quiet) {
+      this.quiet = false;
+      updaterLog('error', 'The installer did not start: back on this version');
+      app.relaunch({ args: [...relaunchArgs(process.argv, { cwd: launchFolder(), skip: launchSkipPaths(!!process.defaultApp, app.getAppPath(), process.argv[1]) }), '--updated'] });
+    }
     // electron-updater emits this as well as rejecting, so it's decided here and only here.
     if (nothingPublished(error)) {
       if (this.status === 'checking') this.setStatus('up-to-date');
@@ -512,6 +581,15 @@ class Updater {
     }
     updaterLog('info', `${version} is ready`);
     this.setStatus('ready', version);
+    this.quietSince = null;
+    this.quietTimer ??= setInterval(() => void this.installWhenQuiet(), QUIET_LOOK_MS);
+    this.quietTimer.unref?.();
+    // With nobody there it goes in by itself. Somebody who opens a window first still hears of it.
+    this.byItself = installsByItself({ kind: this.kind, folderWritable: installFolderWritable(), version, tried: this.ctx.state.data.updateByItself });
+    if (onScreen() || !this.byItself) this.notifyReady(version);
+  }
+
+  private notifyReady(version: string): void {
     const { state } = this.ctx;
     if (state.data.updateNotified === version) return;
     state.data.updateNotified = version;
@@ -715,6 +793,104 @@ class Updater {
     else await showMessageBox(options);
   }
 
+  /** Still what it was a moment ago, and nobody has asked for a quit of their own. */
+  private readyByItself(version: string | undefined): version is string {
+    return this.status === 'ready' && this.target === version && this.byItself && this.allowed && !(this.restarting && !this.stayed);
+  }
+
+  /** Every minute while an update is ready. */
+  private async installWhenQuiet(): Promise<void> {
+    const version = this.target;
+    if (!this.readyByItself(version)) return;
+    this.quietSince = onScreen() ? null : this.quietSince ?? Date.now();
+    if (Date.now() < this.quietNotBefore) return;
+    const facts = { quietMs: this.quietSince === null ? null : Date.now() - this.quietSince, lockOpen: appLockGate.enrolled && !appLockGate.locked, signInEnds: false, busy: null };
+    // The page and the other features are asked only when nothing else is in the way.
+    const waits = quietInstallWaitsFor(facts) ?? quietInstallWaitsFor({ ...facts, signInEnds: await this.signInEnds(), busy: await busyWith() });
+    if (waits !== this.quietWaits) {
+      this.quietWaits = waits;
+      if (waits) updaterLog('info', `${version} waits for ${waits}`);
+    }
+    // Asking took a moment: somebody may have opened a window, or a policy moved.
+    if (waits || this.quietSince === null || onScreen() || !this.readyByItself(version)) return;
+    this.installByItself(version);
+  }
+
+  private async signInEnds(): Promise<boolean> {
+    const { windows, origin } = this.ctx;
+    const contents = windows.mainWindow()?.webContents;
+    // An error page or a sign-in elsewhere has nobody signed in to lose.
+    if (!contents || !contents.getURL().startsWith(`${origin}/`)) return false;
+    return Promise.race([
+      contents.executeJavaScript(SIGN_IN_ENDS).then((answer) => answer !== false, () => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(true), PAGE_ANSWER_MS)),
+    ]);
+  }
+
+  /** The normal quit, asking nobody: a page that would is a reason to stay (`callOff`). */
+  private installByItself(version: string): void {
+    const { state, windows, mode, origin } = this.ctx;
+    const { installerPath } = this.load() as unknown as { installerPath?: string | null };
+    if (installerPath !== undefined && (installerPath === null || !existsSync(installerPath))) {
+      updaterLog('warn', `${version} is no longer on disk`);
+      this.setStatus('idle');
+      void this.check();
+      return;
+    }
+    // Before the quit: what isn't on disk then can't stop the next start from trying again.
+    state.data.updateByItself = { version, from: app.getVersion(), at: Date.now() };
+    const page = windows.mainWindow()?.webContents.getURL();
+    const resume = page ? resumeMarkFor(page, { mode, origin, now: Date.now(), startAtLogin: true }) : null;
+    if (resume) state.data.resumeAfterRestart = resume;
+    this.quiet = true;
+    if (!state.trySave()) {
+      this.callOff('the state file could not be written');
+      return;
+    }
+    updaterLog('info', `installing ${version} by itself: nothing on screen`);
+    this.restarting = true;
+    this.stayed = false;
+    windows.quietQuit = true;
+    this.quittingQuietly = true;
+    app.quit();
+    this.quittingQuietly = false;
+  }
+
+  /** The quit under way isn't for an install by itself any more, if it was. The update stays ready. */
+  private endQuiet(): void {
+    if (!this.quiet) return;
+    const { state, windows } = this.ctx;
+    this.quiet = false;
+    this.restarting = false;
+    windows.quietQuit = false;
+    delete state.data.updateByItself;
+    delete state.data.resumeAfterRestart;
+    state.trySave();
+  }
+
+  private callOff(why: string): void {
+    updaterLog('info', `not installing by itself now: ${why}`);
+    this.quietNotBefore = Date.now() + QUIET_AGAIN_MS;
+    this.endQuiet();
+  }
+
+  /** What the last start left about an install of its own. */
+  private settleQuietInstall(): void {
+    const { state } = this.ctx;
+    const mark = state.data.updateByItself;
+    if (!mark) return;
+    this.returned = returnsFromQuietInstall(mark, { now: Date.now(), platform: process.platform, argv: process.argv });
+    if (app.getVersion() === mark.from) {
+      // Kept: this version isn't tried by itself again.
+      updaterLog('warn', `${mark.version} did not install by itself, still on ${mark.from}. It waits for a quit.`);
+      mark.at = 0;
+    } else {
+      updaterLog('info', `${app.getVersion()} is installed`);
+      delete state.data.updateByItself;
+    }
+    state.touch();
+  }
+
   /** The normal quit. If a page stays, the windows manager says so and this is called off. */
   restart(): void {
     if (this.status !== 'ready' || !this.allowed) return;
@@ -725,6 +901,7 @@ class Updater {
   }
 
   hold(): void {
+    this.endQuiet();
     this.restarting = false;
     if (this.updater) this.updater.autoInstallOnAppQuit = false;
   }
@@ -859,11 +1036,34 @@ class Updater {
     }
 
     active = this;
+    this.settleQuietInstall();
 
     // A page chose to stay: the install waits, and the update stays ready.
     ctx.windows.on('stayed', () => {
       this.stayed = true;
+      if (this.quiet) this.callOff('a page has something to keep');
     });
+    ctx.windows.on('changed', () => {
+      if (this.status !== 'ready' || !onScreen()) return;
+      this.quietSince = null;
+      // Opened while the pages were saving: the app stays. Once they have, it is too late.
+      if (this.quiet && ctx.windows.quitSave === 'pending') ctx.windows.emit('stayed');
+      if (this.target) this.notifyReady(this.target);
+    });
+    // Windows ends the app in a moment: an installer started now would be stopped half way.
+    ctx.windows.on('sessionEnding', () => this.hold());
+    app.on('before-quit', () => {
+      // The user quits while the app was about to: it goes, and doesn't come back.
+      if (!this.quittingQuietly && ctx.windows.quitSave === 'pending') this.endQuiet();
+    });
+    let downloads = 0;
+    ctx.session.on('will-download', (_event, item) => {
+      downloads += 1;
+      item.once('done', () => {
+        downloads -= 1;
+      });
+    });
+    addBusyCheck('a download', () => downloads > 0);
     app.on('will-quit', () => {
       // Signed macOS never installs from here: Squirrel has the quit already, or installs at the exit by itself.
       if (this.handedOff || this.installing) return;
@@ -872,8 +1072,8 @@ class Updater {
       if (way !== 'install-at-will-quit' || this.status !== 'ready') return;
       this.installing = true;
       updaterLog('info', 'installing at will-quit');
-      // Not silent: the app is gone and a person is waiting, so the installer's progress shows.
-      this.load().quitAndInstall(false, true);
+      // The installer's progress shows when a person is waiting, and only then.
+      this.load().quitAndInstall(this.quiet, true);
     });
 
     setUpdatePolicySource(() => updatePolicyFrom(policies.snapshot));
@@ -890,7 +1090,13 @@ class Updater {
     }
     policies.on('changed', notifyUpdatePolicyChanged);
     this.schedule();
+    // Somebody is back at the computer, and may open the app next.
+    const back = () => {
+      if (this.quietSince !== null) this.quietSince = Date.now();
+    };
+    powerMonitor.on('unlock-screen', back);
     powerMonitor.on('resume', () => {
+      back();
       if (Date.now() - this.lastCheckAt > 3600_000) void this.check();
     });
     const delay = __BULWARK_UPDATER_TEST__ && this.testFeed ? 500 : FIRST_CHECK_MS;

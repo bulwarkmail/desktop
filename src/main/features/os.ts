@@ -126,7 +126,10 @@ function setup(ctx: FeatureContext): void {
     if (locked && hub.lockIsReal) files.clear();
   });
   // Nothing of the account is left on the OS's surfaces once it's gone. No page answers then.
-  app.on('will-quit', () => hub.clearSurfaces());
+  // After an update that installs by itself the app is back in a moment, and answers again.
+  app.on('will-quit', () => {
+    if (!windows.quietQuit) hub.clearSurfaces();
+  });
   // What's on them is this run's, so its server's.
   addWipeStep(async () => hub.clearSurfaces());
   setupLogin(hub);

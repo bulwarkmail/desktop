@@ -4,13 +4,14 @@
  * message box; `show` is a window of the app's own (dialog-window.ts).
  */
 
-import { mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { app, powerMonitor } from 'electron';
 import { removeOwn } from '../remove-tree';
 import { addWipeStep } from './local-wipe';
 import { appLockGate } from '../app-lock-gate';
+import { addBusyCheck } from '../busy';
 import { CHANNEL, type ConfirmOptions } from '../../shared/bridge';
 import { dialogWindows } from '../dialog-window';
 import { showDialogSurface } from '../dialog-surfaces';
@@ -54,6 +55,7 @@ export const dialogsFeature: Feature = {
     addWipeStep(async () => emptyClipboardFolder());
     emptyClipboardFolder();
     app.on('will-quit', () => emptyClipboardFolder());
+    addBusyCheck('a copied file to be pasted', () => existsSync(clipboardFolder()) && readdirSync(clipboardFolder()).length > 0);
     powerMonitor.on('lock-screen', () => emptyClipboardFolder());
     ctx.on(CHANNEL.clipboardClearFiles, () => emptyClipboardFolder());
 

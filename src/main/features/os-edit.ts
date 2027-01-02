@@ -44,6 +44,7 @@ import path from 'node:path';
 import { app, shell, type WebContents } from 'electron';
 import { CHANNEL, type EditBeginResult, type EditClearResult, type EditFile, type EditOpenResult, type EditReadResult, type EditSession } from '../../shared/bridge';
 import { allowEditExtensionForTest, EDIT_CHANGED_KEEP_MS, EDIT_CHANGED_MAX_MS, EDIT_LAST_CALL_MS, EDIT_TAIL_BYTES, EDIT_UNCHANGED_KEEP_MS, editFileLooksWhole, editFileName, editNeedsMark, isEditSavedName, isEditTempName } from '../../shared/edit-rules';
+import { addBusyCheck } from '../busy';
 import { FILE_FOLDER, keptWithoutRecord, moveRefused, PRIMARY_RECORD, readRecords, RECORD_NAME, refusedFiles, trackedNames, untrackedFiles, writeRecord, type SessionRecord } from '../edit-records';
 import { driveNotice } from '../files/drive-hooks';
 import { versionAt } from '../files/drive-rescue';
@@ -64,6 +65,8 @@ const MAX_SESSIONS = 50;
 const MAX_SOURCE_LENGTH = 8192;
 /** Long enough to fetch a large attachment. A newer click ends it sooner. */
 const TICKET_LIFE_MS = 3 * 60_000;
+/** A file opened or saved this lately may still be open, also in a program that doesn't hold it. */
+const IN_USE_MS = 60 * 60_000;
 /** Long enough for several writes of one save to count as one. */
 const DEBOUNCE_MS = 800;
 /** A file that's still growing isn't saved yet. */
@@ -1109,6 +1112,15 @@ export function setupEdit(hub: OsHub): EditHandle {
     // Everything stays for the next start. Only what watches it goes.
     for (const session of sessions.values()) stopWatching(session);
     if (pollTimer) clearInterval(pollTimer);
+  });
+
+  // Not every program holds the file it has open, so one opened or saved lately counts as well.
+  addBusyCheck('an attachment open in another program', async () => {
+    for (const { record, checking, heldStat } of sessions.values()) {
+      if (record.closing) continue;
+      if (checking || heldStat || Date.now() - record.touchedAt < IN_USE_MS || await writerHolds(fileOf(record))) return true;
+    }
+    return false;
   });
 
   void loadSessions().catch((error: unknown) => console.error('Could not read the edited files:', error));
