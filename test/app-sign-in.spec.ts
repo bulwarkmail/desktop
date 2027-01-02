@@ -65,7 +65,7 @@ const chat: RequestListener = (req, res) => {
 const provider: RequestListener = (req, res) => {
   const { pathname, searchParams } = new URL(req.url!, PROVIDER);
   if (pathname === '/instance') {
-    res.writeHead(302, { location: `${INSTANCE}/` });
+    res.writeHead(302, { location: `${INSTANCE}/mail?code=secret#token=secret` });
     res.end();
     return;
   }
@@ -195,7 +195,8 @@ test('the instance never shows in the window, also while the sign-in runs', asyn
   await window.getByRole('link', { name: 'Entra ID' }).click();
   await expect(window.getByText('Provider')).toBeVisible();
   void window.getByRole('link', { name: 'Mail' }).click().catch(() => {});
-  await expect.poll(() => opened(app)).toEqual([`${INSTANCE}/`]);
+  // The browser gets the address without what the provider put into it.
+  await expect.poll(() => opened(app)).toEqual([`${INSTANCE}/mail`]);
   expect((await urls()).filter((url) => url.startsWith(INSTANCE))).toHaveLength(1);
 });
 

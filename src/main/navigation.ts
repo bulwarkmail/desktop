@@ -307,7 +307,9 @@ function guardNavigation(contents: WebContents, options: GuardOptions, signIn: b
     if (target && allowed(target)) return;
     event.preventDefault();
     if (!target || (sameOrigin(target, origin) && isJmapProxyPath(target.pathname))) return;
-    openExternally(url, contents, origin);
+    // What the provider sends to an origin kept out of here can carry a code of the sign-in.
+    const isKeptOut = keptOut !== null && sameOrigin(target, keptOut);
+    openExternally(isKeptOut ? target.origin + target.pathname : url, contents, origin);
     // The webmail set a flag before leaving for the provider's logout page, so
     // its own login redirect would do nothing and the window would stay stuck.
     if (signIn !== 'app' && looksLikeProviderLogout(target)) void contents.loadURL(options.windows().appUrl('/')).catch(() => {});
