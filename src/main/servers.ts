@@ -35,7 +35,7 @@ export class ServerRegistry {
   private readonly pendingCors = new Set<string>();
   /** Session-named origins the user said no to, so a session refresh doesn't ask again. */
   private readonly declined = new Set<string>();
-  private readonly asking = new Set<string>();
+  private readonly asking = new Map<string, Set<string>>();
 
   constructor(private readonly options: ServerRegistryOptions) {
     const { state, cors } = options;
@@ -156,10 +156,17 @@ export class ServerRegistry {
         this.noteUse(other, origin);
         continue;
       }
-      if (this.declined.has(other) || this.asking.has(other)) continue;
+      if (this.declined.has(other)) continue;
       // A yes would change nothing: the policy keeps every request from it.
       if (this.options.isAllowedByPolicy && !this.options.isAllowedByPolicy(other)) continue;
-      this.asking.add(other);
+      // Two session reports can name the same download host before the user answers.
+      const pending = this.asking.get(other);
+      if (pending) {
+        pending.add(origin);
+        continue;
+      }
+      const users = new Set([origin]);
+      this.asking.set(other, users);
       try {
         const host = new URL(other).host;
         if (await isPrivateHost(new URL(other).hostname)) {
@@ -175,10 +182,10 @@ export class ServerRegistry {
           this.declined.add(other);
           continue;
         }
-        // Signed out while the question was up.
-        if (!this.isKnown(origin)) continue;
-        this.keep(other, origin);
-        cors.add(other);
+        if (this.options.isAllowedByPolicy && !this.options.isAllowedByPolicy(other)) continue;
+        const active = this.allowedByPolicy([...users]).filter((user) => this.isKnown(user));
+        for (const user of active) this.keep(other, user);
+        if (active.length) cors.add(other);
       } finally {
         this.asking.delete(other);
       }
@@ -239,6 +246,7 @@ export class ServerRegistry {
       return;
     }
     if (reason !== 'signed-out') return;
+    for (const users of this.asking.values()) users.delete(origin);
     if (this.pendingCors.delete(origin)) cors.remove(origin);
     this.pendingApproved.delete(origin);
     this.release(origin);

@@ -95,6 +95,28 @@ test('Next failing after the port listens shows the error page, and no window is
   }
 });
 
+test('failed replacements are stopped and repeated failures show the startup error', async () => {
+  const profile = tempProfile('restart-fail');
+  const server = fakeServer(tempProfile('fake-next'), 'slow');
+  const app = await launch(profile, '--standalone', `--bulwark-server-dir=${server}`);
+  try {
+    const page = await app.firstWindow({ timeout: 60_000 });
+    await expect(page.locator('#fake')).toHaveText('held and answered', { timeout: 60_000 });
+    const service = () => app.evaluate(({ app: electronApp }) => electronApp.getAppMetrics().find((m) => m.type === 'Utility' && m.name === 'Bulwark mail service')?.pid);
+    const pid = await service();
+    expect(pid).toBeTruthy();
+    fakeServer(server, 'fails');
+    process.kill(pid!);
+    await expect.poll(() => app.windows().some((w) => w.url().startsWith('data:')), { timeout: 60_000 }).toBe(true);
+    await expect(app.windows().find((w) => w.url().startsWith('data:'))!.locator('h1')).toHaveText("Bulwark couldn't start");
+    await expect.poll(service).toBeUndefined();
+  } finally {
+    await app.close();
+    removeProfile(profile);
+    removeProfile(server);
+  }
+});
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);

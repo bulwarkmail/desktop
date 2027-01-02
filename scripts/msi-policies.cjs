@@ -43,7 +43,7 @@ const COMPONENTS = [
   {
     id: 'PolicyChannelForced',
     guid: '6B4B8C0E-3B0B-4B7E-9D55-0F6E5B1C2A03',
-    condition: 'UPDATE_CHANNEL AND FORCE_INSTANCE = "1"',
+    condition: 'UPDATE_CHANNEL AND BW_FORCE_CHANNEL = "1"',
     key: FORCED,
     other: RECOMMENDED,
     name: 'UpdateChannel',
@@ -52,7 +52,7 @@ const COMPONENTS = [
   {
     id: 'PolicyChannelRecommended',
     guid: '6B4B8C0E-3B0B-4B7E-9D55-0F6E5B1C2A04',
-    condition: 'UPDATE_CHANNEL AND NOT FORCE_INSTANCE = "1"',
+    condition: 'UPDATE_CHANNEL AND NOT BW_FORCE_CHANNEL = "1"',
     key: RECOMMENDED,
     other: FORCED,
     name: 'UpdateChannel',
@@ -82,8 +82,11 @@ function addPolicies(project) {
     search('BW_PREV_RECOMMENDED_URL', RECOMMENDED, 'InstanceUrl'),
     search('BW_PREV_FORCED_CHANNEL', FORCED, 'UpdateChannel'),
     search('BW_PREV_RECOMMENDED_CHANNEL', RECOMMENDED, 'UpdateChannel'),
-    // What the command line didn't say stays as it was. FORCE first: it looks at INSTANCE_URL.
-    setProperty('FORCE_INSTANCE', '1', 'AppSearch', 'NOT INSTANCE_URL AND NOT FORCE_INSTANCE AND BW_PREV_FORCED_URL'),
+    // Decide once, before the remembered URL can change FORCE_INSTANCE. The execute
+    // sequence may already have the values filled in by the UI sequence.
+    setProperty('BW_FORCE_CHANNEL', '1', 'AppSearch', 'NOT BW_CHANNEL_DECIDED AND ((UPDATE_CHANNEL AND FORCE_INSTANCE = "1") OR (NOT UPDATE_CHANNEL AND BW_PREV_FORCED_CHANNEL))'),
+    setProperty('BW_CHANNEL_DECIDED', '1', 'SetBW_FORCE_CHANNEL', '1'),
+    setProperty('FORCE_INSTANCE', '1', 'SetBW_CHANNEL_DECIDED', 'NOT INSTANCE_URL AND NOT FORCE_INSTANCE AND BW_PREV_FORCED_URL'),
     setProperty('INSTANCE_URL', '[BW_PREV_FORCED_URL]', 'SetFORCE_INSTANCE', 'NOT INSTANCE_URL AND BW_PREV_FORCED_URL'),
     '    <CustomAction Id="BwSetRecommendedUrl" Property="INSTANCE_URL" Value="[BW_PREV_RECOMMENDED_URL]"/>',
     '    <CustomAction Id="BwSetForcedChannel" Property="UPDATE_CHANNEL" Value="[BW_PREV_FORCED_CHANNEL]"/>',

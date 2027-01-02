@@ -319,7 +319,7 @@ export function toMenuTemplate(items: unknown, onPick: (id: string) => void): Me
 /** Where a bare language is mostly written, when the OS names no region for it. */
 const USUAL_REGION: Record<string, string> = {
   ar: 'SA', ca: 'ES', cs: 'CZ', da: 'DK', el: 'GR', en: 'US', et: 'EE', fa: 'IR', he: 'IL', ja: 'JP',
-  ko: 'KR', nb: 'NO', pt: 'BR', sl: 'SI', sr: 'RS', sv: 'SE', uk: 'UA', vi: 'VN', zh: 'CN',
+  ko: 'KR', nb: 'NO', nn: 'NO', pt: 'BR', sl: 'SI', sr: 'RS', sv: 'SE', uk: 'UA', vi: 'VN', zh: 'CN',
 };
 
 const LANGUAGE_TAG = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;
@@ -361,17 +361,39 @@ export function pickSpellLanguages(wanted: string[], available: string[]): strin
   return out;
 }
 
+function trimUtf8(text: string, maxChars: number, maxBytes: number): string {
+  let out = '';
+  let bytes = 0;
+  for (const ch of text) {
+    const width = Buffer.byteLength(ch);
+    if (out.length + ch.length > maxChars || bytes + width > maxBytes) break;
+    out += ch;
+    bytes += width;
+  }
+  return out;
+}
+
 export function safeFileName(name: unknown): string {
   // eslint-disable-next-line no-control-regex
-  const base = String(name ?? '').replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_').replace(/^[ .]+|[ .]+$/g, '').slice(0, 180);
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(base)) return `_${base}`;
+  let base = String(name ?? '').replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_').replace(/^[ .]+|[ .]+$/g, '');
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(base)) base = `_${base}`;
+  // Leave room under the 255-byte limit for an added extension or collision number.
+  const maxBytes = 240;
+  if (base.length > 180 || Buffer.byteLength(base) > maxBytes) {
+    const dot = base.lastIndexOf('.');
+    const suffix = dot > 0 ? base.slice(dot) : '';
+    const ext = trimUtf8(suffix, 16, 48);
+    const stem = trimUtf8(base.slice(0, base.length - suffix.length), 180 - ext.length, maxBytes - Buffer.byteLength(ext));
+    base = (stem + ext).replace(/[. ]+$/, '');
+  }
   return base || 'attachment';
 }
 
 /** What a window title makes as a file name. */
 export function pdfFileName(title: string): string {
   // eslint-disable-next-line no-control-regex
-  const clean = title.replace(/[\u0000-\u001f<>:"/\\|?*]+/g, ' ').replace(/\s+/g, ' ').replace(/^[ .]+|[ .]+$/g, '').slice(0, 120);
+  const cleaned = title.replace(/[\u0000-\u001f<>:"/\\|?*]+/g, ' ').replace(/\s+/g, ' ').replace(/^[ .]+|[ .]+$/g, '');
+  const clean = trimUtf8(cleaned, 120, 240).replace(/[. ]+$/, '');
   return `${clean || 'Bulwark'}.pdf`;
 }
 
@@ -432,6 +454,30 @@ export function linkAddressLabel(url: string, max = 70): string {
   } catch { /* shown as it came */ }
   const keep = Math.max(max, head.length + 1);
   return escapeMenuLabel(text.length > keep ? `${text.slice(0, keep - 1)}…` : text);
+}
+
+/** The recipient addresses a mailto: link points to, decoded and without headers. */
+export function mailAddress(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'mailto:') return raw;
+    // In a mailto address a plus is part of the recipient, including in a to field.
+    const to = [...new URLSearchParams(url.search.replace(/\+/g, '%2B'))]
+      .filter(([key]) => key.toLowerCase() === 'to')
+      .map(([, value]) => value)
+      .filter(Boolean);
+    let head = url.pathname;
+    if (head) {
+      try {
+        head = decodeURIComponent(head);
+      } catch {
+        // Malformed percent-encoding: keep as written.
+      }
+    }
+    return [head, ...to].filter(Boolean).join(', ');
+  } catch {
+    return raw.replace(/^mailto:/i, '').split('?')[0];
+  }
 }
 
 export function linkOffersOpen(url: string, origin: string): boolean {

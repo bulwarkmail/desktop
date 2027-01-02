@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath } from '../src/main/window-logic';
+import { isRestorableSessionUrl, messageIdentity, sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath } from '../src/main/window-logic';
 
 /** A document in a window of its own (/popout/document). */
 
@@ -10,6 +10,21 @@ test('its address is a window of its own kind, with a locale in front as well', 
   expect(windowTypeOf('/popout/documents')).toBe('main');
   expect(windowTypeOf('/files/popout/document')).toBe('main');
   expect(windowTypeOf('/popout/compose')).toBe('composer');
+});
+
+test('message windows distinguish id, account, owner and saved blob but ignore locale and link source', () => {
+  const root = 'https://mail.example/mail/';
+  const key = messageIdentity(root + 'popout/message/A-B?account=a.b%40example.org&owner=x-y');
+  expect(messageIdentity(root + 'de/popout/message/A-B?via=link&owner=x-y&account=a.b@example.org')).toBe(key);
+  expect(messageIdentity(root + 'popout/message/A%2DB?account=a.b@example.org&owner=x-y')).toBe(key);
+  expect(messageIdentity(root + 'popout/message/A_B?account=a.b@example.org&owner=x-y')).not.toBe(key);
+  expect(messageIdentity(root + 'popout/message/A-B?account=a_b@example.org&owner=x-y')).not.toBe(key);
+  expect(messageIdentity(root + 'popout/message/A-B?account=a.b@example.org&owner=x_y')).not.toBe(key);
+  // Saved .eml files share the `_` route segment and are identified by blob id.
+  const eml = messageIdentity(root + 'popout/message/_?blob=b1&name=a.eml&account=a.b@example.org');
+  expect(messageIdentity(root + 'de/popout/message/_?blob=b1&name=copy.eml&account=a.b@example.org')).toBe(eml);
+  expect(messageIdentity(root + 'popout/message/_?blob=b2&name=b.eml&account=a.b@example.org')).not.toBe(eml);
+  expect(messageIdentity('not-a-url')).toBe('not-a-url');
 });
 
 test('a webmail under a path of its own opens the same windows', () => {
@@ -36,4 +51,13 @@ test('the question before closing names the documents, unless a draft is lost as
 test('takes nothing but lines of text for a name', () => {
   expect(sumAnswers([{ failed: 1, documents: [{ evil: true }, 'x'.repeat(5000)] as never }]).documents).toEqual(['x'.repeat(200)]);
   expect(sumAnswers([{ failed: 1, documents: 'no list' as never }]).documents).toEqual([]);
+});
+
+test('saved session windows restore on an allowed http connection as well as https, never on another origin', () => {
+  expect(isRestorableSessionUrl('http://mail.local:8080/popout/message/one', 'http://mail.local:8080', 'message')).toBe(true);
+  expect(isRestorableSessionUrl('http://mail.local:8080/mail/popout/message/one', 'http://mail.local:8080', 'message', '/mail')).toBe(true);
+  expect(isRestorableSessionUrl('https://mail.local:8080/popout/message/one', 'http://mail.local:8080', 'message')).toBe(false);
+  expect(isRestorableSessionUrl('http://mail.local:8080/popout/message/one', 'https://mail.local:8080', 'message')).toBe(false);
+  expect(isRestorableSessionUrl('http://mail.local:8080/settings', 'http://mail.local:8080', 'settings')).toBe(false);
+  expect(isRestorableSessionUrl('file:///etc/passwd', 'file://', 'main')).toBe(false);
 });

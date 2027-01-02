@@ -1,6 +1,10 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+import type { RequestListener } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
+import { generateCertificate } from '../src/main/cert';
 import { LOAD_ERROR_TEXT } from '../src/main/load-error';
 import { chooseConnection, launch, removeProfile, SCREENSHOTS, shownPage, tempProfile } from './helpers';
 
@@ -66,6 +70,91 @@ test('the first run checks an organisation address before it takes it', async ()
     await expect(page.locator('#url-error')).toBeEmpty();
   } finally {
     await app.close();
+    removeProfile(profile);
+  }
+});
+
+async function proxy(handler: RequestListener) {
+  const certificate = generateCertificate('localhost');
+  const server = createServer({ key: certificate.keyPem, cert: certificate.certPem }, handler);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, url: 'https://localhost:' + (server.address() as AddressInfo).port + '/mail/' };
+}
+
+test('a failed local port probe still lets the user open an organisation server', async () => {
+  const { server, url } = await proxy((_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<h1>Mail</h1>'));
+  const profile = tempProfile('remote-no-port');
+  const app = await launch(profile, '--instance=' + url, '--ignore-certificate-errors', '--bulwark-test-no-port');
+  try {
+    await expect((await shownPage(app)).locator('h1')).toHaveText('Mail');
+  } finally {
+    await app.close();
+    server.close();
+    server.closeAllConnections();
+    removeProfile(profile);
+  }
+});
+
+test('a failed local port probe explains how to retry a standalone start', async () => {
+  const profile = tempProfile('local-no-port');
+  const app = await launch(profile, '--standalone', '--bulwark-test-no-port');
+  try {
+    await expect((await shownPage(app)).locator('p')).toContainText('Restart Bulwark');
+  } finally {
+    await app.close();
+    removeProfile(profile);
+  }
+});
+
+test('a queued message waits for the signed-in path under a proxy', async () => {
+  let signedIn = false;
+  const { server, url } = await proxy((req, res) => {
+    if (req.url === '/mail/api/config') {
+      if (!signedIn) {
+        res.writeHead(407).end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      setTimeout(() => res.end(JSON.stringify({ appName: 'Mail', jmapServerUrl: '' })), 100);
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<style>:root{--titlebar-right-inset:0px}</style>Mail');
+  });
+  const profile = tempProfile('proxy-path');
+  const app = await launch(profile, '--instance=' + url, '--ignore-certificate-errors', 'bulwark://message/bookmark');
+  try {
+    const page = await shownPage(app);
+    signedIn = true;
+    await page.evaluate(() => (window as unknown as { bulwarkDesktop: { windows: { sessionReady(): void } } }).bulwarkDesktop.windows.sessionReady());
+    await expect.poll(() => app.windows().map((w) => w.url())).toContain(url + 'popout/message/bookmark?via=link');
+  } finally {
+    await app.close();
+    server.close();
+    server.closeAllConnections();
+    removeProfile(profile);
+  }
+});
+
+test('a completed proxy error shows recovery controls and retries the mail page on wake', async () => {
+  let offline = true;
+  const { server, url } = await proxy((_req, res) => {
+    res.writeHead(offline ? 503 : 200, { 'content-type': 'text/html' });
+    res.end(offline ? '<h1>Service unavailable</h1>' : '<h1>Mail</h1>');
+  });
+  const profile = tempProfile('proxy-error');
+  const app = await launch(profile, '--instance=' + url, '--ignore-certificate-errors');
+  try {
+    const page = await shownPage(app);
+    await expect(page.locator('#retry')).toHaveAttribute('href', url);
+    offline = false;
+    await app.evaluate(({ powerMonitor }) => powerMonitor.emit('resume'));
+    await expect(page.locator('h1')).toHaveText('Mail');
+    expect(page.url()).toBe(url);
+  } finally {
+    await app.close();
+    server.close();
+    server.closeAllConnections();
     removeProfile(profile);
   }
 });

@@ -7,7 +7,7 @@
 
 import { powerMonitor, type BrowserWindow } from 'electron';
 import { strings } from '../strings';
-import { showsLoadErrorPage } from '../load-error';
+import { isGatewayFailure, retryTarget, showsLoadErrorPage } from '../load-error';
 import { replacingRenderer } from '../windows';
 import type { OsHub } from './os-hub';
 import { isRetryableLoadError, reloadDelayMs } from './os-rules';
@@ -43,26 +43,37 @@ export function setupResilience(hub: OsHub, notice: (title: string, body: string
       if (failedUrl) retry();
     };
 
-    webContents.on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
-      if (!isMainFrame || code === -3) return;
-      // A certificate failure's page says what to do. Trying again would only replace it.
-      if (!isRetryableLoadError(code)) {
-        failedUrl = null;
-        stopTimer();
-        return;
-      }
-      failedUrl = url && url.startsWith(hub.ctx.origin) ? url : startUrl;
+    const schedule = (url: string) => {
+      failedUrl = retryTarget(url, hub.ctx.origin, startUrl);
       stopTimer();
       timer = setTimeout(retry, reloadDelayMs(attempts));
       timer.unref?.();
       attempts += 1;
+    };
+
+    let gateway = false;
+    webContents.on('did-navigate', (_event, url, status) => {
+      gateway = hub.ctx.mode === 'instance' && isGatewayFailure(url, status, hub.ctx.origin);
+      if (gateway) schedule(url);
+    });
+
+    webContents.on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
+      if (!isMainFrame || code === -3) return;
+      // A certificate failure's page says what to do. Trying again would only replace it.
+      if (!isRetryableLoadError(code)) {
+        gateway = false;
+        failedUrl = null;
+        stopTimer();
+        return;
+      }
+      schedule(url);
     });
 
     webContents.on('did-finish-load', () => {
       // Chromium's error page finishes loading too, and keeps the address it failed on. So does
       // the app's own (load-error.ts), and trying again goes on behind it.
       const url = webContents.getURL();
-      if (url.startsWith('chrome-error:') || showsLoadErrorPage(webContents, url)) return;
+      if (gateway || url.startsWith('chrome-error:') || showsLoadErrorPage(webContents, url)) return;
       failedUrl = null;
       attempts = 0;
       stopTimer();

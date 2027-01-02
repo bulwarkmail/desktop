@@ -368,10 +368,13 @@ test.describe('a relaunch for something else', () => {
 
   test('index.ts asks the updater before app.relaunch and hands the quit over after the save', () => {
     const index = readFileSync(path.join(ROOT, 'src', 'main', 'index.ts'), 'utf8');
-    expect(index).toMatch(/if \(!relaunchThroughUpdate\([^)]*\)\) \{[^}]*?holdUpdateInstall\(\);\s*relaunch\(\);/);
+    expect(index).toMatch(/function restartNow\(\)[^{]*\{\s*restartPending = true;\s*(?:\/\/[^\n]*\n\s*)?app\.quit\(\);/);
+    expect(index).toMatch(/windowManager\.on\('stayed'[^}]*?restartPending = false;/);
+    expect(index).toMatch(/function handOffAfterSave\(\)[\s\S]{0,400}restartPending && relaunchThroughUpdate\('a restart'\)/);
+    expect(index).toMatch(/app\.on\('will-quit'[\s\S]{0,260}if \(restartPending\) \{[\s\S]{0,160}holdUpdateInstall\(\);\s*relaunch\(\);/);
     expect(index).toMatch(/function relaunch\(\)[^{]*\{[\s\S]{0,400}?app\.relaunch\(/);
     expect(index).toMatch(/windows\.beginQuit\(\);[\s\S]{0,400}if \(!handOffAfterSave\(\)\) app\.quit\(\);/);
-    expect(index).toMatch(/function handOffAfterSave\(\)[\s\S]{0,300}return handOffQuit\(\);/);
+    expect(index).toMatch(/function handOffAfterSave\(\)[\s\S]{0,400}return handOffQuit\(\);/);
     // Stay in the shell's own unsaved question calls the update's restart off too, or the next plain quit would relaunch.
     expect(index).toMatch(/if \(choice !== 0\) \{[^}]*?windows\.emit\('stayed'\);\s*return;/);
     const updater = readFileSync(path.join(ROOT, 'src', 'main', 'features', 'updater.ts'), 'utf8');

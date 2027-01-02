@@ -27,7 +27,7 @@ import { showMessageBox } from './message-box';
 import { strings, unsentDetail } from './strings';
 import type { ChromeColours, ThemeController } from './theme';
 import { fitInto, isOnSomeDisplay, placeWindow, type Rect } from './window-placement';
-import { chromeOptionsFor, MAC_TITLE_BAR_CSS, MainStart, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath, TITLE_BAR_HEIGHT } from './window-logic';
+import { chromeOptionsFor, isRestorableSessionUrl, MAC_TITLE_BAR_CSS, MainStart, messageIdentity, nextInCycle, OVERLAY_COLOUR, shouldInjectMacTitleBarCss, sumAnswers, unsavedTitleFor, windowTypeOf, withoutBasePath, TITLE_BAR_HEIGHT } from './window-logic';
 
 export { MAC_TITLE_BAR_HEIGHT, TITLE_BAR_HEIGHT } from './window-logic';
 
@@ -200,6 +200,8 @@ export class WindowManager extends EventEmitter<{
   private lastFocused: number | null = null;
   private nextFlushId = 1;
   private readonly flushWaits = new Map<number, (answers: FlushAnswer[]) => void>();
+  /** A repeated Quit or close must wait for the pending save and its warning. */
+  quitSave: 'idle' | 'pending' | 'done' = 'idle';
   private quitting = false;
   private closeToBackground: () => boolean = () => false;
   private spare: Spare | null = null;
@@ -210,6 +212,7 @@ export class WindowManager extends EventEmitter<{
   private restoring = false;
   private restoreDeferred = false;
   private readonly startedAt = Date.now();
+  hasSession = false;
   private readonly mainStart = new MainStart();
   /** The path the webmail is under, once the server said so (instance-check.ts `findBasePath`). */
   private basePath = '';
@@ -218,12 +221,15 @@ export class WindowManager extends EventEmitter<{
     super();
     options.theme.onChange((colours) => this.applyChrome(colours));
     options.theme.onSystemChange((system) => this.broadcast(CHANNEL.themeSystem, system));
+    this.on('sessionReady', () => { this.hasSession = true; });
+    this.on('sessionEnded', () => { this.hasSession = false; });
     this.on('changed', (windows) => {
       this.broadcast(CHANNEL.windowsChanged, windows);
       this.storeSession();
     });
     const { state } = options;
-    this.savedSession = state.data.restoreWindows === false ? [] : (state.data.session ?? []);
+    this.savedSession = state.data.restoreWindows === false ? [] :
+      (state.data.session ?? []).filter((entry) => urlOfOrigin(entry.url, options.origin));
     if (state.data.restoreWindows === false && state.data.session) {
       delete state.data.session;
       state.touch();
@@ -390,8 +396,8 @@ export class WindowManager extends EventEmitter<{
 
   open(options: OpenOptions): BrowserWindow {
     const key = options.key ?? (options.type === 'main' ? 'main' : null);
-    if (key !== null) {
-      const existing = this.findByKey(key);
+    if (key !== null || options.type === 'message') {
+      const existing = this.findByKey(key, options.type === 'message' ? options.url : undefined);
       if (existing) {
         this.focusWindow(existing.window);
         return existing.window;
@@ -409,7 +415,7 @@ export class WindowManager extends EventEmitter<{
     const managed = this.adopt(window, options.type, key, options.url, false, options.inactive);
     managed.boundsKey = options.boundsKey;
     managed.initialBounds = window.getNormalBounds();
-    if (options.maximized || (options.type === 'main' && this.options.state.data.windowBounds.main?.maximized)) window.maximize();
+    if (options.maximized ?? (options.type === 'main' && this.options.state.data.windowBounds.main?.maximized)) window.maximize();
     void window.loadURL(options.url).catch(() => {
       // A failed load shows Chromium's error page; the guards and ready-to-show still apply.
     });
@@ -447,6 +453,10 @@ export class WindowManager extends EventEmitter<{
       });
     }
     window.on('close', (event) => {
+      if (this.quitSave === 'pending' || (this.quitting && (this.askingToLeave() || this.savingToClose()))) {
+        event.preventDefault();
+        return;
+      }
       this.rememberBounds(managed);
       if (this.shouldHide(managed)) {
         event.preventDefault();
@@ -470,9 +480,12 @@ export class WindowManager extends EventEmitter<{
         if (!(await this.confirmLeaving(window, failed, this.isLastOnScreen(managed) ? unsent : 0, documents))) return;
         if (window.isDestroyed()) return;
         managed.flushed = true;
-        window.close();
+        managed.savingToClose = false;
+        if (this.quitting) app.quit();
+        else window.close();
       }).finally(() => {
         managed.savingToClose = false;
+        if (window.isDestroyed() && this.quitting && !this.savingToClose()) app.quit();
       });
     });
     // The page's own window.close() goes straight through, with no 'close' on the window.
@@ -554,7 +567,19 @@ export class WindowManager extends EventEmitter<{
     });
     window.once('closed', () => {
       this.windows.delete(window.id);
+      // Startup always opens one main window. The first survivor takes that place.
+      if (!this.quitting && managed.type === 'main' && managed.key === 'main') {
+        const next = this.mainWindow();
+        if (next) {
+          this.windows.get(next.id)!.key = 'main';
+          if (!next.isFullScreen() && !next.isMinimized()) {
+            this.options.state.data.windowBounds.main = { ...next.getNormalBounds(), maximized: next.isMaximized() };
+            this.options.state.touch();
+          }
+        }
+      }
       if (this.lastFocused === window.id) this.lastFocused = null;
+      if (managed.type === 'main' && !this.mainWindow()) this.emit('sessionEnded');
       this.emit('closed', managed);
       this.emitChanged();
       this.afterClosed();
@@ -641,7 +666,11 @@ export class WindowManager extends EventEmitter<{
     if (this.savingForSessionEnd) return;
     this.savingForSessionEnd = true;
     this.quitting = true;
-    this.emit('sessionEnding');
+    try {
+      this.emit('sessionEnding');
+    } catch (error) {
+      console.error(error);
+    }
     this.options.state.trySave();
     void this.flushAll();
   }
@@ -689,6 +718,12 @@ export class WindowManager extends EventEmitter<{
     return false;
   }
 
+  /** A window's close is still saving or showing its warning. */
+  savingToClose(): boolean {
+    for (const managed of this.windows.values()) if (managed.savingToClose) return true;
+    return false;
+  }
+
   /** The next main window loads but isn't shown: a start at login, or a toast's button. */
   startMainHidden(): void {
     this.mainStart.startHidden();
@@ -700,8 +735,21 @@ export class WindowManager extends EventEmitter<{
   }
 
   cancelQuit(): void {
+    this.quitSave = 'idle';
     this.quitting = false;
     for (const managed of this.windows.values()) managed.flushed = false;
+    const main = this.mainWindow();
+    if (main && !this.findByKey('main')) {
+      const managed = this.windows.get(main.id);
+      if (managed) {
+        managed.key = 'main';
+        if (!main.isFullScreen() && !main.isMinimized()) {
+          this.options.state.data.windowBounds.main = { ...main.getNormalBounds(), maximized: main.isMaximized() };
+          this.options.state.touch();
+        }
+        this.storeSession();
+      }
+    }
   }
 
   private showWhenPainted(managed: ManagedWindow, inactive = false): void {
@@ -765,6 +813,7 @@ export class WindowManager extends EventEmitter<{
   private rememberBounds(managed: ManagedWindow): void {
     const { window } = managed;
     const type = managed.boundsKey ?? managed.type;
+    if (type === 'main' && managed.key !== 'main') return;
     if (window.isDestroyed() || window.isFullScreen() || window.isMinimized()) return;
     const bounds = window.getNormalBounds();
     // On a scaled display a window comes out a few pixels off what was asked for.
@@ -966,8 +1015,19 @@ export class WindowManager extends EventEmitter<{
     this.storeSession();
   }
 
+  private messageUrl(managed: ManagedWindow): string {
+    try {
+      const current = new URL(managed.window.webContents.getURL());
+      if (current.origin === this.options.origin && windowTypeOf(this.appPath(current.pathname)) === 'message') return current.href;
+    } catch {
+      // Still loading: use what the window was opened with.
+    }
+    return managed.url;
+  }
+
   private sessionWindows(): SessionWindow[] {
     const entries: SessionWindow[] = [];
+    const primary = this.mainWindow();
     for (const managed of this.windows.values()) {
       const { window, type, key } = managed;
       if (window.isDestroyed()) continue;
@@ -976,15 +1036,8 @@ export class WindowManager extends EventEmitter<{
       // (setRestoreUrls), or not at all. Settings is a page of the main window, not a window to
       // bring back.
       if (type === 'message') {
-        let url = managed.url;
-        try {
-          const current = window.webContents.getURL();
-          if (new URL(current).origin === this.options.origin && windowTypeOf(this.appPath(new URL(current).pathname)) === type) url = current;
-        } catch {
-          // Still loading: what it was opened with.
-        }
-        entries.push({ type, url, key: key ?? undefined, bounds, maximized: window.isMaximized() });
-      } else if (type === 'main' && key !== 'main') {
+        entries.push({ type, url: this.messageUrl(managed), key: key ?? undefined, bounds, maximized: window.isMaximized() });
+      } else if (type === 'main' && window !== primary) {
         entries.push({ type, url: managed.url, key: key ?? undefined, bounds, maximized: window.isMaximized() });
       }
       for (const url of managed.restoreUrls ?? []) {
@@ -1024,7 +1077,9 @@ export class WindowManager extends EventEmitter<{
     // With the setting off nothing is written. Before the restore, the old list stands.
     const { state } = this.options;
     if (state.data.restoreWindows === false || (this.savedSession.length > 0 && !this.restoring)) return;
-    state.data.session = [...this.sessionWindows(), ...this.savedSession];
+    // Keep what other connections left open, unless a wipe has removed it since startup.
+    const others = (state.data.session ?? []).filter((entry) => !urlOfOrigin(entry.url, this.options.origin));
+    state.data.session = [...others, ...this.sessionWindows(), ...this.savedSession];
     state.touch();
   }
 
@@ -1097,20 +1152,16 @@ export class WindowManager extends EventEmitter<{
   }
 
   private validSessionEntry(entry: SessionWindow): boolean {
-    // Saved by an older version, which opened Settings as a window.
-    if (entry.type === 'settings') return false;
-    try {
-      const url = new URL(entry.url);
-      return url.protocol === 'https:' && url.origin === this.options.origin && windowTypeOf(this.appPath(url.pathname)) === entry.type;
-    } catch {
-      return false;
-    }
+    return isRestorableSessionUrl(entry.url, this.options.origin, entry.type, this.options.addressPath);
   }
 
   // ─── Finding and focusing ───────────────────────────────────
 
-  findByKey(key: string): ManagedWindow | undefined {
-    return [...this.windows.values()].find((w) => w.key === key && !w.closing && !w.window.isDestroyed());
+  findByKey(key: string | null, messageUrl?: string): ManagedWindow | undefined {
+    const target = messageUrl ? messageIdentity(messageUrl) : null;
+    return this.all().find((w) => !w.closing && (target !== null
+      ? w.type === 'message' && messageIdentity(this.messageUrl(w)) === target
+      : key !== null && w.key === key));
   }
 
   managedFor(window: BrowserWindow): ManagedWindow | undefined {

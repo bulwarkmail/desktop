@@ -101,12 +101,19 @@ async function askPage(fetcher: CheckFetch, url: string, signal: AbortSignal): P
 export async function findBasePath(instanceUrl: string, fetcher: CheckFetch, timeoutMs = INSTANCE_CHECK_TIMEOUT_MS): Promise<string | null> {
   const path = new URL(instanceUrl).pathname.replace(/\/+$/, '');
   if (!path) return '';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // A body read can outlive an aborted fetch.
+  const expired = new Promise<null>((resolve) => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
   try {
-    const answer = await ask(fetcher, configUrls(instanceUrl)[0], AbortSignal.timeout(timeoutMs));
-    if (answer === 'gated') return null;
+    const answer = await Promise.race([
+      ask(fetcher, configUrls(instanceUrl)[0], controller.signal).catch(() => null),
+      expired,
+    ]);
+    if (answer === null || answer === 'gated') return null;
     return answer === 'bulwark' ? path : '';
-  } catch {
-    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

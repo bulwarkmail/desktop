@@ -6,6 +6,7 @@
 
 import path from 'node:path';
 import type { JumpListCategory, JumpListItem } from 'electron';
+import type { OsTrayMessage } from '../../shared/bridge';
 import { APP_ICON_FILE, TASK_ICON_FOLDER, taskIconFile } from '../../../scripts/task-icons.mjs';
 
 export type TaskIcon = 'compose' | 'inbox' | 'calendar' | 'contacts' | 'message' | 'lock';
@@ -36,6 +37,26 @@ export function taskIconPath(dir: string, icon: TaskIcon, variant: TaskIconVaria
  */
 export function appIconResource(dir: string): string {
   return `${path.join(dir, APP_ICON_FILE)},0`;
+}
+
+/** The same link a web page could make: see src/main/deep-link.ts. */
+export function recentMessageLink(message: Pick<OsTrayMessage, 'emailId' | 'accountId' | 'context'>): string {
+  const query = new URLSearchParams({ owner: message.accountId });
+  try {
+    const { login } = JSON.parse(message.context ?? '{}') as { login?: unknown };
+    if (typeof login === 'string') query.set('account', login);
+  } catch {
+    // No context, or not this shape: it opens in the account that's active.
+  }
+  return `bulwark://message/${encodeURIComponent(message.emailId)}?${query}`;
+}
+
+/** The recent-message rows put into the jump list, and the key used to detect changes. */
+export function recentJumpEntries(recent: readonly OsTrayMessage[], noSubject: string): { title: string; url: string }[] {
+  return recent.slice(0, 5).map((message) => ({
+    title: message.subject.replace(/\s+/g, ' ').trim().slice(0, 120) || noSubject,
+    url: recentMessageLink(message),
+  }));
 }
 
 export interface JumpListInput {

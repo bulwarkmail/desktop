@@ -4,6 +4,7 @@ import path from 'node:path';
 import { chromium, expect, test, type Browser } from '@playwright/test';
 import { CALLBACK_PATH, LoopbackSignIn } from '../src/main/browser-sign-in';
 import { formPage, outcomePage, pageCsp, pickLanguage, SIGN_IN_LANGUAGES, type SignInOutcome } from '../src/main/sign-in-page';
+import WELCOME from '../src/pages/welcome-strings.json' with { type: 'json' };
 import STRINGS from '../src/pages/sign-in-strings.json' with { type: 'json' };
 
 /**
@@ -114,7 +115,7 @@ test.describe('the look', () => {
 
 test.describe('the language', () => {
   test('the browser\'s first language the pages have, then the app\'s, then English', () => {
-    expect(SIGN_IN_LANGUAGES).toHaveLength(30);
+    expect([...SIGN_IN_LANGUAGES].sort()).toEqual(Object.keys(WELCOME).sort());
     expect(pickLanguage('de-DE,de;q=0.9,en;q=0.8')).toBe('de');
     expect(pickLanguage('en-US,en;q=0.9')).toBe('en');
     expect(pickLanguage('xx-YY, fr-CH;q=0.7, de;q=0.8')).toBe('de');
@@ -122,7 +123,8 @@ test.describe('the language', () => {
     expect(pickLanguage('zh-Hant-TW')).toBe('zh-TW');
     expect(pickLanguage('zh-HK,zh;q=0.9')).toBe('zh-TW');
     expect(pickLanguage('zh-CN')).toBe('zh');
-    expect(pickLanguage('nn-NO')).toBe('nb');
+    expect(pickLanguage('nn-NO')).toBe('nn');
+    expect(pickLanguage('no-NO')).toBe('nb');
     expect(pickLanguage('pt-BR')).toBe('pt');
     expect(pickLanguage(undefined, 'de-AT')).toBe('de');
     expect(pickLanguage('xx', 'de')).toBe('de');
@@ -137,6 +139,8 @@ test.describe('the language', () => {
       for (const [key, value] of Object.entries(words)) expect(value.trim(), `${language}.${key}`).not.toBe('');
       if (language !== 'en') expect(words.doneTitle, language).not.toBe(STRINGS.en.doneTitle);
     }
+    expect(STRINGS.el.doneAs).toBe('Συνδεθήκατε ως {address}.');
+    expect(STRINGS.el.codeNeeded).toContain('κωδικό επαλήθευσης');
   });
 
   test('the redirect\'s page speaks the browser\'s language: German, English, Arabic right to left', async () => {

@@ -54,6 +54,122 @@ test.describe('the MSI project', () => {
     expect(buildProject(project)).toContain('<Property Id="BW_PREV_FORCED_URL">');
   });
 
+  test('a recovered channel keeps its own policy scope through both installer sequences', () => {
+    const out = buildProject(project);
+    const evalCond = (expr: string, props: Record<string, string>): boolean => {
+      const tokens = expr.match(/\(|\)|=|"(?:[^"]*)"|\b(?:AND|OR|NOT)\b|[A-Za-z0-9_]+/g) ?? [];
+      let at = 0;
+      const parseOr = (): boolean => {
+        let left = parseAnd();
+        while (tokens[at] === 'OR') {
+          at++;
+          const right = parseAnd();
+          left = left || right;
+        }
+        return left;
+      };
+      const parseAnd = (): boolean => {
+        let left = parseNot();
+        while (tokens[at] === 'AND') {
+          at++;
+          const right = parseNot();
+          left = left && right;
+        }
+        return left;
+      };
+      const parseNot = (): boolean => (tokens[at] === 'NOT' ? (at++, !parseNot()) : parseAtom());
+      const parseAtom = (): boolean => {
+        if (tokens[at] === '(') {
+          at++;
+          const value = parseOr();
+          at++;
+          return value;
+        }
+        const token = tokens[at++];
+        if (token === '1') return true;
+        if (tokens[at] === '=') {
+          at++;
+          const rhs = tokens[at++].slice(1, -1);
+          return (props[token] ?? '') === rhs;
+        }
+        return Boolean(props[token]);
+      };
+      return parseOr();
+    };
+
+    const actions = new Map<string, { prop: string; value: string }>();
+    const bySeq: Record<'ui' | 'exec', { id: string; after: string; cond: string }[]> = { ui: [], exec: [] };
+    for (const m of out.matchAll(/<SetProperty Id="([^"]+)" Value="([^"]*)" After="([^"]+)" Sequence="([^"]+)"><!\[CDATA\[([^\]]+)\]\]><\/SetProperty>/g)) {
+      const [, prop, value, after, seq, cond] = m;
+      const id = `Set${prop}`;
+      actions.set(id, { prop, value });
+      if (seq === 'both' || seq === 'ui') bySeq.ui.push({ id, after, cond });
+      if (seq === 'both' || seq === 'execute') bySeq.exec.push({ id, after, cond });
+    }
+    for (const m of out.matchAll(/<CustomAction Id="([^"]+)" Property="([^"]+)" Value="([^"]*)"\/>/g)) {
+      actions.set(m[1], { prop: m[2], value: m[3] });
+    }
+    for (const [tag, key] of [['InstallUISequence', 'ui'], ['InstallExecuteSequence', 'exec']] as const) {
+      const block = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(out)?.[1] ?? '';
+      for (const m of block.matchAll(/<Custom Action="([^"]+)" After="([^"]+)"><!\[CDATA\[([^\]]+)\]\]><\/Custom>/g)) {
+        bySeq[key].push({ id: m[1], after: m[2], cond: m[3] });
+      }
+    }
+    const components = [...out.matchAll(/<Component Id="(Policy[^"]+)"[^>]*>\s*<Condition><!\[CDATA\[([^\]]+)\]\]><\/Condition>\s*<RegistryValue[^>]*Key="([^"]+)" Name="([^"]+)"[^>]*Value="([^"]+)"/g)]
+      .map(([, id, cond, key, name, value]) => ({ id, cond, key, name, value }));
+
+    const runSeq = (seq: 'ui' | 'exec', props: Record<string, string>) => {
+      let anchor = 'AppSearch';
+      while (true) {
+        const next = bySeq[seq].find((step) => step.after === anchor);
+        if (!next) break;
+        const action = actions.get(next.id)!;
+        if (evalCond(next.cond, props)) {
+          props[action.prop] = action.value.replace(/\[([A-Za-z0-9_]+)\]/g, (_, k: string) => props[k] ?? '');
+        }
+        anchor = next.id;
+      }
+    };
+
+    const install = (prev: Record<string, string>, cli: Record<string, string>, mode: 'silent' | 'interactive-elevated' | 'interactive-uac') => {
+      const props: Record<string, string> = { ...cli };
+      if (mode !== 'silent') {
+        Object.assign(props, prev);
+        runSeq('ui', props);
+      }
+      const execProps = mode === 'interactive-uac' ? { ...cli, ...prev } : { ...props, ...prev };
+      runSeq('exec', execProps);
+      const written: Record<string, string> = {};
+      for (const comp of components) {
+        if (evalCond(comp.cond, execProps)) {
+          written[`${comp.key}\\${comp.name}`] = comp.value.replace(/\[([A-Za-z0-9_]+)\]/g, (_, k: string) => execProps[k] ?? '');
+        }
+      }
+      return written;
+    };
+
+    const FORCED = 'SOFTWARE\\Policies\\Bulwark\\Desktop';
+    const REC = `${FORCED}\\Recommended`;
+    for (const mode of ['silent', 'interactive-elevated', 'interactive-uac'] as const) {
+      expect(install({ BW_PREV_FORCED_URL: 'https://a.example/', BW_PREV_RECOMMENDED_CHANNEL: 'beta' }, {}, mode), `forced url + rec channel (${mode})`).toEqual({
+        [`${FORCED}\\InstanceUrl`]: 'https://a.example/',
+        [`${REC}\\UpdateChannel`]: 'beta',
+      });
+      expect(install({ BW_PREV_RECOMMENDED_URL: 'https://a.example/', BW_PREV_FORCED_CHANNEL: 'stable' }, {}, mode), `rec url + forced channel (${mode})`).toEqual({
+        [`${REC}\\InstanceUrl`]: 'https://a.example/',
+        [`${FORCED}\\UpdateChannel`]: 'stable',
+      });
+      expect(install({ BW_PREV_FORCED_URL: 'https://a.example/', BW_PREV_FORCED_CHANNEL: 'stable' }, { UPDATE_CHANNEL: 'beta' }, mode), `override channel to rec (${mode})`).toEqual({
+        [`${FORCED}\\InstanceUrl`]: 'https://a.example/',
+        [`${REC}\\UpdateChannel`]: 'beta',
+      });
+      expect(install({}, { INSTANCE_URL: 'https://a.example/', FORCE_INSTANCE: '1', UPDATE_CHANNEL: 'stable' }, mode), `fresh forced install (${mode})`).toEqual({
+        [`${FORCED}\\InstanceUrl`]: 'https://a.example/',
+        [`${FORCED}\\UpdateChannel`]: 'stable',
+      });
+    }
+  });
+
   test('electron-builder runs it', () => {
     expect(readFileSync(path.join(ROOT, 'electron-builder.yml'), 'utf8')).toMatch(/^msiProjectCreated: scripts\/msi-project\.cjs\r?$/m);
   });
@@ -61,6 +177,10 @@ test.describe('the MSI project', () => {
 
 test.describe('the NSIS uninstaller', () => {
   const nsis = readFileSync(path.join(ROOT, 'build', 'installer.nsh'), 'utf8');
+
+  test('leaves startup entries to the helper that checks which copy owns them', () => {
+    expect(nsis).not.toMatch(/DeleteRegValue HKCU "[^"]+\\Run" "Bulwark"/i);
+  });
 
   test('takes the app\'s empty folders under LOCALAPPDATA, and never their contents', () => {
     const removed = [...nsis.matchAll(/^\s*RMDir (\/r )?"\$LOCALAPPDATA\\Bulwark([^"]*)"/gm)].map((match) => `${match[1] ? 'all ' : ''}${match[2] || '\\'}`);

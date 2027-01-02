@@ -5,7 +5,7 @@
  *
  * They look like the webmail's sign-in page in its standard theme, light or dark as the
  * browser is, with the app icon's mark in the brand colour. They speak the browser's
- * language (Accept-Language), in the app's 30 languages, from sign-in-strings.json.
+ * language (Accept-Language), in the app's languages, from sign-in-strings.json.
  *
  * Nothing loads from anywhere: the style and the one script are inline, each allowed by
  * its hash. No Electron here, so a plain Node test renders them.
@@ -33,7 +33,7 @@ function known(tag: string): SignInLanguage | null {
     // Traditional script, or a region that writes it.
     return rest.some((part) => ['hant', 'tw', 'hk', 'mo'].includes(part)) ? 'zh-TW' : 'zh';
   }
-  if (primary === 'no' || primary === 'nn') return 'nb';
+  if (primary === 'no') return 'nb';
   return SIGN_IN_LANGUAGES.find((language) => language.toLowerCase() === primary) ?? null;
 }
 

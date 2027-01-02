@@ -7,7 +7,7 @@
  * with a random value in it, which main stops in will-navigate and acts on, but only while the
  * window shows this page: a web page can't take a window to a data: address, and only main
  * loads this one. (A data: page can't navigate to its own #fragment, so that's no way.)
- * The text is in the webmail's 30 languages, since this shows when the webmail didn't run.
+ * The text is in the webmail's languages, since this shows when the webmail didn't run.
  * No Electron in this file, so plain Node tests read it.
  */
 
@@ -200,6 +200,30 @@ export const LOAD_ERROR_TEXT: Record<string, LoadErrorText> = {
     tryAgain: '再試一次',
     change: '變更連線…',
   },
+  el: {
+    title: 'Το Bulwark δεν μπορεί να φτάσει στον διακομιστή του οργανισμού σας',
+    body: 'Ο διακομιστής {host} δεν απαντά ή η σύνδεσή του δεν είναι ασφαλής. Ελέγξτε τη σύνδεσή σας στο διαδίκτυο και δοκιμάστε ξανά. Αν συνεχίσει να συμβαίνει, ρωτήστε τον οργανισμό σας.',
+    tryAgain: 'Δοκιμάστε ξανά',
+    change: 'Αλλαγή σύνδεσης…',
+  },
+  nn: {
+    title: 'Bulwark når ikkje tenaren til organisasjonen din',
+    body: '{host} svarar ikkje, eller tilkoplinga er ikkje trygg. Sjekk internettilkoplinga og prøv igjen. Dersom det held fram, spør organisasjonen din.',
+    tryAgain: 'Prøv igjen',
+    change: 'Endre tilkopling…',
+  },
+  sl: {
+    title: 'Bulwark ne doseže strežnika vaše organizacije',
+    body: '{host} se ne odziva ali pa njegova povezava ni varna. Preverite internetno povezavo in poskusite znova. Če se to ponavlja, vprašajte svojo organizacijo.',
+    tryAgain: 'Poskusi znova',
+    change: 'Zamenjaj povezavo…',
+  },
+  sv: {
+    title: 'Bulwark når inte din organisations server',
+    body: '{host} svarar inte, eller så är anslutningen inte säker. Kontrollera din internetanslutning och försök igen. Om det fortsätter att hända, fråga din organisation.',
+    tryAgain: 'Försök igen',
+    change: 'Byt anslutning…',
+  },
 };
 
 const RTL = new Set(['ar', 'fa', 'he']);
@@ -208,12 +232,62 @@ function languageFor(language: string): string {
   const lower = language.toLowerCase();
   if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo' || lower.startsWith('zh-hant')) return 'zh-TW';
   const base = lower.split(/[-_]/)[0];
-  if (base === 'no' || base === 'nn') return 'nb';
+  if (base === 'no') return 'nb';
   return Object.hasOwn(LOAD_ERROR_TEXT, base) ? base : 'en';
 }
 
 export function loadErrorTextFor(language: string): LoadErrorText {
   return LOAD_ERROR_TEXT[languageFor(language)];
+}
+
+/**
+ * System or CLI language tags before Chromium collapses locales without a resource pack
+ * (such as Norwegian Nynorsk `nn-NO` falling back to `nb`).
+ */
+export function preferredSystemLanguages(options: {
+  cliLang?: string;
+  systemLanguages?: readonly string[];
+  appLocale: string;
+}): string[] {
+  const clean = (raw: string | undefined): string | null => {
+    const tag = raw?.trim().replace(/_/g, '-').split(/[.@]/)[0] ?? '';
+    return /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(tag) ? tag : null;
+  };
+  const out: string[] = [];
+  const add = (raw: string | undefined) => {
+    const tag = clean(raw);
+    if (tag && !out.includes(tag)) out.push(tag);
+  };
+  const cli = clean(options.cliLang);
+  if (cli) {
+    add(cli);
+    add(options.appLocale);
+    return out;
+  }
+  for (const tag of options.systemLanguages ?? []) add(tag);
+  add(options.appLocale);
+  return out;
+}
+
+/** First tag in `languages` that matches a supported shell language, preserving region subtags. */
+export function firstSupportedLanguage(languages: readonly string[]): string | null {
+  for (const raw of languages) {
+    const lower = raw.toLowerCase();
+    if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo' || lower.startsWith('zh-hant')) return raw;
+    const base = lower.split(/[-_]/)[0];
+    if (base === 'no' || Object.hasOwn(LOAD_ERROR_TEXT, base)) return raw;
+  }
+  return null;
+}
+
+/** A proxy's HTML error page can finish loading just like the webmail. */
+export function isGatewayFailure(url: string, status: number, origin: string): boolean {
+  if (status !== 502 && status !== 503 && status !== 504) return false;
+  try {
+    return new URL(url).origin === origin;
+  } catch {
+    return false;
+  }
 }
 
 /** -3 is a load replaced by another one, the app's own included. A frame's failure is the page's to show. */

@@ -6,6 +6,7 @@
 
 import { app } from 'electron';
 import { LABEL_KEY, labelKeepsPlaceholders } from './label-keys';
+import { firstSupportedLanguage, preferredSystemLanguages } from './load-error';
 // Every question that names a server shows it through this, so the end that says whose it is stays in view.
 import { shownHost } from './navigation-rules';
 
@@ -824,12 +825,32 @@ export function fill(text: string, values: Record<string, string>): string {
   });
 }
 
+function cliLanguage(argv: readonly string[]): string | undefined {
+  const end = argv.indexOf('--');
+  const switches = argv.slice(1, end === -1 ? argv.length : end);
+  for (let i = switches.length - 1; i >= 0; i -= 1) {
+    const arg = switches[i];
+    if (arg.startsWith('--lang=')) return arg.slice('--lang='.length);
+    if (arg === '--lang' && i + 1 < switches.length) return switches[i + 1];
+  }
+  return app.commandLine.getSwitchValue('lang') || undefined;
+}
+
+/** Preferred OS or CLI languages before Chromium collapses missing resource packs (such as nn-NO -> nb). */
+export function systemLanguagesNow(): string[] {
+  return preferredSystemLanguages({
+    cliLang: cliLanguage(process.argv),
+    systemLanguages: app.getPreferredSystemLanguages(),
+    appLocale: app.getLocale(),
+  });
+}
+
 /** The language the keystore's questions go by (keystore-strings.ts). */
 export function uiLanguageNow(): string {
-  return uiLanguage ?? app.getLocale();
+  return uiLanguage ?? firstSupportedLanguage(systemLanguagesNow()) ?? app.getLocale();
 }
 
 export function strings(): typeof en {
-  const built = (uiLanguage ?? app.getLocale()).toLowerCase().startsWith('de') ? de : en;
+  const built = uiLanguageNow().toLowerCase().startsWith('de') ? de : en;
   return { ...built, ...labels };
 }

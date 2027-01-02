@@ -6,12 +6,12 @@
  * gets through.
  */
 
-import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { dialog, type BrowserWindow } from 'electron';
 import type { MenuState } from '../shared/bridge';
 import { pdfFileName } from './menu-text';
 import { showMessageBox } from './message-box';
+import { replaceExport } from './replace-export';
 import { fill, strings } from './strings';
 
 function allowed(state: MenuState | undefined, id: 'file.print' | 'file.savePdf'): boolean {
@@ -41,7 +41,7 @@ export async function saveWindowAsPdf(window: BrowserWindow, state: MenuState | 
   });
   if (answer.canceled || !answer.filePath || window.isDestroyed()) return null;
   try {
-    await writeFile(answer.filePath, await window.webContents.printToPDF({ printBackground: true }));
+    await replaceExport(answer.filePath, await window.webContents.printToPDF({ printBackground: true }));
   } catch (error) {
     console.error('A PDF could not be saved:', error);
     tellPdfNotSaved(window, answer.filePath);

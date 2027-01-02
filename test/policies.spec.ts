@@ -335,6 +335,19 @@ test.describe('an invalid value fails closed', () => {
     expect((await bridgePolicy(started.page)).InstanceUrl.value).toBe(insecure);
   });
 
+  test('an allowed HTTP connection restores only its own windows', async () => {
+    const root = freshRoot();
+    setString(key(root, 'Machine'), 'InstanceUrl', insecure);
+    setNumber(key(root, 'Machine'), 'AllowInsecureInstance', 1);
+    const target = `${insecure}popout/message/one`;
+    const { app, page } = await start(root, { state: { session: [
+      { type: 'message', url: target },
+      { type: 'message', url: `${instanceA}popout/message/other` },
+    ] } });
+    await page.evaluate(() => (window as unknown as { bulwarkDesktop: { windows: { sessionReady(): void } } }).bulwarkDesktop.windows.sessionReady());
+    await expect.poll(async () => (await windowUrls(app)).sort()).toEqual([insecure, target]);
+  });
+
   test('a junk PluginsMode reaches the page as off', async () => {
     const root = freshRoot();
     setString(key(root, 'Machine'), 'InstanceUrl', instanceA);
@@ -412,6 +425,43 @@ test.describe('a live change', () => {
     setString(key(root, 'Machine'), 'InstanceUrl', instanceB);
     await closed;
     expect(readFileSync(marker, 'utf8')).toBe('yes');
+  });
+
+  test('choosing Stay during a policy restart cancels the relaunch for a later quit', async () => {
+    const root = freshRoot();
+    setString(key(root, 'Machine'), 'InstanceUrl', instanceA);
+    const started = await start(root);
+    const { app, page: window } = started;
+    const marker = path.join(started.profile, 'relaunched');
+    await app.evaluate(({ app: electronApp }, file) => {
+      electronApp.relaunch = (() => {
+        process.getBuiltinModule('node:fs').writeFileSync(file, 'yes');
+      }) as typeof electronApp.relaunch;
+    }, marker);
+    await window.evaluate(() => {
+      const { lifecycle } = (window as unknown as { bulwarkDesktop: { lifecycle: { onFlushRequest(h: () => Promise<unknown>): void } } }).bulwarkDesktop;
+      lifecycle.onFlushRequest(async () => ({ unsent: 1 }));
+    });
+    // Answer Restart now on the policy dialog, then Stay on the unsent mail warning.
+    await fakeOsIntegration(app, 0);
+    await app.evaluate(({ dialog }) => {
+      const g = globalThis as unknown as { __prompts: unknown[] };
+      let calls = 0;
+      dialog.showMessageBox = (async (...args: unknown[]) => {
+        g.__prompts.push(args[args.length - 1]);
+        return { response: calls++ === 0 ? 0 : 1, checkboxChecked: false };
+      }) as typeof dialog.showMessageBox;
+    });
+    setString(key(root, 'Machine'), 'InstanceUrl', instanceB);
+    await expect.poll(() => prompts(app).then((p) => p.length)).toBe(2);
+    expect(existsSync(marker)).toBe(false);
+
+    // Later the user closes the app normally: the cancelled policy restart must not relaunch it.
+    await fakeOsIntegration(app, 0);
+    const closed = new Promise((resolve) => app.process().once('exit', resolve));
+    await app.evaluate(({ app: electronApp }) => electronApp.quit());
+    await closed;
+    expect(existsSync(marker)).toBe(false);
   });
 
   test('a value turning bad also asks, and the next start is the error page', async () => {

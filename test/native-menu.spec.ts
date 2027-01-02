@@ -4,7 +4,7 @@ import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { appPathOfDeepLink, deepLinkFromArgv, deepLinkWindowKey, LinkRateLimit, parseDeepLink } from '../src/main/deep-link';
 import { AltTracker } from '../src/main/features/window-input';
-import { assignMnemonics, barItemsOf, escapeMenuLabel, findBarItem, holdsOsMenuLine, labelParts, lineMnemonics, linkAddressLabel, linkOffersOpen, pageBarMayRun, pdfFileName, pickSpellLanguages, safeFileName, safeImageName, shownAccelerator, tidySeparators, toMenuTemplate, windowMenuNames, type BarSourceItem } from '../src/main/menu-text';
+import { assignMnemonics, barItemsOf, escapeMenuLabel, findBarItem, holdsOsMenuLine, labelParts, lineMnemonics, linkAddressLabel, linkOffersOpen, mailAddress, pageBarMayRun, pdfFileName, pickSpellLanguages, safeFileName, safeImageName, shownAccelerator, tidySeparators, toMenuTemplate, windowMenuNames, type BarSourceItem } from '../src/main/menu-text';
 import { LABEL_KEY } from '../src/main/label-keys';
 import { accentHex, highContrastColours } from '../src/main/chrome-colours';
 import { nextInCycle, sumAnswers } from '../src/main/window-logic';
@@ -92,6 +92,14 @@ test.describe('the pure parts', () => {
     expect(linkOffersOpen('file:///C:/Windows/win.ini', origin)).toBe(false);
     expect(linkOffersOpen('javascript:alert(1)', origin)).toBe(false);
     expect(linkOffersOpen('https://user:pw@example.org/', origin)).toBe(false);
+  });
+
+  test('Copy address decodes only the recipients and keeps literal plus signs', () => {
+    expect(mailAddress('mailto:team%2Bsales%40example.org?subject=Hello')).toBe('team+sales@example.org');
+    expect(mailAddress('mailto:?To=a+b%40example.org&to=c%40example.org&body=text')).toBe('a+b@example.org, c@example.org');
+    expect(mailAddress('mailto:a%40example.org?to=b%2B1%40example.org')).toBe('a@example.org, b+1@example.org');
+    expect(mailAddress('mailto:bad%zz@example.org')).toBe('bad%zz@example.org');
+    expect(mailAddress('not-a-url')).toBe('not-a-url');
   });
 
   test('a link menu shows its address, with the host whole however long the rest is (#10)', () => {
@@ -394,6 +402,12 @@ test.describe('the pure parts', () => {
     expect(pdfFileName('...')).toBe('Bulwark.pdf');
     expect(safeFileName('..\\..\\evil.exe')).toBe('_.._evil.exe');
     expect(safeFileName('')).toBe('attachment');
+    const pdf = pdfFileName('字'.repeat(120));
+    expect(pdf).toMatch(/^字+\.pdf$/);
+    expect(Buffer.byteLength(`${pdf} (1000)`)).toBeLessThanOrEqual(255);
+    const saved = safeFileName(`${'𠮷'.repeat(100)}.png`);
+    expect(saved).toMatch(/^𠮷+\.png$/u);
+    expect(Buffer.byteLength(`${saved} (1000)`)).toBeLessThanOrEqual(255);
   });
 
   test('spellcheck takes the closest dictionary there is', () => {
@@ -1246,7 +1260,7 @@ test.describe('the app menu and windows', () => {
 
     test('a mail address copies as an address', async () => {
       await pickNext(app, 'Copy address');
-      await contextMenuAt({ linkURL: 'mailto:someone@example.org?subject=x' });
+      await contextMenuAt({ linkURL: 'mailto:someone%40example.org?subject=x' });
       expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('someone@example.org');
     });
 
@@ -1636,6 +1650,57 @@ test.describe('closing', () => {
     await gone;
   });
 
+  test('a second Quit and a window close wait for the first save and its warning', async () => {
+    await fakeOsIntegration(app, 1);
+    await onFlush(page, { unsent: 1 });
+    await openPopout('pending-quit');
+    await app.evaluate(({ app, BrowserWindow }, id) => {
+      app.quit();
+      BrowserWindow.fromId(id)!.close();
+      app.quit();
+    }, await newestId());
+    await expect.poll(async () => (await prompts(app)).length).toBe(1);
+    expect((await prompts(app))[0].message).toBe('Some mail has not been sent yet');
+    expect(await windowCount()).toBe(2);
+    await fakeOsIntegration(app, 0);
+  });
+
+  test('Quit while a window close is already warning waits for that answer instead of asking twice', async () => {
+    await onFlush(page, { failed: 1 });
+    await app.evaluate(({ dialog }) => {
+      const g = globalThis as unknown as { __bulwarkNativePrompts: boolean; __prompts: unknown[]; __answerPrompts: ((choice: number) => void)[] };
+      g.__bulwarkNativePrompts = true;
+      g.__prompts = [];
+      g.__answerPrompts = [];
+      dialog.showMessageBox = ((...args: unknown[]) => {
+        g.__prompts.push(args[args.length - 1]);
+        return new Promise((resolve) => {
+          g.__answerPrompts.push((choice: number) => resolve({ response: choice, checkboxChecked: false }));
+        });
+      }) as typeof dialog.showMessageBox;
+    });
+    try {
+      await closeFirst();
+      await expect.poll(async () => (await prompts(app)).length, { timeout: 10_000 }).toBe(1);
+      await app.evaluate(({ app: electronApp }) => electronApp.quit());
+      await page.waitForTimeout(400);
+      expect((await prompts(app)).length).toBe(1);
+      // Answering Close anyway continues the quit cleanly.
+      const gone = new Promise<void>((resolve) => app.process().once('exit', () => resolve()));
+      await app.evaluate(() => {
+        const g = globalThis as unknown as { __answerPrompts: ((choice: number) => void)[] };
+        g.__answerPrompts.shift()?.(0);
+      });
+      await gone;
+    } finally {
+      await app.evaluate(({ dialog }) => {
+        const g = globalThis as unknown as { __answerPrompts?: ((choice: number) => void)[] };
+        for (const answer of g.__answerPrompts ?? []) answer(0);
+        dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox;
+      }).catch(() => {});
+    }
+  });
+
   test('quit with mail waiting asks natively, and Stay calls it off with everything still there', async () => {
     await fakeOsIntegration(app, 1);
     await onFlush(page, { unsent: 2 });
@@ -1664,6 +1729,27 @@ test.describe('closing', () => {
     // The next one, from the test's own clean-up, goes through.
     await fakeOsIntegration(app, 0);
   });
+});
+
+test('a message link after logout waits for the next sign-in', async () => {
+  const profile = tempProfile('link-after-logout');
+  const { app, page } = await launchStandalone(profile);
+  try {
+    await waitForLogin(page);
+    await page.evaluate(() => {
+      const { windows } = (window as unknown as { bulwarkDesktop: { windows: { sessionReady(): void; sessionEnded(): void } } }).bulwarkDesktop;
+      windows.sessionReady();
+      windows.sessionEnded();
+    });
+    await app.evaluate(({ app: electronApp }) => electronApp.emit('second-instance', {}, ['bulwark.exe', 'bulwark://message/after-logout'], ''));
+    await page.waitForTimeout(300);
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+    await page.evaluate(() => (window as unknown as { bulwarkDesktop: { windows: { sessionReady(): void } } }).bulwarkDesktop.windows.sessionReady());
+    await pageWith(app, '/popout/message/after-logout');
+  } finally {
+    await app.close();
+    removeProfile(profile);
+  }
 });
 
 test('a deep link waits for a session, opens through the window manager, and is rate limited', async () => {
@@ -1868,6 +1954,113 @@ test.describe('coming back after a crash', () => {
       await page.waitForTimeout(1000);
       expect(await windowCount(app)).toBe(1);
       await expect.poll(() => readState(profile).restoreAttempts).toBeUndefined();
+    } finally {
+      await app.close();
+      removeProfile(profile);
+    }
+  });
+
+  test('restoring and closing mail keeps another connection\'s windows', async () => {
+    const profile = tempProfile('other-connection');
+    const other = { type: 'message', url: 'https://other.example/popout/message/keep' };
+    seedSession(profile, { session: [other, { type: 'message', url: APP_ORIGIN + '/popout/message/here' }] });
+    const { app, page } = await launchStandalone(profile);
+    try {
+      await waitForLogin(page);
+      await sessionReady(page);
+      await expect.poll(() => windowCount(app)).toBe(2);
+      await app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows().sort((a, b) => b.id - a.id)[0].close();
+      });
+      await expect.poll(() => readState(profile).session).toEqual([other]);
+    } finally {
+      await app.close();
+      removeProfile(profile);
+    }
+  });
+
+  test("closing the original main window leaves one default window at the survivor's position", async () => {
+    const profile = tempProfile('surviving-main');
+    const { app, page } = await launchStandalone(profile);
+    try {
+      await waitForLogin(page);
+      await clickMenuItem(app, 'file.newWindow');
+      await expect.poll(() => windowCount(app)).toBe(2);
+      const bounds = await app.evaluate(({ BrowserWindow }) => {
+        const [first, second] = BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id);
+        first.close();
+        return second.getNormalBounds();
+      });
+      await expect.poll(() => windowCount(app)).toBe(1);
+      await expect.poll(() => readState(profile)).toMatchObject({ session: [], windowBounds: { main: bounds } });
+    } finally {
+      await app.close();
+      removeProfile(profile);
+    }
+  });
+
+  test('quitting with a second main window keeps the original main window bounds', async () => {
+    const profile = tempProfile('quit-two-mains');
+    const { app, page } = await launchStandalone(profile);
+    try {
+      await waitForLogin(page);
+      await clickMenuItem(app, 'file.newWindow');
+      await expect.poll(() => windowCount(app)).toBe(2);
+      const { firstBounds, secondBounds } = await app.evaluate(({ BrowserWindow }) => {
+        const [first, second] = BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id);
+        first.setBounds({ x: 40, y: 50, width: 900, height: 620 });
+        second.setBounds({ x: 260, y: 180, width: 700, height: 520 });
+        return { firstBounds: first.getNormalBounds(), secondBounds: second.getNormalBounds() };
+      });
+      await expect.poll(() => readState(profile), { timeout: 5000 }).toMatchObject({ windowBounds: { main: firstBounds } });
+      // During quit, closing the original main window before the second must not overwrite main bounds.
+      const savedDuringQuit = await app.evaluate(({ BrowserWindow }) => new Promise<Record<string, unknown> | undefined>((resolve) => {
+        const [first, second] = BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id);
+        const ctx = (globalThis as unknown as { __bulwarkOs: { hub: { ctx: { state: { data: { windowBounds: { main?: Record<string, unknown> } } }; windows: { beginQuit(): void } } } } }).__bulwarkOs.hub.ctx;
+        ctx.windows.beginQuit();
+        first.once('closed', () => {
+          second.once('close', (event) => {
+            event.preventDefault();
+            resolve(ctx.state.data.windowBounds.main);
+          });
+          second.close();
+        });
+        first.close();
+      }));
+      expect(savedDuringQuit).not.toMatchObject({ ...secondBounds });
+      expect(savedDuringQuit).toMatchObject({ ...firstBounds });
+      // If the quit is called off after the original closed, the survivor takes over the primary slot.
+      await app.evaluate(() => {
+        const ctx = (globalThis as unknown as { __bulwarkOs: { hub: { ctx: { windows: { cancelQuit(): void } } } } }).__bulwarkOs.hub.ctx;
+        ctx.windows.cancelQuit();
+      });
+      await expect.poll(() => readState(profile)).toMatchObject({ session: [], windowBounds: { main: secondBounds } });
+    } finally {
+      await app.close().catch(() => {});
+      removeProfile(profile);
+    }
+  });
+
+  test('a restored normal window keeps its size when the first main window is maximized', async () => {
+    const profile = tempProfile('normal-size');
+    seedSession(profile, {
+      windowBounds: { main: { x: 10, y: 10, width: 900, height: 650, maximized: true } },
+      session: [{ type: 'main', url: `${APP_ORIGIN}/`, key: 'main:second', maximized: false }],
+    });
+    const { app, page } = await launchStandalone(profile);
+    try {
+      await waitForLogin(page);
+      await app.evaluate(({ BrowserWindow }) => {
+        const state = (globalThis as unknown as { __bulwarkOs: { hub: { ctx: { state: { data: { windowBounds: { main?: Record<string, unknown> } } } } } } }).__bulwarkOs.hub.ctx.state;
+        // On headless Xvfb without a WM the initial window's resize clears maximized; keep it set as on a real maximized main window.
+        state.data.windowBounds.main = { x: 10, y: 10, width: 900, height: 650, maximized: true };
+        const calls = globalThis as unknown as { maximized: boolean };
+        calls.maximized = false;
+        BrowserWindow.prototype.maximize = () => { calls.maximized = true; };
+      });
+      await sessionReady(page);
+      await expect.poll(() => windowCount(app)).toBe(2);
+      expect(await app.evaluate(() => (globalThis as unknown as { maximized: boolean }).maximized)).toBe(false);
     } finally {
       await app.close();
       removeProfile(profile);
