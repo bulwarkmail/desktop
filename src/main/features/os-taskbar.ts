@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { app, Menu, nativeImage, nativeTheme, screen, type BrowserWindow, type JumpListCategory, type MenuItemConstructorOptions, type ProgressBarOptions } from 'electron';
 import type { OsCommand } from '../../shared/bridge';
+import { addBusyCheck } from '../busy';
 import { onUiLanguage, strings } from '../strings';
 import { menuIcon, thumbIcon } from './menu-icons';
 import { overlayPng } from './os-icons';
@@ -96,6 +97,8 @@ export function setupTaskbar(hub: OsHub, iconsDir: string, taskIconsDir: string)
       if (!window.isDestroyed()) window.setProgressBar(value, options);
     }
   };
+
+  addBusyCheck('a mail import or export', () => lastProgress !== null);
 
   const applyThumbar = (window: BrowserWindow) => {
     if (!win32 || window.isDestroyed()) return false;

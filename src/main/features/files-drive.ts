@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { app, BrowserWindow, shell, type WebContents } from 'electron';
 import { CHANNEL, type FilesDriveState, type FilesFetchRequest, type OsCommand } from '../../shared/bridge';
 import { appLockGate } from '../app-lock-gate';
+import { addBusyCheck } from '../busy';
 import { DriveController, type DriveConsent, type DrivePolicy, type StoredDrive } from '../files/drive-controller';
 import { helperLetters } from '../files/drive-letter';
 import { registryLetterLabels } from '../files/drive-letter-label';
@@ -368,6 +369,7 @@ export const filesDriveFeature: Feature = {
       if (!locked) drive.retryKept();
     });
     app.on('will-quit', () => drive.shutdown());
+    addBusyCheck('the Files drive to sync', () => drive.syncing);
     void drive.startUp();
 
     if (__BULWARK_TEST_BUILD__) (globalThis as unknown as { __bulwarkFilesDrive: DriveController }).__bulwarkFilesDrive = drive;

@@ -240,6 +240,64 @@ export function relaunchPath(facts: { kind: InstallKind; squirrelReady: boolean 
   return facts.kind === 'mac-signed' && facts.squirrelReady ? 'update' : 'relaunch';
 }
 
+/** How long nothing of the app's has been on screen before an update installs by itself. */
+export const QUIET_AFTER_MS = 5 * 60_000;
+/** After one that was called off: unsent mail or a page that stays is rarely done in a minute. */
+export const QUIET_AGAIN_MS = 60 * 60_000;
+/** Longer than any install takes. A start later than this is somebody's own. */
+const QUIET_RETURN_MS = 10 * 60_000;
+
+/** An install the app began by itself, in the state file before it quits. */
+export interface QuietInstall {
+  version: string;
+  /** The version that quit for it. Still the running one afterwards: the install failed. */
+  from: string;
+  at: number;
+}
+
+/**
+ * Whether this copy may install this version with nobody there. Windows and the AppImage: they
+ * often run until the computer goes off, and that is no quit, so the update would never go in.
+ * Not macOS: it quits the apps before it restarts, which installs a staged update, and Squirrel's
+ * relaunch would take the focus from the program in use.
+ * `folderWritable`: without it the installer would ask for an administrator.
+ * One try for each version: where the install fails, a second would fail the same way, and take
+ * the app away each time.
+ */
+export function installsByItself(facts: { kind: InstallKind; folderWritable: boolean; version: string; tried?: QuietInstall }): boolean {
+  const { kind, folderWritable, version, tried } = facts;
+  return (kind === 'nsis' || kind === 'appimage') && folderWritable && tried?.version !== version;
+}
+
+export interface QuietFacts {
+  /** How long nothing has been on screen. Null: something is. */
+  quietMs: number | null;
+  /** What is going on that a quit would cut short (busy.ts). */
+  busy: string | null;
+  /** With the app lock set up and open, the start would be locked: no mail until the PIN. */
+  lockOpen: boolean;
+  /** Somebody is signed in only until the app ends. */
+  signInEnds: boolean;
+}
+
+/** What a ready update waits for before it installs by itself, for the log. Null: nothing. */
+export function quietInstallWaitsFor(facts: QuietFacts): string | null {
+  if (facts.quietMs === null || facts.quietMs < QUIET_AFTER_MS) return 'the app to be out of use';
+  if (facts.lockOpen) return 'the app lock to close';
+  if (facts.signInEnds) return 'a sign-in that ends with the app';
+  return facts.busy;
+}
+
+/**
+ * Whether this start is the one after an install the app began by itself: it goes back to the
+ * tray. Windows' installer says so on the command line, so a click on the icon meanwhile still
+ * brings up the window.
+ */
+export function returnsFromQuietInstall(mark: QuietInstall | undefined, start: { now: number; platform: NodeJS.Platform; argv: readonly string[] }): boolean {
+  if (!mark || start.now < mark.at || start.now - mark.at > QUIET_RETURN_MS) return false;
+  return start.platform !== 'win32' || start.argv.includes('--updated');
+}
+
 /** Past this at start, updater.log becomes updater.old.log. */
 export const UPDATER_LOG_LIMIT = 1024 * 1024;
 

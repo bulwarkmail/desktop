@@ -121,8 +121,11 @@ const autoUpdater = {
     emit('update-downloaded', { version });
     return ['pending'];
   },
-  quitAndInstall() {
+  quitAndInstall(silent, runAfter) {
     lib().installs += 1;
+    lib().installedWith = { silent, runAfter };
+    if (lib().installFails) emit('error', new Error('spawn EACCES'));
+    // electron-updater ends the app itself.
     // As AppImageUpdater does for a file with its version in its name.
     if (lib().renamed) emit('appimage-filename-updated', lib().renamed);
   },

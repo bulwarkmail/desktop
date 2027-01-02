@@ -1176,6 +1176,10 @@ if (gotLock) {
     void windows.flushAll().then(async (summary) => {
       if (windows.quitSave !== 'pending') return;
       if (summary.failed > 0 || summary.unsent > 0) {
+        if (windows.quietQuit) {
+          windows.emit('stayed');
+          return;
+        }
         const text = strings();
         const parent = windows.focusedManaged()?.window ?? windows.mainWindow();
         const options: Electron.MessageBoxOptions = {

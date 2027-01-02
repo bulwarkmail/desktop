@@ -9,6 +9,7 @@ import type { Mode, OsSettings, ThemeColours, UpdateChannel, WindowType } from '
 import type { StoredDrive } from './files/drive-controller';
 import type { PrintMemory } from './print-rules';
 import type { ResumeMark } from './resume-rules';
+import type { QuietInstall } from './update-rules';
 import type { PendingRemoval } from './wipe-scope';
 
 export interface StoredBounds {
@@ -88,6 +89,8 @@ export interface ShellState {
   updateChannelInitial?: UpdateChannel;
   /** The last version a notification was shown for. */
   updateNotified?: string;
+  /** The last update the app installed by itself, while it isn't the running version (update-rules.ts). */
+  updateByItself?: QuietInstall;
   /** What was open at quit. Off by the setting in the webmail. */
   session?: SessionWindow[];
   restoreWindows?: boolean;

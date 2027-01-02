@@ -1,4 +1,5 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -89,7 +90,13 @@ interface Lib {
   hold?: Promise<void>;
   /** The AppImage's path after the install, when it gets another name. */
   renamed?: string;
+  installedWith?: { silent: boolean; runAfter: boolean };
+  /** The installer can't be started. */
+  installFails?: boolean;
 }
+
+/** The parts of WindowManager the updater goes by. */
+type Windows = EventEmitter & { quitSave: string; quietQuit: boolean };
 
 interface Run {
   harness: UpdaterHarness;
@@ -103,6 +110,9 @@ interface Run {
   /** Serves the release's manifest again, with a `.sig` as given. */
   serve: (sig: Sig) => Promise<void>;
   autoUpdater: () => { autoInstallOnAppQuit: boolean };
+  windows: Windows;
+  data: Record<string, unknown>;
+  returnedByItself: () => boolean;
 }
 
 type Sig = 'good' | 'bad' | 'missing';
@@ -135,6 +145,8 @@ interface StartOptions {
   channel?: 'stable' | 'beta';
   feed?: string;
   throwOnExecutor?: number;
+  /** What the state file has from the run before. */
+  data?: Record<string, unknown>;
 }
 
 /** A bridge call's event: from a window with no click. */
@@ -174,17 +186,26 @@ async function start(options: StartOptions): Promise<Run> {
   const dir = options.dir ?? withCheck;
   // A fresh electron-updater singleton for each run, as a fresh app start has.
   delete nodeRequire.cache[path.join(dir, 'updater-lib.cjs')];
-  const module = (await import(`${pathToFileURL(path.join(dir, 'updater.mjs')).href}?run=${(runs += 1)}`)) as { updaterFeature: { setup: (ctx: unknown) => void } };
+  const module = (await import(`${pathToFileURL(path.join(dir, 'updater.mjs')).href}?run=${(runs += 1)}`)) as { updaterFeature: { setup: (ctx: unknown) => void }; returnedByItself: () => boolean };
   const handlers: Run['handlers'] = {};
   const states: UpdateState[] = [];
   let menuItems: () => { id?: string; label?: string; click?: () => void }[] = () => [];
+  const windows: Windows = Object.assign(new EventEmitter(), {
+    quitSave: 'idle',
+    quietQuit: false,
+    broadcast: (_channel: string, state: UpdateState) => states.push(state),
+    mainWindow: () => ({ webContents: { getURL: () => 'https://mail.example/en/mail', executeJavaScript: async () => harness.signInEnds ?? false } }),
+  });
+  const data: Record<string, unknown> = { ...options.data, ...(options.channel ? { updateChannel: options.channel } : {}) };
   const ctx = {
+    mode: 'instance',
     origin: 'https://mail.example',
+    session: { on: () => {} },
     menu: { extend: (_where: string, items: typeof menuItems) => (menuItems = items), refresh: () => {} },
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => (handlers[channel] = handler),
     on: (channel: string, handler: (...args: unknown[]) => unknown) => (handlers[channel] = handler),
-    windows: { broadcast: (_channel: string, state: UpdateState) => states.push(state), on: () => {} },
-    state: { data: (options.channel ? { updateChannel: options.channel } : {}) as Record<string, unknown>, touch: () => {}, save: () => {} },
+    windows,
+    state: { data, touch: () => {}, save: () => {}, trySave: () => true },
   };
   // Setup's start-up check and the four-hourly one, caught instead of waited for.
   const timeouts: (() => void)[] = [];
@@ -212,6 +233,9 @@ async function start(options: StartOptions): Promise<Run> {
     timeouts,
     intervals,
     states,
+    windows,
+    data,
+    returnedByItself: module.returnedByItself,
     menu: () => menuItems(),
     serve: async (sig) => {
       lib.files = await releaseFiles(manifestName, text, sig);
@@ -346,6 +370,125 @@ test('an install that gives the AppImage another name keeps start at login', asy
     if (before === undefined) delete process.env.XDG_CONFIG_HOME;
     else process.env.XDG_CONFIG_HOME = before;
   }
+});
+
+test.describe('with nobody there', () => {
+  const MINUTE = 60_000;
+  const realNow = Date.now;
+  test.afterEach(() => {
+    Date.now = realNow;
+  });
+
+  /** A run with an update ready. `look` is the minute's look whether nobody is there, `later` minutes on. */
+  async function ready(options: Partial<StartOptions> = {}) {
+    const run = await start({ sig: 'good', install: true, ...options });
+    let look = () => {};
+    const realInterval = globalThis.setInterval;
+    globalThis.setInterval = ((fn: () => void) => {
+      look = fn;
+      return { unref: () => {} };
+    }) as unknown as typeof setInterval;
+    try {
+      await run.handlers[CHANNEL.updatesCheck]();
+      await expect.poll(() => last(run).status).toBe('ready');
+    } finally {
+      globalThis.setInterval = realInterval;
+    }
+    let ahead = 0;
+    const later = async (minutes: number) => {
+      ahead += minutes * MINUTE;
+      Date.now = () => realNow() + ahead;
+      look();
+      // The page and the features answer first.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    const willQuit = () => {
+      for (const listener of run.harness.appEvents['will-quit'] ?? []) listener();
+    };
+    return { run, later, willQuit };
+  }
+
+  test('a ready update installs after five minutes, shows nothing, and comes back to the tray', async () => {
+    const { run, later, willQuit } = await ready();
+    run.harness.onScreen = true;
+    await later(30);
+    run.harness.onScreen = false;
+    await later(1);
+    await later(4);
+    expect(run.harness.quits ?? 0).toBe(0);
+    await later(1);
+    expect(run.harness.quits).toBe(1);
+    expect(run.windows.quietQuit).toBe(true);
+    willQuit();
+    expect(run.lib.installedWith).toEqual({ silent: true, runAfter: true });
+    const after = await start({ sig: 'good', install: true, version: '9.9.9', data: run.data });
+    expect(after.returnedByItself()).toBe(true);
+  });
+
+  test('a version that did not go in is not tried by itself again', async () => {
+    const first = await ready();
+    await first.later(0);
+    await first.later(5);
+    first.willQuit();
+    expect(first.run.lib.installs).toBe(1);
+    // Still on the old version.
+    const second = await ready({ data: first.run.data });
+    await second.later(0);
+    await second.later(600);
+    expect(second.run.harness.quits ?? 0).toBe(0);
+    // A quit still installs it, and so does the user.
+    expect(second.run.autoUpdater().autoInstallOnAppQuit).toBe(true);
+    second.run.handlers[CHANNEL.updatesRestart]();
+    second.willQuit();
+    expect(second.run.lib.installedWith).toEqual({ silent: false, runAfter: true });
+  });
+
+  test('a sign-in that ends with the app keeps it running', async () => {
+    const { run, later } = await ready();
+    run.harness.signInEnds = true;
+    await later(0);
+    await later(60);
+    expect(run.harness.quits ?? 0).toBe(0);
+  });
+
+  test('a page that stays, and a window opened meanwhile, call it off for an hour', async () => {
+    const { run, later, willQuit } = await ready();
+    await later(0);
+    await later(5);
+    run.windows.quitSave = 'pending';
+    run.harness.onScreen = true;
+    run.windows.emit('changed', []);
+    expect(run.windows.quietQuit).toBe(false);
+    expect(run.data.updateByItself).toBeUndefined();
+    willQuit();
+    expect(run.lib.installs).toBe(0);
+    run.harness.onScreen = false;
+    await later(1);
+    await later(30);
+    expect(run.harness.quits).toBe(1);
+    await later(60);
+    expect(run.harness.quits).toBe(2);
+  });
+
+  test('an installer that does not start brings the app back', async () => {
+    const { run, later, willQuit } = await ready();
+    run.lib.installFails = true;
+    await later(0);
+    await later(5);
+    willQuit();
+    expect(run.harness.relaunches).toHaveLength(1);
+    expect(run.harness.relaunches![0].args).toContain('--updated');
+  });
+
+  test('nothing installs while Windows is going down', async () => {
+    const { run, later, willQuit } = await ready();
+    await later(0);
+    await later(5);
+    run.windows.emit('sessionEnding');
+    willQuit();
+    expect(run.lib.installs).toBe(0);
+    expect(run.autoUpdater().autoInstallOnAppQuit).toBe(false);
+  });
 });
 
 test('leaving beta during a check downloads nothing of beta, and asks again for stable', async () => {

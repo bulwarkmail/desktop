@@ -21,6 +21,12 @@ export interface UpdaterHarness {
   openedFor: unknown[];
   /** False: the policy turns updates off. */
   autoUpdate?: boolean;
+  /** A window of the app's is on screen. */
+  onScreen?: boolean;
+  /** What the page answers about its sign-ins. */
+  signInEnds?: boolean;
+  quits?: number;
+  relaunches?: { args: string[] }[];
   /** Who hears that a policy changed. */
   policyChanged?: () => void;
 }
@@ -30,6 +36,7 @@ const h = () => (globalThis as unknown as { __updaterHarness: UpdaterHarness }).
 export const app = {
   getVersion: () => h().version,
   getName: () => 'Bulwark',
+  getAppPath: () => '',
   getPath: () => h().userData,
   getLocale: () => 'en-US',
   getPreferredSystemLanguages: () => ['en-US'],
@@ -37,11 +44,20 @@ export const app = {
   on: (event: string, listener: () => void) => {
     (h().appEvents[event] ??= []).push(listener);
   },
-  quit: () => {},
+  quit: () => {
+    h().quits = (h().quits ?? 0) + 1;
+    for (const listener of h().appEvents['before-quit'] ?? []) listener();
+  },
+  relaunch: (options: { args: string[] }) => {
+    (h().relaunches ??= []).push(options);
+  },
 };
 
 export const autoUpdater = { on: () => {} };
-export const BrowserWindow = { getFocusedWindow: () => null };
+export const BrowserWindow = {
+  getFocusedWindow: () => null,
+  getAllWindows: () => [{ isDestroyed: () => false, isVisible: () => h().onScreen === true, isMinimized: () => false }],
+};
 export class Notification {
   static isSupported(): boolean {
     return false;

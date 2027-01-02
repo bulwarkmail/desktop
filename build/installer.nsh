@@ -266,6 +266,27 @@ bulwarkPoliciesDone:
   Pop $R0
 !macroend
 
+; The old version could not be removed, and is still there. electron-builder's message, but not
+; for an update the app installs by itself (src/main/features/updater.ts): nobody is there to
+; close it or to start the app again, so the old version starts.
+!macro customUnInstallCheck
+  ${If} ${Errors}
+    DetailPrint "Uninstall was not successful. Not able to launch uninstaller!"
+  ${ElseIf} $R0 != 0
+    DetailPrint "Uninstall was not successful. Uninstaller error code: $R0."
+    ${If} ${Silent}
+    ${AndIf} ${isForceRun}
+      ${If} ${FileExists} "$appExe"
+        ${StdUtils.ExecShellAsUser} $0 "$appExe" "open" "--updated"
+      ${EndIf}
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+    ${EndIf}
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+!macroend
+
 !macro customInstall
   !ifmacrodef bulwarkThemeRegisterStep
     !insertmacro bulwarkThemeRegisterStep

@@ -12,10 +12,11 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app, nativeImage, type WebContents } from 'electron';
+import { addBusyCheck } from '../busy';
 import { writeFilesToClipboard } from '../file-clipboard';
 import { removeOwn } from '../remove-tree';
 import { safeDragFileName, overBudget } from './os-rules';
@@ -165,6 +166,7 @@ export function setupFiles(iconPath: string): FilesHandle {
   const clear = () => sweep(directory);
 
   app.on('will-quit', clear);
+  addBusyCheck('copied files to be pasted', () => existsSync(directory) && readdirSync(directory).length > 0);
 
   return { directory, prepare, startDrag, copy, clear };
 }

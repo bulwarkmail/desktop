@@ -202,6 +202,8 @@ export class WindowManager extends EventEmitter<{
   private readonly flushWaits = new Map<number, (answers: FlushAnswer[]) => void>();
   /** A repeated Quit or close must wait for the pending save and its warning. */
   quitSave: 'idle' | 'pending' | 'done' = 'idle';
+  /** An update installs with nobody there: whatever would ask something calls the quit off instead. */
+  quietQuit = false;
   private quitting = false;
   private closeToBackground: () => boolean = () => false;
   private spare: Spare | null = null;
@@ -532,6 +534,10 @@ export class WindowManager extends EventEmitter<{
       managed.leaveToIndex = managed.historyIndex !== undefined && pending !== managed.historyIndex ? pending : undefined;
       // One question at a time: a close or a quit meanwhile is what its Leave does then.
       if (managed.askingToLeave) return;
+      if (this.quietQuit) {
+        this.stay();
+        return;
+      }
       managed.askingToLeave = true;
       const text = strings();
       if (window.isMinimized()) window.restore();
@@ -557,12 +563,7 @@ export class WindowManager extends EventEmitter<{
           else webContents.send(CHANNEL.windowsLeave);
           return;
         }
-        for (const other of this.windows.values()) {
-          other.flushed = false;
-          other.closing = false;
-        }
-        this.quitting = false;
-        this.emit('stayed');
+        this.stay();
       });
     });
     window.once('closed', () => {
@@ -588,6 +589,16 @@ export class WindowManager extends EventEmitter<{
     this.emit('created', managed);
     this.emitChanged();
     return managed;
+  }
+
+  /** A page stays: whatever was closing it is off. */
+  private stay(): void {
+    for (const managed of this.windows.values()) {
+      managed.flushed = false;
+      managed.closing = false;
+    }
+    this.quitting = false;
+    this.emit('stayed');
   }
 
   /** True if the window may go. A prompt only when something would be lost. */
@@ -736,6 +747,7 @@ export class WindowManager extends EventEmitter<{
 
   cancelQuit(): void {
     this.quitSave = 'idle';
+    this.quietQuit = false;
     this.quitting = false;
     for (const managed of this.windows.values()) managed.flushed = false;
     const main = this.mainWindow();

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { createRequire } from 'node:module';
-import { acceptDownload, compareVersions, differentialDownloads, effectiveChannel, installKind, installerSignatureCheck, isPrerelease, judgeFeedVersion, newestReleaseInFeed, nextReadiness, NOT_READY, nothingPublished, parseDn, quitPath, readyVersion, relaunchPath, signatureVerdict, updateAbility, UPDATER_LOG_LIMIT, updaterLogLine, updaterLogNeedsRotation, updatePolicyFrom, updateUrlAllowed } from '../src/main/update-rules';
+import { acceptDownload, compareVersions, differentialDownloads, effectiveChannel, installKind, installerSignatureCheck, installsByItself, isPrerelease, judgeFeedVersion, newestReleaseInFeed, nextReadiness, NOT_READY, nothingPublished, parseDn, QUIET_AFTER_MS, quietInstallWaitsFor, quitPath, readyVersion, relaunchPath, returnsFromQuietInstall, signatureVerdict, updateAbility, UPDATER_LOG_LIMIT, updaterLogLine, updaterLogNeedsRotation, updatePolicyFrom, updateUrlAllowed } from '../src/main/update-rules';
 import { sandboxRefused } from '../src/main/sandbox-check';
 import { LABEL_KEY } from '../src/main/label-keys';
 import { notifyUpdatePolicyChanged, onUpdatePolicyChange, readUpdatePolicy, setUpdatePolicySource } from '../src/main/update-policy';
@@ -354,6 +354,42 @@ test.describe('which way the app quits', () => {
     expect(quitPath({ ...facts, kind: 'appimage', squirrelReady: false })).toBe('install-at-will-quit');
     expect(quitPath({ ...facts, kind: 'nsis', restarting: false })).toBe('plain');
     expect(quitPath({ ...facts, kind: 'nsis', stayed: true })).toBe('plain');
+  });
+});
+
+test.describe('an update that installs by itself', () => {
+  const mark = { version: '1.0.1', from: '1.0.0', at: 1_000_000 };
+
+  test('only where the app replaces itself, without an administrator, and once for each version', () => {
+    const facts = { kind: 'nsis' as const, folderWritable: true, version: '1.0.1' };
+    expect(installsByItself(facts)).toBe(true);
+    expect(installsByItself({ ...facts, kind: 'appimage' })).toBe(true);
+    // An MSI, a package manager's copy, and macOS, which quits its apps before it restarts.
+    for (const kind of ['windows-other', 'deb', 'rpm', 'linux-other', 'mac-signed', 'mac-unsigned', 'dev'] as const) expect(installsByItself({ ...facts, kind }), kind).toBe(false);
+    expect(installsByItself({ ...facts, folderWritable: false })).toBe(false);
+    expect(installsByItself({ ...facts, tried: mark })).toBe(false);
+    expect(installsByItself({ ...facts, version: '1.0.2', tried: mark })).toBe(true);
+  });
+
+  test('waits until nothing has been on screen for five minutes and nothing would be lost', () => {
+    const free = { quietMs: QUIET_AFTER_MS, busy: null, lockOpen: false, signInEnds: false };
+    expect(quietInstallWaitsFor(free)).toBeNull();
+    expect(quietInstallWaitsFor({ ...free, quietMs: null })).not.toBeNull();
+    expect(quietInstallWaitsFor({ ...free, quietMs: QUIET_AFTER_MS - 1 })).not.toBeNull();
+    expect(quietInstallWaitsFor({ ...free, lockOpen: true })).not.toBeNull();
+    expect(quietInstallWaitsFor({ ...free, signInEnds: true })).not.toBeNull();
+    expect(quietInstallWaitsFor({ ...free, busy: 'a download' })).toBe('a download');
+  });
+
+  test('goes back to the tray only on the start that follows it', () => {
+    const start = { now: mark.at + 20_000, platform: 'win32' as const, argv: ['Bulwark.exe', '--updated'] };
+    expect(returnsFromQuietInstall(mark, start)).toBe(true);
+    // A click on the icon while it installs, and a start the next day.
+    expect(returnsFromQuietInstall(mark, { ...start, argv: ['Bulwark.exe'] })).toBe(false);
+    expect(returnsFromQuietInstall(mark, { ...start, now: mark.at + 24 * 3600_000 })).toBe(false);
+    expect(returnsFromQuietInstall(undefined, start)).toBe(false);
+    // An AppImage starts without the switch.
+    expect(returnsFromQuietInstall(mark, { ...start, platform: 'linux', argv: ['bulwark'] })).toBe(true);
   });
 });
 

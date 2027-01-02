@@ -301,6 +301,11 @@ export class DriveController {
     return this.live.size > 0;
   }
 
+  /** Files are on their way up or down. */
+  get syncing(): boolean {
+    return [...this.live.keys()].some((account) => this.statuses.get(account)?.state === 'syncing');
+  }
+
   // ─── State ───────────────────────────────────────────────────
 
   state(): FilesDriveState {
